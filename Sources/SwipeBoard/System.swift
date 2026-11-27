@@ -249,8 +249,14 @@ final class KeyboardPanel: NSPanel {
                   bottom: Double((f.minY - vf.minY) / vf.height))
     }
 
+    enum Edge { case left, right }
+    /// 拖到屏幕左右边缘外（超出自身宽度的 1/4）松手：收起成贴边小图标。参数是边和松手时的高度。
+    var onDock: ((Edge, CGFloat) -> Void)?
+    private var pendingDock: Edge?
+
     func dragBegin(resize: Bool, at mouse: CGPoint) {
         drag = (resize, mouse, frame)
+        pendingDock = nil
     }
 
     /// 移动：跟着鼠标走。缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。
@@ -266,6 +272,15 @@ final class KeyboardPanel: NSPanel {
         } else {
             f.origin.x += dx
             f.origin.y += dy
+            // 还没限制在屏幕内之前，看是不是要拖出边缘收起；是的话变半透明提示。
+            if f.minX < vf.minX - f.width / 4 {
+                pendingDock = .left
+            } else if f.maxX > vf.maxX + f.width / 4 {
+                pendingDock = .right
+            } else {
+                pendingDock = nil
+            }
+            alphaValue = pendingDock == nil ? 1 : 0.5
         }
         f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
         f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
@@ -273,7 +288,17 @@ final class KeyboardPanel: NSPanel {
     }
 
     func dragEnd() {
+        let start = drag?.frame
         drag = nil
+        alphaValue = 1
+        if let edge = pendingDock, let start {
+            // 收起：位置回到拖动前（展开时用），不保存这次拖动。
+            pendingDock = nil
+            let y = frame.midY
+            setFrame(start, display: false)
+            onDock?(edge, y)
+            return
+        }
         guard let vf = screen?.visibleFrame else { return }
         placement = Self.placement(for: frame, in: vf)
         placement.save()

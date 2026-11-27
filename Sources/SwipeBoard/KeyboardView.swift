@@ -185,7 +185,7 @@ final class KeyboardView: NSView {
         }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
             drawCentered("↩︎  撤销删除", attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
-                                              .foregroundColor: NSColor.systemOrange], in: slot(0, in: mainRow))
+                                              .foregroundColor: NSColor.systemOrange], in: mainRow)
             return
         }
         if showsSystem {
@@ -414,7 +414,7 @@ final class KeyboardView: NSView {
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
             if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
-                if slot(0, in: mainRow).contains(p) { controller.undoDelete() }
+                if mainRow.contains(p) { controller.undoDelete() }
                 return
             }
             if showsSystem {

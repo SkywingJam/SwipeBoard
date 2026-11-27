@@ -10,6 +10,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let inputSource = InputSourceGuard()
     private var mouseMonitor: Any?
     private var testBench: TestBenchWindow?
+    private let dockIcon = DockIconPanel()
+    private let fullscreen = FullscreenWatcher()
+
+    /// 用户想要的状态：隐藏、显示、收起成贴边小图标。
+    private enum Mode { case hidden, shown, docked }
+    private var mode: Mode = .hidden
+    /// 因为前台 App 全屏而暂时藏起来（键盘和小图标都不显示）。
+    private var suppressedByFullscreen = false
+    private var autoHideInFullscreen: Bool {
+        get { UserDefaults.standard.object(forKey: "autoHideInFullscreen") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "autoHideInFullscreen") }
+    }
+    private var gestureAvailable = false
     private let systemCandidates = SystemCandidates()
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -52,6 +65,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey = HotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
             self?.toggle()
         }
+
+        // 拖到屏幕左右边缘外：收起成贴边小图标；点图标展开。
+        panel.onDock = { [weak self] edge, y in
+            guard let self else { return }
+            self.dockIcon.dock(on: edge, y: y, screen: self.panel.screen)
+            self.mode = .docked
+            self.apply()
+        }
+        dockIcon.onTap = { [weak self] in
+            self?.mode = .shown
+            self?.apply()
+        }
+
+        // 四指轻点触控板：开关键盘（用私有框架，加载失败就没有这个功能）。
+        TrackpadGestures.shared.onFourFingerTap = { [weak self] in self?.toggle() }
+        gestureAvailable = TrackpadGestures.shared.start()
+
+        // 前台 App 全屏时自动藏起来，退出全屏再恢复。
+        fullscreen.onChange = { [weak self] full in
+            guard let self else { return }
+            self.suppressedByFullscreen = full && self.autoHideInFullscreen && self.mode != .hidden
+            self.apply()
+        }
+        fullscreen.start()
         setUpStatusItem()
 
         // 第一次运行会弹出系统授权提示。
@@ -60,6 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
+        // 调试：--probe-gesture <文件> 3 秒后写出触控板设备数和收到的触点帧数。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                let g = TrackpadGestures.shared
+                try? "available=\(self.gestureAvailable) devices=\(g.deviceCount) frames=\(g.frameCount)\n"
+                    .write(toFile: out, atomically: true, encoding: .utf8)
+            }
+        }
         // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
         if CommandLine.arguments.contains("--probe-delete-preview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -109,15 +155,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
+    /// 快捷键、四指轻点、菜单：显示 ↔ 隐藏；收起状态下展开；全屏被藏起来时也直接显示（用户主动要用）。
     @objc func toggle() {
-        panel.isVisible ? hide() : show()
+        if suppressedByFullscreen {
+            suppressedByFullscreen = false
+            mode = .shown
+        } else {
+            mode = mode == .shown ? .hidden : .shown
+        }
+        apply()
     }
 
     func show() {
-        controller.reset()
-        switchInputSource(to: controller.language.kind)
-        panel.placeOnCurrentScreen()
-        panel.orderFrontRegardless()
+        mode = .shown
+        suppressedByFullscreen = false
+        apply()
+    }
+
+    func hide() {
+        mode = .hidden
+        apply()
+    }
+
+    /// 按 mode 和全屏状态决定键盘、小图标显示哪个。
+    private func apply() {
+        let wantKeyboard = mode == .shown && !suppressedByFullscreen
+        let wantIcon = mode == .docked && !suppressedByFullscreen
+        if wantKeyboard && !panel.isVisible {
+            controller.reset()
+            switchInputSource(to: controller.language.kind)
+            panel.placeOnCurrentScreen()
+            panel.orderFrontRegardless()
+        } else if !wantKeyboard && panel.isVisible {
+            panel.orderOut(nil)
+            systemCandidates.clear()
+            controller.reset()
+            inputSource.restore()
+        }
+        if wantIcon { dockIcon.orderFrontRegardless() } else { dockIcon.orderOut(nil) }
     }
 
     /// 切换系统输入法。
@@ -148,11 +223,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func hide() {
-        panel.orderOut(nil)
-        systemCandidates.clear()
-        controller.reset()
-        inputSource.restore()
+    @objc func toggleAutoHide() {
+        autoHideInFullscreen.toggle()
+        suppressedByFullscreen = fullscreen.isFullscreen && autoHideInFullscreen && mode != .hidden
+        apply()
     }
 
     @objc func pickSize(_ sender: NSMenuItem) {
@@ -186,10 +260,18 @@ extension AppDelegate: NSMenuDelegate {
     // 每次打开菜单时重建，权限状态保持最新。
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let toggleItem = NSMenuItem(title: panel.isVisible ? "收起键盘" : "显示键盘", action: #selector(toggle), keyEquivalent: " ")
+        let toggleItem = NSMenuItem(title: mode == .shown && !suppressedByFullscreen ? "隐藏键盘" : "显示键盘",
+                                    action: #selector(toggle), keyEquivalent: " ")
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         toggleItem.target = self
         menu.addItem(toggleItem)
+        menu.addItem(NSMenuItem(title: gestureAvailable ? "四指轻点触控板：显示/隐藏键盘" : "四指轻点：不可用（读不到触控板）",
+                                action: nil, keyEquivalent: ""))
+        let fsItem = NSMenuItem(title: "前台 App 全屏时自动隐藏", action: #selector(toggleAutoHide), keyEquivalent: "")
+        fsItem.target = self
+        fsItem.state = autoHideInFullscreen ? .on : .off
+        menu.addItem(fsItem)
+        menu.addItem(NSMenuItem(title: "把键盘拖出屏幕左右边缘可收起成小图标", action: nil, keyEquivalent: ""))
 
         let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
