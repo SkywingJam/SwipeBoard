@@ -3,36 +3,64 @@ import Carbon
 import SwipeCore
 
 /// 用模拟按键把字送进当前 App。需要“辅助功能”权限。
+///
+/// ASCII 字符按美式键盘的真实键码发送（需要时带 Shift），这样系统拼音输入法能正常接收；
+/// 其他字符用 Unicode 字符串发送。键盘显示时系统输入法已切成 ABC 或拼音，键位都是美式。
 final class EventTextSink: TextSink {
     private let source = CGEventSource(stateID: .privateState)
 
     func insert(_ text: String) {
         for ch in text {
             if ch == "\n" { pressReturn(); continue }
-            let units = Array(String(ch).utf16)
-            post(keyCode: 0, unicode: units)
+            if let (code, shift) = Self.keyCode(for: ch) {
+                post(keyCode: code, shift: shift, unicode: nil)
+            } else {
+                post(keyCode: 0, shift: false, unicode: Array(String(ch).utf16))
+            }
         }
     }
 
     func deleteBackward(_ count: Int) {
-        for _ in 0..<count { post(keyCode: CGKeyCode(kVK_Delete), unicode: nil) }
+        for _ in 0..<count { post(keyCode: CGKeyCode(kVK_Delete), shift: false, unicode: nil) }
     }
 
     func pressReturn() {
-        post(keyCode: CGKeyCode(kVK_Return), unicode: nil)
+        post(keyCode: CGKeyCode(kVK_Return), shift: false, unicode: nil)
     }
 
-    private func post(keyCode: CGKeyCode, unicode: [UniChar]?) {
+    private func post(keyCode: CGKeyCode, shift: Bool, unicode: [UniChar]?) {
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }
-            // 清掉修饰键，避免按着快捷键时打出 ⌃⌥ 组合。
-            e.flags = []
+            // 只保留需要的 Shift，避免按着快捷键时打出 ⌃⌥ 组合。
+            e.flags = shift ? .maskShift : []
             if let u = unicode {
                 u.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: $0.baseAddress) }
             }
             e.post(tap: .cghidEventTap)
         }
     }
+
+    /// 美式键盘（ANSI）上的键码。
+    static func keyCode(for ch: Character) -> (CGKeyCode, Bool)? {
+        if ch.isUppercase, let lower = ch.lowercased().first, let base = plain[lower] { return (base, true) }
+        if let code = plain[ch] { return (code, false) }
+        if let code = shifted[ch] { return (code, true) }
+        return nil
+    }
+
+    private static let plain: [Character: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+        "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+        "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26,
+        "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35,
+        "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44,
+        "n": 45, "m": 46, ".": 47, "`": 50, " ": 49,
+    ]
+
+    private static let shifted: [Character: CGKeyCode] = [
+        "!": 18, "@": 19, "#": 20, "$": 21, "%": 23, "^": 22, "&": 26, "*": 28, "(": 25, ")": 29,
+        "_": 27, "+": 24, "{": 33, "}": 30, "|": 42, ":": 41, "\"": 39, "<": 43, ">": 47, "?": 44, "~": 50,
+    ]
 }
 
 /// 全局快捷键（Carbon），不需要额外权限。
@@ -61,18 +89,29 @@ final class HotKey {
     }
 }
 
-/// 键盘显示期间切到英文键盘布局，收起时恢复。
-/// 原因：当前输入法是中文拼音时，模拟按键会先进拼音输入法，打不出英文。
+/// 键盘显示期间按当前语言切换系统输入法，收起时恢复原来的。
+/// 英文用 ABC 等英文布局：中文输入法下模拟按键会先进拼音输入框。
+/// 中文用系统自带的“拼音 - 简体”，由它把拼音转成汉字。
 final class InputSourceGuard {
+    static let pinyinID = "com.apple.inputmethod.SCIM.ITABC"
+
     private var saved: TISInputSource?
 
-    func switchToASCII() {
+    /// 切到对应语言的输入法。返回 false 表示没找到（比如没启用系统拼音）。
+    @discardableResult
+    func activate(for kind: Language.Kind) -> Bool {
         let current = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue()
-        if sourceID(current) != sourceID(ascii) {
-            saved = current
-            TISSelectInputSource(ascii)
+        let target: TISInputSource?
+        switch kind {
+        case .english: target = TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue()
+        case .pinyin: target = Self.enabledSource(id: Self.pinyinID)
         }
+        guard let target else { return false }
+        if Self.sourceID(current) != Self.sourceID(target) {
+            if saved == nil { saved = current }
+            TISSelectInputSource(target)
+        }
+        return true
     }
 
     func restore() {
@@ -80,7 +119,15 @@ final class InputSourceGuard {
         saved = nil
     }
 
-    private func sourceID(_ s: TISInputSource) -> String? {
+    static var pinyinAvailable: Bool { enabledSource(id: pinyinID) != nil }
+
+    private static func enabledSource(id: String) -> TISInputSource? {
+        let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else { return nil }
+        return list.first
+    }
+
+    private static func sourceID(_ s: TISInputSource) -> String? {
         guard let p = TISGetInputSourceProperty(s, kTISPropertyInputSourceID) else { return nil }
         return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
     }

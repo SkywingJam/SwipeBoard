@@ -12,6 +12,29 @@ public enum ShiftState: Equatable {
     case off, once, locked
 }
 
+/// 一种输入语言：用哪个词表识别、怎么处理空格。
+public struct Language {
+    public enum Kind: Equatable {
+        /// 直接输出单词，词与词之间自动补空格。
+        case english
+        /// 输出拼音字母，交给系统拼音输入法转汉字；不补空格（空格会让输入法上屏）。
+        case pinyin
+    }
+
+    public let label: String
+    public let kind: Kind
+    public let recognizer: SwipeRecognizer
+    /// 候选的提示文字，拼音模式下是对应的常用汉字词。
+    public let hints: [String: String]
+
+    public init(label: String, kind: Kind, recognizer: SwipeRecognizer, hints: [String: String] = [:]) {
+        self.label = label
+        self.kind = kind
+        self.recognizer = recognizer
+        self.hints = hints
+    }
+}
+
 /// 键盘的输入逻辑，不依赖界面。
 ///
 /// 只知道自己打过的字，不读目标文本框的内容，所以“自动补空格”只根据自己的历史判断。
@@ -20,32 +43,43 @@ public final class InputController {
     public private(set) var shift: ShiftState = .off
     public private(set) var candidates: [String] = []
     public private(set) var selectedCandidate: Int?
-    /// 预留的语言列表。目前只有英文，切换键只在这里循环。
-    public let languages = ["EN"]
+    public let languages: [Language]
     public private(set) var languageIndex = 0
-    public var currentLanguage: String { languages[languageIndex] }
+    public var language: Language { languages[languageIndex] }
+    public var currentLanguage: String { language.label }
 
     public var onChange: (() -> Void)?
+    /// 语言切换后调用，App 用它切换系统输入法。
+    public var onLanguageChange: ((Language) -> Void)?
 
     private let sink: TextSink
-    private let recognizer: SwipeRecognizer
     /// 最近一次滑动插入的词（不含前面的空格）；之后打了别的字就清空。
     private var swipedWord: String?
     /// 上一个打出的字符不是空格，下一次滑动前要补空格。
     private var lastWasWordChar = false
     private var lastShiftTap: Date?
 
-    public init(sink: TextSink, recognizer: SwipeRecognizer) {
+    public init(sink: TextSink, languages: [Language]) {
+        precondition(!languages.isEmpty)
         self.sink = sink
-        self.recognizer = recognizer
+        self.languages = languages
+    }
+
+    public convenience init(sink: TextSink, recognizer: SwipeRecognizer) {
+        self.init(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: recognizer)])
+    }
+
+    public func hint(for candidate: String) -> String? {
+        language.hints[candidate.lowercased()]
     }
 
     public func tap(_ key: Key, now: Date = Date()) {
         switch key.action {
         case .char(let c):
             let s = applyShift(String(c))
-            // 滑完一个词再点字母或数字，是开始新词，先补空格；标点直接贴在词后。
-            if swipedWord != nil, c.isLetter || c.isNumber { sink.insert(" ") }
+            // 英文：滑完一个词再点字母或数字，是开始新词，先补空格；标点直接贴在词后。
+            // 拼音：接着拼，不补空格。
+            if language.kind == .english, swipedWord != nil, c.isLetter || c.isNumber { sink.insert(" ") }
             sink.insert(s)
             consumeShift()
             lastWasWordChar = true
@@ -77,18 +111,26 @@ public final class InputController {
         case .toggleLayer:
             layer = layer == .letters ? .symbols : .letters
         case .globe:
+            let old = languageIndex
             languageIndex = (languageIndex + 1) % languages.count
+            if languageIndex != old {
+                clearSwipe()
+                lastWasWordChar = false
+                onLanguageChange?(language)
+            }
         }
         onChange?()
     }
 
     /// 一次滑动结束。points 是键盘坐标（键宽 = 1）。
     public func swipe(_ points: [CGPoint]) {
-        let found = recognizer.recognize(points, limit: 3).map { applyShift($0.word) }
+        // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
+        let english = language.kind == .english
+        let found = language.recognizer.recognize(points, limit: 3).map { english ? applyShift($0.word) : $0.word }
         guard let top = found.first else { return }
-        if swipedWord != nil || lastWasWordChar { sink.insert(" ") }
+        if language.kind == .english, swipedWord != nil || lastWasWordChar { sink.insert(" ") }
         sink.insert(top)
-        consumeShift()
+        if english { consumeShift() }
         candidates = found
         selectedCandidate = 0
         swipedWord = top
@@ -104,6 +146,15 @@ public final class InputController {
         sink.insert(word)
         swipedWord = word
         selectedCandidate = index
+        onChange?()
+    }
+
+    /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
+    /// 不再补空格，也不再整词删除或替换刚滑出的词。
+    public func breakContext() {
+        guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty else { return }
+        clearSwipe()
+        lastWasWordChar = false
         onChange?()
     }
 

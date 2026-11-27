@@ -18,7 +18,15 @@ final class RecordingSink: TextSink {
     func pressReturn() { text += "\n" }
 }
 
-guard let url = Lexicon.defaultURL() else { print("找不到 Resources/words-en.txt"); exit(1) }
+// --lexicon pinyin-zh：换成拼音词表，只跑准确率评测。
+let lexiconName: String = {
+    if let i = CommandLine.arguments.firstIndex(of: "--lexicon"), i + 1 < CommandLine.arguments.count {
+        return CommandLine.arguments[i + 1]
+    }
+    return "words-en"
+}()
+let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "words-en"
+guard let url = Lexicon.url(named: lexiconName) else { print("找不到 Resources/\(lexiconName).txt"); exit(1) }
 let lexicon = try Lexicon.load(from: url)
 let t0 = Date()
 let recognizer = SwipeRecognizer(lexicon: lexicon)
@@ -72,7 +80,7 @@ if CommandLine.arguments.contains("--tune") {
     exit(0)
 }
 
-if !CommandLine.arguments.contains("--eval-only") {
+if !evalOnly {
     print("\n[输入逻辑]")
     do {
         let sink = RecordingSink()
@@ -124,6 +132,35 @@ if !CommandLine.arguments.contains("--eval-only") {
         c.tap(special(.globe, .symbols))
         check(c.currentLanguage == "EN", "语言键在只有英文时保持 EN")
     }
+    if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
+        let sink = RecordingSink()
+        let zhLang = Language(label: "中", kind: .pinyin,
+                              recognizer: SwipeRecognizer(lexicon: zh.map { ($0.word, $0.count) }),
+                              hints: Dictionary(zh.compactMap { e in e.hint.map { (e.word, $0) } }, uniquingKeysWith: { a, _ in a }))
+        let c = InputController(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: recognizer), zhLang])
+        var switched: String?
+        c.onLanguageChange = { switched = $0.label }
+        c.swipe(idealPath("hello"))
+        c.tap(special(.globe))
+        check(c.currentLanguage == "中" && switched == "中", "语言键切到中文并通知 App")
+        check(c.candidates.isEmpty, "切换语言清空候选")
+        c.swipe(idealPath("women"))
+        c.swipe(idealPath("xianzai"))
+        check(sink.text == "hellowomenxianzai", "拼音连续滑动不补空格：\(sink.text.debugDescription)")
+        check(c.hint(for: "xianzai")?.hasPrefix("现在") == true, "拼音候选带汉字提示：\(c.hint(for: "xianzai") ?? "-")")
+        c.tap(special(.backspace))
+        check(sink.text == "hellowomen", "拼音模式退格删掉整个滑出的拼音：\(sink.text.debugDescription)")
+        c.tap(special(.shift))
+        c.swipe(idealPath("dianying"))
+        check(sink.text == "hellowomendianying", "拼音不跟 Shift 大写：\(sink.text.debugDescription)")
+        c.breakContext()
+        c.tap(special(.backspace))
+        check(sink.text == "hellowomendianyin", "在键盘外点过鼠标后，退格只删一个字：\(sink.text.debugDescription)")
+        c.tap(special(.globe))
+        check(c.currentLanguage == "EN", "再按一次回到英文")
+    } else {
+        check(false, "找不到拼音词表 Resources/pinyin-zh.txt")
+    }
     do {
         // 坐标落在键之间或边缘时的命中。
         check(KeyboardLayout.key(at: CGPoint(x: 0.5, y: 0.5), layer: .letters)?.label == "q", "命中 q")
@@ -139,7 +176,7 @@ var rng = SeededRandom(seed: 42)
 let sets: [(String, [String])] = [
     ("前 1000 常用词", (0..<300).map { _ in ranked[Int.random(in: 0..<1000, using: &rng)] }),
     ("1000–5000 名", (0..<300).map { _ in ranked[Int.random(in: 1000..<5000, using: &rng)] }),
-    ("5000–20000 名", (0..<300).map { _ in ranked[Int.random(in: 5000..<ranked.count, using: &rng)] }),
+    ("5000 名以后", (0..<300).map { _ in ranked[Int.random(in: 5000..<ranked.count, using: &rng)] }),
 ]
 for noise in [0.15, 0.25, 0.35] {
     for (name, words) in sets {
@@ -159,5 +196,5 @@ for noise in [0.15, 0.25, 0.35] {
     }
 }
 
-print(failures == 0 ? "\n输入逻辑检查全部通过" : "\n输入逻辑检查失败 \(failures) 项")
+if !evalOnly { print(failures == 0 ? "\n输入逻辑检查全部通过" : "\n输入逻辑检查失败 \(failures) 项") }
 exit(failures == 0 ? 0 : 1)

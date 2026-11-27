@@ -136,11 +136,21 @@ final class KeyboardView: NSView {
             }
             guard i < cands.count else { continue }
             let selected = i == controller.selectedCandidate
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular),
-                .foregroundColor: selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: 1),
-            ]
-            drawCentered(cands[i], attrs: attrs, in: r)
+            let color = selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: 1)
+            if let hint = controller.hint(for: cands[i]) {
+                // 拼音候选：上面是对应的常用汉字词，下面是拼音本身。
+                let top = r.divided(atDistance: r.height * 0.6, from: .minYEdge)
+                let big: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: u * 0.34, weight: selected ? .bold : .regular), .foregroundColor: color]
+                let small: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: u * 0.22, weight: .regular), .foregroundColor: color.withAlphaComponent(0.75)]
+                drawCentered(hint.replacingOccurrences(of: "/", with: " · "), attrs: big, in: top.slice.offsetBy(dx: 0, dy: u * 0.06))
+                drawCentered(cands[i], attrs: small, in: top.remainder.offsetBy(dx: 0, dy: -u * 0.04))
+            } else {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular), .foregroundColor: color]
+                drawCentered(cands[i], attrs: attrs, in: r)
+            }
         }
     }
 

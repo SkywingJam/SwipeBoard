@@ -8,19 +8,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private var statusItem: NSStatusItem!
     private let inputSource = InputSourceGuard()
+    private var mouseMonitor: Any?
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        guard let recognizer = loadRecognizer() else {
+        let languages = Self.loadLanguages()
+        guard !languages.isEmpty else {
             let alert = NSAlert()
             alert.messageText = "找不到英文词表 words-en.txt"
             alert.runModal()
             NSApp.terminate(nil)
             return
         }
-        controller = InputController(sink: EventTextSink(), recognizer: recognizer)
+        controller = InputController(sink: EventTextSink(), languages: languages)
         let view = KeyboardView(controller: controller)
         controller.onChange = { [weak view] in view?.needsDisplay = true }
+        controller.onLanguageChange = { [weak self] lang in
+            guard let self, self.panel.isVisible else { return }
+            self.switchInputSource(to: lang.kind)
+        }
         panel = KeyboardPanel(view: view)
+
+        // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.controller.breakContext()
+        }
 
         hotKey = HotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
             self?.toggle()
@@ -34,9 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--show") { show() }
     }
 
-    private func loadRecognizer() -> SwipeRecognizer? {
-        guard let url = Lexicon.defaultURL(), let words = try? Lexicon.load(from: url) else { return nil }
-        return SwipeRecognizer(lexicon: words)
+    /// 英文必有；系统启用了“拼音 - 简体”且有拼音词表时，再加中文。
+    static func loadLanguages() -> [Language] {
+        guard let enURL = Lexicon.defaultURL(), let en = try? Lexicon.load(from: enURL) else { return [] }
+        var langs = [Language(label: "EN", kind: .english, recognizer: SwipeRecognizer(lexicon: en))]
+        if InputSourceGuard.pinyinAvailable, let zhURL = Lexicon.url(named: "pinyin-zh"),
+           let zh = try? Lexicon.loadEntries(from: zhURL) {
+            let hints = Dictionary(zh.compactMap { e in e.hint.map { (e.word, $0) } }, uniquingKeysWith: { a, _ in a })
+            langs.append(Language(label: "中", kind: .pinyin,
+                                  recognizer: SwipeRecognizer(lexicon: zh.map { ($0.word, $0.count) }), hints: hints))
+        }
+        return langs
     }
 
     private func setUpStatusItem() {
@@ -53,9 +72,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func show() {
         controller.reset()
-        inputSource.switchToASCII()
+        switchInputSource(to: controller.language.kind)
         panel.placeOnCurrentScreen()
         panel.orderFrontRegardless()
+    }
+
+    /// 切换系统输入法。
+    ///
+    /// macOS 的已知问题：后台程序切到中日韩输入法后，前台 App 要重新获得焦点才生效，
+    /// 在那之前打的字还按英文处理（2026-11-27 在 TextEdit 里复现过）。所以切到拼音后，
+    /// 让本程序短暂激活一下，再把焦点还给原来的 App。
+    private func switchInputSource(to kind: Language.Kind) {
+        guard inputSource.activate(for: kind) else { NSSound.beep(); return }
+        guard kind == .pinyin,
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            front.activate()
+        }
     }
 
     func hide() {
@@ -125,10 +160,15 @@ enum Snapshot {
         func pressReturn() {}
     }
 
-    static func run(path: String, word: String) -> Int32 {
-        guard let url = Lexicon.defaultURL(), let words = try? Lexicon.load(from: url) else { return 1 }
+    static func run(path: String, word: String, chinese: Bool) -> Int32 {
+        let langs = AppDelegate.loadLanguages()
+        guard !langs.isEmpty else { return 1 }
         let sink = NullSink()
-        let controller = InputController(sink: sink, recognizer: SwipeRecognizer(lexicon: words))
+        let controller = InputController(sink: sink, languages: langs)
+        if chinese {
+            guard langs.count > 1 else { print("没有中文（系统拼音未启用或缺词表）"); return 1 }
+            controller.tap(KeyboardLayout.keys(for: .letters).first { $0.action == .globe }!)
+        }
         let view = KeyboardView(controller: controller)
         let w: CGFloat = 1200
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
@@ -147,7 +187,8 @@ enum Snapshot {
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     _ = NSApplication.shared
-    exit(Snapshot.run(path: args[i + 1], word: i + 2 < args.count ? args[i + 2] : "hello"))
+    exit(Snapshot.run(path: args[i + 1], word: i + 2 < args.count ? args[i + 2] : "hello",
+                      chinese: args.contains("--zh")))
 }
 
 let app = NSApplication.shared

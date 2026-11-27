@@ -2,24 +2,32 @@ import Foundation
 import CoreGraphics
 
 public enum Lexicon {
-    /// 读“单词<TAB>计数”格式的词表。
+    /// 读“单词<TAB>计数[<TAB>提示]”格式的词表。
     public static func load(from url: URL) throws -> [(String, Double)] {
+        try loadEntries(from: url).map { ($0.word, $0.count) }
+    }
+
+    /// 带提示列的版本。拼音词表的提示是对应的常用汉字词，显示在候选栏里帮助辨认。
+    public static func loadEntries(from url: URL) throws -> [(word: String, count: Double, hint: String?)] {
         let text = try String(contentsOf: url, encoding: .utf8)
-        var out: [(String, Double)] = []
+        var out: [(word: String, count: Double, hint: String?)] = []
         for line in text.split(separator: "\n") {
             let parts = line.split(separator: "\t")
-            guard parts.count == 2, let count = Double(parts[1]) else { continue }
-            out.append((String(parts[0]), count))
+            guard parts.count >= 2, let count = Double(parts[1]) else { continue }
+            out.append((String(parts[0]), count, parts.count > 2 ? String(parts[2]) : nil))
         }
         return out
     }
 
-    /// 找英文词表：先找 App 包里的，再找源码仓库里的（`swift run` 开发时）。
-    public static func defaultURL() -> URL? {
-        if let url = Bundle.main.url(forResource: "words-en", withExtension: "txt") { return url }
+    /// 英文词表。
+    public static func defaultURL() -> URL? { url(named: "words-en") }
+
+    /// 找词表：先找 App 包里的，再找源码仓库里的（`swift run` 开发时）。
+    public static func url(named name: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: "txt") { return url }
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/words-en.txt")
+            .appendingPathComponent("Resources/\(name).txt")
         return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
     }
 }
