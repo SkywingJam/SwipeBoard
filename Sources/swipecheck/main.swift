@@ -257,6 +257,30 @@ if !evalOnly {
         check(!c.canUndoDelete, "删词后再输入，就不再显示撤销")
     }
     do {
+        // 英文：词后点空格再点句末标点，倒扣空格。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.swipe(idealPath("hello"))
+        c.tap(special(.space))
+        c.tap(key("."))
+        check(sink.text == "hello.", "滑词 + 空格 + 句号：删掉空格，句号贴在词后：\(sink.text.debugDescription)")
+        c.swipe(idealPath("world"))
+        check(sink.text == "hello. world", "句号后再滑词照样补空格：\(sink.text.debugDescription)")
+        c.tap(special(.toggleLayer))
+        c.tap(special(.space))
+        c.tap(key(",", .symbols))
+        check(sink.text == "hello. world,", "从符号层点逗号也倒扣空格：\(sink.text.debugDescription)")
+        c.tap(special(.space))
+        c.tap(special(.space))
+        c.tap(key("?", .symbols))
+        check(sink.text == "hello. world,  ?", "连按两次空格后不倒扣（空格前不是词）：\(sink.text.debugDescription)")
+        c.tap(special(.toggleLayer))
+        c.tap(key("a"))
+        c.tap(special(.space))
+        c.tap(key("b"))
+        check(sink.text.hasSuffix("?a b"), "空格后点字母不受影响：\(sink.text.debugDescription)")
+    }
+    do {
         // 滑动删词的实时预览：边滑边选中，往回滑缩小，松手才删。
         let sink = RecordingSink()
         let c = InputController(sink: sink, recognizer: enDecoder)

@@ -28,7 +28,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 
 ```sh
 swift build -c release
-.build/release/swipecheck                       # 输入逻辑检查（47 项）+ 旧识别器在合成轨迹上的准确率
+.build/release/swipecheck                       # 输入逻辑检查（52 项）+ 旧识别器在合成轨迹上的准确率
 .build/release/swipecheck --decoder             # 新解码器在合成轨迹上的评测（英文）
 .build/release/swipecheck --decoder --lexicon pinyin-zh   # 拼音
 .build/release/swipecheck --replay              # 用测试平台的真实记录评测新旧识别器

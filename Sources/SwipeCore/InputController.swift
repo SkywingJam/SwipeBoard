@@ -89,6 +89,10 @@ public final class InputController {
     /// 上一个打出的字符不是空格，下一次滑动前要补空格。
     private var lastWasWordChar = false
     private var lastShiftTap: Date?
+    /// 刚在一个词后面点了空格（英文）。紧接着点句末标点时要先删掉这个空格。
+    private var spaceAfterWord = false
+    /// 点了这些标点时，会删掉前面紧跟在词后的空格（hello + 空格 + . → hello.）。
+    private static let attachingPunctuation: Set<Character> = [".", ",", "?", "!", ";", ":", ")"]
     /// 最近一个完整的词（英文），作为下一笔的上下文。打了字母、标点、回车或移动光标后清空。
     private var contextWord: String?
 
@@ -127,23 +131,31 @@ public final class InputController {
 
     public func tap(_ key: Key, at point: CGPoint? = nil, now: Date = Date()) {
         onEvent?(.tap(key: key.label, point: point, language: language.label))
+        let wasSpaceAfterWord = spaceAfterWord
+        spaceAfterWord = false
         switch key.action {
         case .char(let c):
             let s = applyShift(String(c))
             // 英文：滑完一个词再点字母或数字，是开始新词，先补空格；标点直接贴在词后。
             // 拼音：接着拼，不补空格。
             if language.kind == .english, swipedWord != nil, c.isLetter || c.isNumber { sink.insert(" ") }
+            // 英文：词后点了空格又点句末标点，先删掉空格，标点贴在词后。
+            if language.kind == .english, wasSpaceAfterWord, Self.attachingPunctuation.contains(c) {
+                sink.deleteBackward(1)
+            }
             sink.insert(s)
             consumeShift()
             lastWasWordChar = true
             clearSwipe()
         case .space:
             sink.insert(" ")
+            let afterWord = lastWasWordChar && language.kind == .english
             lastWasWordChar = false
             // 空格不打断上下文：“thank” 空格 “you” 仍按 thank 判断下一个词。
             let keep = contextWord
             clearSwipe()
             contextWord = keep
+            spaceAfterWord = afterWord
         case .enter:
             sink.pressReturn()
             lastWasWordChar = false
@@ -183,6 +195,7 @@ public final class InputController {
     public func swipe(_ points: [CGPoint], times: [Double] = []) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
+        spaceAfterWord = false
         let info = language.recognizer.recognize(points, limit: 3,
                                                  context: language.kind == .english ? contextWord : nil,
                                                  times: times.count == points.count ? times : nil)
@@ -293,6 +306,7 @@ public final class InputController {
     }
 
     private func clearSwipe() {
+        spaceAfterWord = false
         canUndoDelete = false
         contextWord = nil
         swipedWord = nil
