@@ -6,6 +6,8 @@ public protocol TextSink: AnyObject {
     func insert(_ text: String)
     func deleteBackward(_ count: Int)
     func pressReturn()
+    /// 光标左移（负数）或右移（正数）若干字符。
+    func moveCursor(by steps: Int)
 }
 
 public enum ShiftState: Equatable {
@@ -41,6 +43,8 @@ public enum InputEvent {
     /// 点了第 index 个候选。
     case pick(index: Int, text: String)
     case language(String)
+    /// 在空格键上左右滑动移动光标。
+    case cursor(steps: Int)
 }
 
 /// 键盘的输入逻辑，不依赖界面。
@@ -189,6 +193,16 @@ public final class InputController {
         onChange?()
     }
 
+    /// 在空格键上左右滑动：移动光标。之后光标不在刚打的词末尾了，不再整词删除，也不自动补空格。
+    public func moveCursor(by steps: Int) {
+        guard steps != 0 else { return }
+        onEvent?(.cursor(steps: steps))
+        sink.moveCursor(by: steps)
+        clearSwipe()
+        lastWasWordChar = false
+        onChange?()
+    }
+
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
@@ -235,4 +249,5 @@ final class NullSink: TextSink {
     func insert(_ text: String) {}
     func deleteBackward(_ count: Int) {}
     func pressReturn() {}
+    func moveCursor(by steps: Int) {}
 }

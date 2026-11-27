@@ -216,6 +216,7 @@ enum Snapshot {
         func insert(_ s: String) { text += s }
         func deleteBackward(_ n: Int) { text.removeLast(min(n, text.count)) }
         func pressReturn() {}
+        func moveCursor(by steps: Int) {}
     }
 
     static func run(path: String, word: String, chinese: Bool) -> Int32 {

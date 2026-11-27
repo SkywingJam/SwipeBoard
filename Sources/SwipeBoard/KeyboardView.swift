@@ -17,6 +17,11 @@ final class KeyboardView: NSView {
 
     /// 滑过多远（键宽）算滑动而不是点击。
     private let swipeThreshold: CGFloat = 0.6
+    /// 空格键上横向每滑这么多（键宽）光标移动一格。
+    private let cursorStep: CGFloat = 0.35
+    /// 正在空格键上滑动移动光标；cursorAnchorX 是上次移动光标时的横坐标（键盘坐标）。
+    private var cursorMode = false
+    private var cursorAnchorX: CGFloat = 0
 
     init(controller: InputController) {
         self.controller = controller
@@ -227,7 +232,7 @@ final class KeyboardView: NSView {
         case .shift:
             drawCentered(controller.shift == .locked ? "⇪" : "⇧", attrs: big, in: r)
         case .space:
-            drawCentered("space", attrs: small, in: r)
+            drawCentered(cursorMode ? "◀  移动光标  ▶" : "space", attrs: small, in: r)
         case .globe:
             // 预留的语言键：地球图标 + 当前语言。
             let icon = r.divided(atDistance: r.height * 0.58, from: .minYEdge)
@@ -298,6 +303,8 @@ final class KeyboardView: NSView {
         isSwiping = false
         let up = toUnit(p)
         downUnit = up
+        cursorMode = false
+        cursorAnchorX = up.x
         swipeUnits = [up]
         downTime = Date()
         swipeTimes = [0]
@@ -314,6 +321,18 @@ final class KeyboardView: NSView {
         if !isSwiping, controller.layer == .letters, pressedKey?.isLetter == true,
            up.distance(to: start) > swipeThreshold {
             isSwiping = true
+        }
+        // 按住空格左右滑：移动光标（仿 Gboard）。
+        if pressedKey?.action == .space || cursorMode {
+            trail = []
+            let steps = Int((up.x - cursorAnchorX) / cursorStep)
+            if steps != 0 {
+                cursorMode = true
+                cursorAnchorX += CGFloat(steps) * cursorStep
+                controller.moveCursor(by: steps)
+            }
+            needsDisplay = true
+            return
         }
         if !isSwiping {
             pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
@@ -336,6 +355,7 @@ final class KeyboardView: NSView {
             return
         }
         trail = []
+        if cursorMode { return }
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
             if showsSystem {

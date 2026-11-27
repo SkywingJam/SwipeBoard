@@ -105,6 +105,8 @@ final class SessionRecorder {
             write(["type": "pick", "index": index, "text": text])
         case let .language(l):
             write(["type": "language", "language": l])
+        case let .cursor(steps):
+            write(["type": "cursor", "steps": steps])
         }
     }
 

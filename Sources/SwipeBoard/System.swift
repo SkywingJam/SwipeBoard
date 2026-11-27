@@ -28,6 +28,11 @@ final class EventTextSink: TextSink {
         post(keyCode: CGKeyCode(kVK_Return), shift: false, unicode: nil)
     }
 
+    func moveCursor(by steps: Int) {
+        let code = CGKeyCode(steps < 0 ? kVK_LeftArrow : kVK_RightArrow)
+        for _ in 0..<abs(steps) { post(keyCode: code, shift: false, unicode: nil) }
+    }
+
     private func post(keyCode: CGKeyCode, shift: Bool, unicode: [UniChar]?) {
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }

@@ -11,11 +11,24 @@ func check(_ cond: Bool, _ msg: String) {
     if cond { print("  ok   \(msg)") } else { print("  FAIL \(msg)"); failures += 1 }
 }
 
+/// 记录输出的假文本框，带光标位置。
 final class RecordingSink: TextSink {
     var text = ""
-    func insert(_ s: String) { text += s }
-    func deleteBackward(_ n: Int) { text.removeLast(min(n, text.count)) }
-    func pressReturn() { text += "\n" }
+    /// 光标在第几个字符之后。
+    var cursor = 0
+    func insert(_ s: String) {
+        let i = text.index(text.startIndex, offsetBy: cursor)
+        text.insert(contentsOf: s, at: i)
+        cursor += s.count
+    }
+    func deleteBackward(_ n: Int) {
+        let k = min(n, cursor)
+        let end = text.index(text.startIndex, offsetBy: cursor)
+        text.removeSubrange(text.index(end, offsetBy: -k)..<end)
+        cursor -= k
+    }
+    func pressReturn() { insert("\n") }
+    func moveCursor(by steps: Int) { cursor = max(0, min(text.count, cursor + steps)) }
 }
 
 // --lexicon pinyin-zh：换成拼音词表，只跑准确率评测。
@@ -159,6 +172,20 @@ if !evalOnly {
         check(sink.text == "what is the", "之后再滑照样补空格：\(sink.text.debugDescription)")
         c.tap(special(.backspace))
         check(sink.text == "what is ", "退格删掉刚滑出的词：\(sink.text.debugDescription)")
+    }
+    do {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.swipe(idealPath("hello"))
+        c.swipe(idealPath("world"))
+        c.moveCursor(by: -6)
+        check(sink.cursor == 5, "空格键滑动把光标左移 6 格：光标在 \(sink.cursor)")
+        c.tap(special(.backspace))
+        check(sink.text == "hell world", "移动光标后退格只删一个字：\(sink.text.debugDescription)")
+        c.swipe(idealPath("the"))
+        check(sink.text == "hellthe world", "移动光标后滑动不自动补空格：\(sink.text.debugDescription)")
+        c.moveCursor(by: 100)
+        check(sink.cursor == sink.text.count, "光标右移到末尾为止")
     }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()
