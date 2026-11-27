@@ -58,6 +58,15 @@ swift build -c release
 - 新录的采样记录用 `python3 scripts/split-sessions.py` 分进 train / test（按笔画哈希固定划分），评测集变了要同时更新 `perf/thresholds.json` 里 `real_*` 的基线。
 - 2026-11-28 之前的参数是用全部 105 笔真实记录调的，所以现在的 `user/test` 对它们不完全是“没见过”的数据；之后的调参只用 train。
 
+### 日常记录
+
+菜单“记录日常滑动”打开后（默认关），日常使用的滑动记到本机 `~/Library/Application Support/SwipeBoard/daily/`。代码在 `DailyRecorder`（App）和 `ImplicitLabeler`（SwipeCore，规则有自检）。
+
+- 答案从操作推断，每笔记下来源：`picked`（点了候选）、`accepted`（滑完接着打字、没改）、`reswiped`（退格删掉后重滑的词）、`typed`（退格删掉后手打的词）。移动光标、滑动删词、撤销、切换语言、在键盘外点鼠标、收起键盘时，未定的笔全部丢弃。
+- 脱敏：只记滑动笔画（轨迹、时间、候选、答案、来源），点击的键不记；焦点在密码框（系统安全输入开着或焦点是密码框，判断不出来也算）整笔不记；答案每个词（拼音每个单元）都要在词表前 2 万；不记上一个词、App、窗口、前后文字和时刻；文件按日期分，每次写入打乱整份文件的顺序。
+- `accepted` 只说明用户没改，认错了没发现的也算进来，而且只有认对的才会被接受，用来评测会把准确率估高。日常数据主要用来调参和找难例（`reswiped`、`typed`、`picked`），评分仍以测试平台的采样为准，暂不进门禁。
+- 进数据仓库：`python3 scripts/collect-daily.py` 先列清单（每个词几次）给用户过目，不想收的词用 `--drop 词1,词2` 去掉，确认后加 `--apply` 按轨迹哈希分进 `daily/train`、`daily/test`，并删掉本机记录。
+
 调试用的环境变量（只在评测工具里生效）：`SWIPE_SAMPLES_PER_KEY`、`SWIPE_BACK_WEIGHT`、`SWIPE_PAUSE_WEIGHT` 覆盖对应参数；`SWIPE_SHRINK=0.75` 让合成轨迹整体缩小。
 
 ## 性能检测（新功能推送前跑）
@@ -91,6 +100,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-gesture 文件` | 写出触控板设备数和收到的触点帧数 |
 | `--probe-delete-preview` | 启动 2 秒后模拟按住退格往左滑并停 4 秒，用来截图检查删除预览 |
 | `--probe-native-drag 文件` | 发真实的鼠标事件拖动键盘，检查慢拖（照常移动、保存位置）、快甩（收起）、拖出边缘（收起）、拖右上角缩放（大小、快照移除、位置保存）四种情况，结果写到文件。会移动真实光标；结束后恢复键盘位置。配合环境变量 `SWIPEBOARD_DRAGLOG=文件`（`open --env`）记下每次拖动收到的事件和收起原因 |
+| `--probe-daily 文件` | 检查日常记录：正常接受、点候选、密码框里（会开一个带密码框的小窗口并拿到焦点）、罕见词四种情况。必须配 `SWIPEBOARD_DAILY_DIR=文件夹`（`open --env`），不碰真正的记录；结束后恢复记录开关 |
 | `--probe-drag 文件` | 模拟拖动缩放，记下每一步的耗时和 draw 调用次数；结束后恢复大小。环境变量 `PROBE_WIDTH=0.9` 先把键盘设成屏幕宽度的这个比例；`--probe-native-drag` 配 `PROBE_RESIZE_HOLD=秒` 延长缩放中途的停顿，方便截图 |
 
 需要辅助功能权限的检查，一律放进 App 的调试开关里做。不要从终端直接调用辅助功能接口：macOS 会把请求算到终端所在的 App（如 T3 Code）头上并弹出授权窗口。

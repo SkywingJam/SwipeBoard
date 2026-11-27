@@ -59,6 +59,8 @@ public enum InputEvent {
     case deleteWords(count: Int)
     /// 点了“撤销删除”。
     case undo
+    /// 前后关系断了：在键盘外点了鼠标，或键盘收起。
+    case contextBreak
 }
 
 /// 键盘的输入逻辑，不依赖界面。
@@ -304,6 +306,7 @@ public final class InputController {
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
+        onEvent?(.contextBreak)
         guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
                 || spaceAfterWord || canUndoDelete || contextWord != nil else { return }
         clearSwipe()
@@ -313,6 +316,7 @@ public final class InputController {
 
     /// 键盘收起时调用，下次弹出不再接着上次的状态补空格。
     public func reset() {
+        onEvent?(.contextBreak)
         clearSwipe()
         pendingDeleteCount = 0
         lastWasWordChar = false

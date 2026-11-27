@@ -1,0 +1,166 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import SwipeCore
+
+/// 日常使用时记录滑动，用来扩充评测和调参数据。菜单里打开，默认关；只存在本机。
+///
+/// 答案由 ImplicitLabeler 从操作推断（点了候选、没改、退格后重滑或手打）。脱敏规则：
+/// - 只记滑动的笔画（轨迹、每点时间、候选、推断的答案和来源），点击的键一律不记。
+/// - 焦点在密码框时整笔不记（系统“安全输入”开着，或焦点元素是密码框）；判断不出来也不记。
+/// - 答案的每个词（拼音的每个单元）都要在词表前 2 万，否则整笔不记（避免人名之类）。
+/// - 不记上一个词、App、窗口、前后文字和具体时刻；文件按日期分，每次写入时打乱整份文件的顺序。
+final class DailyRecorder {
+    static let enabledKey = "dailyRecording"
+    static let topWords = 20000
+
+    static var directory: URL {
+        // 调试（--probe-daily）：环境变量 SWIPEBOARD_DAILY_DIR 换一个文件夹，不碰真正的记录。
+        if let d = ProcessInfo.processInfo.environment["SWIPEBOARD_DAILY_DIR"] { return URL(fileURLWithPath: d, isDirectory: true) }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SwipeBoard/daily", isDirectory: true)
+    }
+
+    var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
+            if !newValue { flush() }
+        }
+    }
+
+    private let labeler = ImplicitLabeler()
+    /// 每种语言允许记录的词（拼音是单元），词表前 topWords 个。第一次用到时才加载。
+    private lazy var allowed: [String: Set<String>] = {
+        var out: [String: Set<String>] = [:]
+        for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
+            guard let url = Lexicon.url(named: name), let entries = try? Lexicon.loadEntries(from: url) else { continue }
+            out[lang] = Set(entries.prefix(Self.topWords).map(\.word))
+        }
+        return out
+    }()
+    /// 每一笔滑动时焦点是不是密码框（按 ImplicitLabeler 的编号）。没有记录表示还没判断出来。
+    private var secure: [Int: Bool] = [:]
+    private var buffer: [String] = []
+    private let queue = DispatchQueue(label: "SwipeBoard.DailyRecorder")
+
+    init() {
+        labeler.onLabeled = { [weak self] in self?.store($0) }
+    }
+
+    func handle(_ e: InputEvent) {
+        guard enabled else { return }
+        if case let .stroke(_, _, _, _, committed) = e, committed != nil { checkSecure(id: labeler.upcomingID) }
+        labeler.handle(e)
+    }
+
+    /// 写盘（收起键盘、关掉记录时调用；退出时 wait 为 true，写完再返回）。
+    func flush(wait: Bool = false) {
+        guard !buffer.isEmpty else { return }
+        let lines = buffer
+        buffer = []
+        let day = Self.dayString()
+        if wait { queue.sync { Self.append(lines, day: day) } } else { queue.async { Self.append(lines, day: day) } }
+    }
+
+    // MARK: - 密码框
+
+    private func checkSecure(id: Int) {
+        if IsSecureEventInputEnabled() { secure[id] = true; return }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { secure[id] = true; return }
+        queue.async { [weak self] in
+            let isSecure = Self.focusedIsSecure(pid: pid)
+            DispatchQueue.main.async { self?.secure[id] = isSecure }
+        }
+    }
+
+    /// 焦点元素是不是密码框。读不到时当成是（宁可少记）。
+    private static func focusedIsSecure(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let el = focused else { return true }
+        var sub: CFTypeRef?
+        AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        return (sub as? String) == kAXSecureTextFieldSubrole
+    }
+
+    // MARK: - 过滤和保存
+
+    private func store(_ s: ImplicitLabeler.Labeled) {
+        defer { secure[s.id] = nil }
+        guard secure[s.id] == false, let words = allowed[s.language] else { return }
+        let label = s.label.lowercased()
+        let units = s.units?.map { $0.lowercased() }
+            ?? (s.language == "EN" ? label.split(separator: " ").map(String.init) : Self.segment(label, words))
+        guard let units, !units.isEmpty, units.allSatisfy(words.contains) else { return }
+        func r(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+        let obj: [String: Any] = [
+            "type": "stroke",
+            "language": s.language,
+            "label": label,
+            "labelSource": s.source.rawValue,
+            // 没有时间（或个数对不上）时补 0，不能让 zip 把轨迹截短。
+            "points": s.points.enumerated().map { i, p in
+                [r(Double(p.x)), r(Double(p.y)), s.times.count == s.points.count ? s.times[i].rounded() : 0]
+            },
+            "candidates": s.candidates.map { ["text": $0.lowercased()] },
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8) else { return }
+        buffer.append(line)
+        if buffer.count >= 10 { flush() }
+    }
+
+    /// 连写的拼音切成词表里的单元（切不开返回 nil）。
+    private static func segment(_ s: String, _ vocab: Set<String>) -> [String]? {
+        let c = Array(s)
+        guard !c.isEmpty else { return nil }
+        var prev = [Int?](repeating: nil, count: c.count + 1)
+        var ok = [Bool](repeating: false, count: c.count + 1)
+        ok[0] = true
+        for i in 0..<c.count where ok[i] {
+            for j in (i + 1)...c.count where !ok[j] && vocab.contains(String(c[i..<j])) { ok[j] = true; prev[j] = i }
+        }
+        guard ok[c.count] else { return nil }
+        var out: [String] = []
+        var j = c.count
+        while j > 0, let i = prev[j] { out.insert(String(c[i..<j]), at: 0); j = i }
+        return out
+    }
+
+    private static func dayString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    /// 追加到当天的文件，并打乱整份文件的笔画顺序（看不出先后，拼不出句子）。
+    private static func append(_ lines: [String], day: String) {
+        let dir = directory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("\(day)-daily.jsonl")
+        var strokes = ((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+            .split(separator: "\n").map(String.init).filter { $0.contains("\"type\":\"stroke\"") }
+        strokes += lines
+        strokes.shuffle()
+        let header = "{\"mode\":\"daily\",\"type\":\"session\"}"
+        try? ([header] + strokes).joined(separator: "\n").appending("\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - 菜单用
+
+    /// 本机已记的笔数。
+    static func count() -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "jsonl" }.reduce(0) { n, url in
+            n + ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\"type\":\"stroke\"").count - 1
+        }
+    }
+
+    func deleteAll() {
+        buffer = []
+        queue.sync { try? FileManager.default.removeItem(at: Self.directory) }
+    }
+}

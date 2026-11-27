@@ -111,6 +111,8 @@ final class SessionRecorder {
             write(["type": "deleteWords", "count": count])
         case .undo:
             write(["type": "undo"])
+        case .contextBreak:
+            write(["type": "contextBreak"])
         }
     }
 
@@ -251,6 +253,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             return
         }
         controller.suppressOutput = s.mode == .calibration
+        // 测试期间接管输入事件（日常记录暂停），结束时还给原来的处理。
+        savedOnEvent = controller.onEvent
         controller.onEvent = { [weak self] e in self?.handle(e) }
         scroll.isHidden = s.mode == .calibration
         skipButton.isEnabled = true
@@ -338,12 +342,15 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         resultLabel.stringValue = summary() + "\n记录已保存：\(path)"
     }
 
+    private var savedOnEvent: ((InputEvent) -> Void)?
+
     private func stop(save: Bool) {
         guard let r = recorder else { return }
         r.write(["type": "end", "summary": summary()])
         r.close()
         recorder = nil
-        controller.onEvent = nil
+        controller.onEvent = savedOnEvent
+        savedOnEvent = nil
         controller.suppressOutput = false
         skipButton.isEnabled = false
         stopButton.isEnabled = false

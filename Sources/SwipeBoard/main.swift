@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "autoHideInFullscreen") }
     }
     private var gestureAvailable = false
+    private let daily = DailyRecorder()
     /// 滑动删词开始时的前台 App；松手时焦点不在它上面就不删。
     private var deleteTargetPID: pid_t?
     /// 删除预览读取的序号，只认最新一次。
@@ -39,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         controller = InputController(sink: EventTextSink(), languages: languages)
+        // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
+        controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
         controller.onChange = { [weak view] in view?.needsDisplay = true }
         controller.onLanguageChange = { [weak self] lang in
@@ -244,6 +247,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 调试：--probe-daily <结果文件> 检查日常记录：正常接受、点候选、密码框里、罕见词四种情况。
+        // 要配环境变量 SWIPEBOARD_DAILY_DIR（open --env）把记录写到别的文件夹；结束后恢复记录开关。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-daily"), i + 1 < CommandLine.arguments.count,
+           ProcessInfo.processInfo.environment["SWIPEBOARD_DAILY_DIR"] != nil {
+            let out = CommandLine.arguments[i + 1]
+            let wasEnabled = daily.enabled
+            daily.enabled = true
+            controller.suppressOutput = true
+            show()
+            let c = controller!
+            func key(_ a: KeyAction) -> Key { KeyboardLayout.keys(for: .letters).first { $0.action == a }! }
+            let space = key(.space), period = KeyboardLayout.keys(for: .letters).first { $0.label == "." }!
+            var rare = "?"
+            if let url = Lexicon.url(named: "words-en"), let e = try? Lexicon.loadEntries(from: url) {
+                rare = e.dropFirst(30000).first { $0.word.count >= 6 && $0.word.allSatisfy(\.isLetter) }?.word ?? "?"
+            }
+            var log = ""
+            var secureWindow: NSWindow?
+            let steps: [(Double, () -> Void)] = [
+                (1.5, { c.swipe(SwipeRecognizer.keyPath(for: "hello")) }),
+                (0.6, { c.tap(space) }),
+                (0.3, { c.swipe(SwipeRecognizer.keyPath(for: "hello")) }),
+                (0.6, { c.pickCandidate(1); log += "点的候选：\(c.candidates.count > 1 ? c.candidates[1] : "-")\n"; c.tap(period) }),
+                (0.3, {
+                    let w = NSWindow(contentRect: CGRect(x: 200, y: 200, width: 300, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+                    w.isReleasedWhenClosed = false
+                    let field = NSSecureTextField(frame: CGRect(x: 20, y: 25, width: 260, height: 24))
+                    w.contentView?.addSubview(field)
+                    NSApp.activate(ignoringOtherApps: true)
+                    w.makeKeyAndOrderFront(nil)
+                    w.makeFirstResponder(field)
+                    secureWindow = w
+                }),
+                (0.8, { log += "密码框时安全输入：\(IsSecureEventInputEnabled())\n"; c.swipe(SwipeRecognizer.keyPath(for: "world")) }),
+                (0.6, { c.tap(space) }),
+                (0.3, { secureWindow?.close(); secureWindow = nil }),
+                (0.8, { log += "罕见词（排名 3 万以后）：\(rare)\n"; c.swipe(SwipeRecognizer.keyPath(for: rare)); log += "  认成：\(c.candidates.first ?? "-")\n" }),
+                (0.6, { c.tap(space) }),
+                (0.3, { [self] in
+                    daily.flush(wait: true)
+                    let files = (try? FileManager.default.contentsOfDirectory(at: DailyRecorder.directory, includingPropertiesForKeys: nil)) ?? []
+                    for f in files {
+                        let text = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
+                        log += "文件 \(f.lastPathComponent)：\n" + text.split(separator: "\n").map { line -> String in
+                            guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return "  ?" }
+                            return o["type"] as? String == "stroke"
+                                ? "  笔画 答案=\(o["label"] ?? "") 来源=\(o["labelSource"] ?? "") 点数=\((o["points"] as? [Any])?.count ?? 0) 字段=\(o.keys.sorted())"
+                                : "  头 \(o)"
+                        }.joined(separator: "\n") + "\n"
+                    }
+                    daily.enabled = wasEnabled
+                    try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                    NSApp.terminate(nil)
+                }),
+            ]
+            var t = 0.0
+            for (delay, act) in steps { t += delay; DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: act) }
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--probe-ime"), i + 1 < CommandLine.arguments.count {
             IMEProbe.run(output: CommandLine.arguments[i + 1], inputSource: inputSource, sink: EventTextSink())
         }
@@ -323,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             systemCandidates.clear()
             controller.reset()
             inputSource.restore()
+            daily.flush()
         }
         if wantIcon { dockIcon.orderFrontRegardless() } else { dockIcon.orderOut(nil) }
     }
@@ -390,6 +452,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuDelegate {
     // 每次打开菜单时重建，权限状态保持最新。
+    @objc func toggleDaily() { daily.enabled.toggle() }
+
+    @objc func openDailyFolder() {
+        daily.flush(wait: true)
+        try? FileManager.default.createDirectory(at: DailyRecorder.directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(DailyRecorder.directory)
+    }
+
+    @objc func deleteDaily() {
+        let alert = NSAlert()
+        alert.messageText = "删除全部日常记录？"
+        alert.informativeText = "本机记下的 \(DailyRecorder.count()) 笔日常滑动会被删除，不能恢复。已经整理进评测数据仓库的不受影响。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { daily.deleteAll() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        daily.flush(wait: true)
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let toggleItem = NSMenuItem(title: mode == .shown && !suppressedByFullscreen ? "隐藏键盘" : "显示键盘",
@@ -423,6 +507,19 @@ extension AppDelegate: NSMenuDelegate {
         let benchItem = NSMenuItem(title: "测试平台…", action: #selector(openTestBench), keyEquivalent: "")
         benchItem.target = self
         menu.addItem(benchItem)
+        let dailyItem = NSMenuItem(title: "记录日常滑动（只存在本机，用于改进识别）", action: #selector(toggleDaily), keyEquivalent: "")
+        dailyItem.target = self
+        dailyItem.state = daily.enabled ? .on : .off
+        menu.addItem(dailyItem)
+        let n = DailyRecorder.count()
+        if daily.enabled || n > 0 {
+            let open = NSMenuItem(title: "    已记 \(n) 笔，打开文件夹", action: #selector(openDailyFolder), keyEquivalent: "")
+            open.target = self
+            menu.addItem(open)
+            let del = NSMenuItem(title: "    删除全部日常记录…", action: #selector(deleteDaily), keyEquivalent: "")
+            del.target = self
+            menu.addItem(del)
+        }
         menu.addItem(.separator())
         if AXIsProcessTrusted() {
             menu.addItem(NSMenuItem(title: "辅助功能权限：已授权", action: nil, keyEquivalent: ""))

@@ -355,6 +355,38 @@ if !evalOnly {
         c.breakContext()
         check(!c.canUndoDelete, "删词后在键盘外点过鼠标，不再提供撤销删除")
     }
+    do {
+        // 日常记录的隐式标注：从操作推断每一笔的答案。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        let labeler = ImplicitLabeler()
+        var got: [(String, String)] = []
+        labeler.onLabeled = { got.append(($0.label, $0.source.rawValue)) }
+        c.onEvent = { labeler.handle($0) }
+        func swipe(_ w: String) { c.swipe(idealPath(w)) }
+        swipe("hello"); c.tap(special(.space))
+        check(got.map(\.0) == ["hello"] && got.last?.1 == "accepted", "滑完打空格：首选被接受：\(got)")
+        got = []
+        swipe("world"); swipe("again")
+        check(got.map(\.0) == ["world"], "接着滑下一笔：上一笔被接受，最新一笔还没定：\(got)")
+        got = []
+        c.tap(special(.space))
+        swipe("hello"); c.pickCandidate(1); let picked = c.candidates[1]; c.tap(key("."))
+        check(got.count == 2 && got[1] == (picked, "picked"), "点了候选：答案是点的那个：\(got)")
+        got = []
+        swipe("hello"); c.tap(special(.backspace)); swipe("world"); c.tap(special(.space))
+        check(got.map(\.0) == ["world", "world"] && got.map(\.1) == ["accepted", "reswiped"], "退格删掉重滑：被删的那笔答案是重滑的词：\(got)")
+        got = []
+        swipe("hello"); c.tap(special(.backspace)); for ch in "help" { c.tap(key(ch)) }; c.tap(special(.space))
+        check(got.count == 1 && got[0] == ("help", "typed"), "退格删掉手打：答案是手打的词：\(got)")
+        got = []
+        swipe("hello"); c.moveCursor(by: -2); c.tap(special(.space))
+        check(got.isEmpty, "滑完移动光标：前后关系不可靠，丢弃：\(got)")
+        swipe("hello"); c.breakContext(); c.tap(special(.space))
+        check(got.isEmpty, "滑完在键盘外点鼠标：丢弃：\(got)")
+        swipe("hello"); c.tap(special(.backspace)); c.tap(special(.backspace)); swipe("world"); c.tap(special(.space))
+        check(got.map(\.0) == ["world"], "删掉之后又往前删：被删的那笔丢弃，只留重滑的：\(got)")
+    }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()
         let zhLang = Language(label: "中", kind: .pinyin,
