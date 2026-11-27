@@ -27,11 +27,31 @@ func makeEvalSets(entries: [(String, Double)], joiner: String, seed: UInt64, per
         let b = short[Int.random(in: 0..<short.count, using: &rng)]
         return EvalCase(expected: a + joiner + b, units: [a, b])
     }
+    // 来回折返多的词：理想路线里至少 4 处转角超过 120°（如 shujuji、jiujiu、minimum）。
+    func sharpTurns(_ w: String) -> Int {
+        let k = SwipeRecognizer.keyPath(for: w)
+        guard k.count >= 3 else { return 0 }
+        var n = 0
+        for i in 1..<(k.count - 1) {
+            let a = CGPoint(x: k[i].x - k[i - 1].x, y: k[i].y - k[i - 1].y)
+            let b = CGPoint(x: k[i + 1].x - k[i].x, y: k[i + 1].y - k[i].y)
+            let cos = (a.x * b.x + a.y * b.y) / max(0.0001, hypot(a.x, a.y) * hypot(b.x, b.y))
+            if cos < -0.5 { n += 1 }
+        }
+        return n
+    }
+    let zigzag = ranked.prefix(20000).filter { sharpTurns($0) >= 4 }
     var sets: [(String, [EvalCase])] = [
         ("单词 前 1000", single(0..<1000)),
         ("单词 1000–5000", single(1000..<5000)),
         ("两个常用词连滑", pairs),
     ]
+    if zigzag.count >= 20 {
+        sets.append(("多折返词", (0..<perSet).map { _ in
+            let w = zigzag[Int.random(in: 0..<zigzag.count, using: &rng)]
+            return EvalCase(expected: w, units: [w])
+        }))
+    }
     // 英文：真实常见词组（来自二元组表前 3000 个，两个词都在常用词范围内）。
     if joiner == " ", let url = Lexicon.url(named: "bigrams-en"), let bi = try? Lexicon.loadBigrams(from: url) {
         let rank = Dictionary(entries.enumerated().map { ($1.0, $0) }, uniquingKeysWith: { a, _ in a })
@@ -93,6 +113,8 @@ func runDecoderEval(lexiconName: String) throws {
     let pinyin = lexiconName != "words-en"
     let joiner = pinyin ? "" : " "
     let decoder = try PathDecoder.load(lexiconName, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))!
+    // 调试：SWIPE_SAMPLES_PER_KEY=0 换回固定 32 个采样点（旧做法）做对比。
+    if let v = ProcessInfo.processInfo.environment["SWIPE_SAMPLES_PER_KEY"].flatMap(Double.init) { decoder.params.samplesPerKey = v }
     let old = SwipeRecognizer(lexicon: entries.map { ($0.word, $0.count) })
     print("词表 \(lexiconName)：\(decoder.unitCount) 个单元")
 

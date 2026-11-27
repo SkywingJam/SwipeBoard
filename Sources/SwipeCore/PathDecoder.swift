@@ -63,6 +63,11 @@ public final class PathDecoder: StrokeRecognizer {
         public var pauseWeight: Double = 0
         /// 停顿离候选最近的字母超过这个距离（键宽）才扣分。
         public var pauseSlack: CGFloat = 0.6
+        /// 每个键宽的轨迹取多少个采样点。轨迹长时点数跟着变多，来回折返多的词（如 shujuji）不会被抹平。
+        /// 0 表示不论长短都取 minSamples 个（旧做法）。
+        public var samplesPerKey: Double = 4
+        public var minSamples: Int = 32
+        public var maxSamples: Int = 96
         public init() {}
     }
 
@@ -157,10 +162,13 @@ public final class PathDecoder: StrokeRecognizer {
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
                           times: [Double]? = nil) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
-        let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
-        let n = Self.sampleCount
-        let pts = Geometry.resample(rawInput, count: n)
         let p = params
+        let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
+        let length = Double(Geometry.pathLength(rawInput))
+        let n = p.samplesPerKey > 0
+            ? min(p.maxSamples, max(p.minSamples, Int(length * p.samplesPerKey) + 1))
+            : p.minSamples
+        let pts = Geometry.resample(rawInput, count: n)
         let inf = Double.infinity
 
         // 每个键到每个轨迹点的距离²，提前算好。

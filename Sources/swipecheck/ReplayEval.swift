@@ -12,6 +12,8 @@ struct RecordedStroke {
     let label: String?
     /// 记录时识别出的候选（当时的算法）。
     let recorded: [String]
+    /// 前一个词（FUTO 数据集里同一句话的上一个词）。
+    var context: String? = nil
 }
 
 struct RecordedSubmit {
@@ -55,7 +57,8 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
                     points: raw.map { CGPoint(x: $0[0], y: $0[1]) },
                     times: raw.map { $0.count > 2 ? $0[2] : 0 },
                     label: obj["label"] as? String,
-                    recorded: cands))
+                    recorded: cands,
+                    context: obj["context"] as? String))
             case "submit":
                 submits.append(RecordedSubmit(
                     language: sessionLang,
@@ -74,23 +77,27 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
 struct Recognizers {
     let decoder: [String: PathDecoder]
     let old: [String: SwipeRecognizer]
+    var vocab: [String: Set<String>] = [:]
 
     static func load() throws -> Recognizers {
-        var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:]
+        var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:], v: [String: Set<String>] = [:]
         for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
             guard let url = Lexicon.url(named: name) else { continue }
             let e = try Lexicon.loadEntries(from: url)
             d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
             // 调试：SWIPE_PAUSE_WEIGHT=0 关掉停顿判断，或试别的权重。
             if let w = ProcessInfo.processInfo.environment["SWIPE_PAUSE_WEIGHT"].flatMap(Double.init) { d[lang]?.params.pauseWeight = w }
+            if let v = ProcessInfo.processInfo.environment["SWIPE_SAMPLES_PER_KEY"].flatMap(Double.init) { d[lang]?.params.samplesPerKey = v }
             o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
+            v[lang] = Set(e.map(\.word))
         }
-        return Recognizers(decoder: d, old: o)
+        return Recognizers(decoder: d, old: o, vocab: v)
     }
 }
 
 /// `swipecheck --replay --tune`：用真实采样 + 带大幅冲过头的合成轨迹调解码器参数（坐标下降）。
 /// 真实数据少（几十笔），只用它容易过拟合：分数 = 真实 50% + 冲过头合成 25% + 规整合成 25%。
+/// 同时给了 FUTO 数据（文件名带 futo）时：用户 35% + FUTO 35% + 两种合成各 15%。调参请用 FUTO 的 dev 集，评测用 test 集。
 func tuneOnReal(strokes: [RecordedStroke]) throws {
     let labeled = strokes.filter { $0.label != nil }
     var decoders: [String: PathDecoder] = [:]
@@ -127,11 +134,16 @@ func tuneOnReal(strokes: [RecordedStroke]) throws {
     }
     func score(_ p: PathDecoder.Params) -> (Double, String) {
         for d in decoders.values { d.params = p }
-        var real = 0, realN = 0, syn = 0, synN = 0
+        // 真人记录分两组：文件名带 futo 的是 FUTO 数据集（手机手指），其余是用户在触控板上录的。
+        var real = 0, realN = 0, fu = 0, fuN = 0, syn = 0, synN = 0
         for s in labeled {
             guard let d = decoders[s.language] else { continue }
-            realN += 1
-            if d.recognize(s.points, limit: 1).first?.text == s.label { real += 1 }
+            let ok = d.recognize(s.points, limit: 1, context: s.context, times: s.times).first?.text == s.label
+            if s.file.contains("futo") {
+                fuN += 1; if ok { fu += 1 }
+            } else {
+                realN += 1; if ok { real += 1 }
+            }
         }
         for (lang, cases) in synth {
             for (want, pts) in cases {
@@ -147,9 +159,11 @@ func tuneOnReal(strokes: [RecordedStroke]) throws {
             }
         }
         let r = Double(real) / Double(max(realN, 1)), sy = Double(syn) / Double(max(synN, 1))
-        let c = Double(cl) / Double(max(clN, 1))
-        let total = 0.5 * r + 0.25 * sy + 0.25 * c
-        return (total, String(format: "%.3f（真实 %d/%d，冲过头合成 %d/%d，规整合成 %d/%d）", total, real, realN, syn, synN, cl, clN))
+        let c = Double(cl) / Double(max(clN, 1)), f = Double(fu) / Double(max(fuN, 1))
+        // 有 FUTO 数据时：用户 35% + FUTO 35% + 两种合成各 15%；没有时：用户 50% + 两种合成各 25%。
+        let total = fuN > 0 ? 0.35 * r + 0.35 * f + 0.15 * sy + 0.15 * c : 0.5 * r + 0.25 * sy + 0.25 * c
+        return (total, String(format: "%.3f（用户 %d/%d，FUTO %d/%d，冲过头合成 %d/%d，规整合成 %d/%d）",
+                              total, real, realN, fu, fuN, syn, synN, cl, clN))
     }
     var p = PathDecoder.Params()
     p.beamWidth = 300
@@ -197,7 +211,9 @@ func runReplay(paths: [String], reportPath: String?) throws {
 
     var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []
     for s in strokes {
-        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: nil, times: s.times).map(\.text) ?? []
+        // --context：把记录里的上一个词作为上下文（FUTO 数据有，测试平台的采样没有）。
+        let ctx = CommandLine.arguments.contains("--context") ? s.context : nil
+        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: ctx, times: s.times).map(\.text) ?? []
         let oldR: [String] = recs.old[s.language].map { r in
             let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
             return c.map(\.text)
@@ -215,7 +231,18 @@ func runReplay(paths: [String], reportPath: String?) throws {
         print("\n[\(lang)] 共 \(labeled.count) 笔有答案")
         print("  新解码器：首选 \(n1)，前 3 \(n3)")
         print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）")
-        for r in labeled where r.new.first != r.stroke.label {
+        // 答案里有词表外的词时，另算“词表内”的准确率（词表外的词不可能认对）。
+        if let vocab = recs.vocab[lang] {
+            let inv = labeled.filter { $0.stroke.label!.split(separator: " ").allSatisfy { vocab.contains(String($0)) } }
+            if inv.count < labeled.count {
+                let i1 = inv.filter { $0.new.first == $0.stroke.label }.count
+                let i3 = inv.filter { $0.new.contains($0.stroke.label!) }.count
+                let q1 = inv.filter { $0.old.first == $0.stroke.label }.count
+                func pc(_ a: Int, _ b: Int) -> String { String(format: "%.1f%%", Double(a) * 100 / Double(max(b, 1))) }
+                print("  其中词表内 \(inv.count) 笔（词表外 \(labeled.count - inv.count) 笔）：新解码器首选 \(pc(i1, inv.count))、前 3 \(pc(i3, inv.count))；旧识别器首选 \(pc(q1, inv.count))")
+            }
+        }
+        for r in labeled.prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) where r.new.first != r.stroke.label {
             print("  ✗ \(r.stroke.label!) → 新 \(r.new)  旧 \(r.old)")
         }
     }
