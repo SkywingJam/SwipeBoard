@@ -79,7 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func loadLanguages() -> [Language] {
         guard let enURL = Lexicon.defaultURL(), let en = try? Lexicon.load(from: enURL) else { return [] }
         var langs = [Language(label: "EN", kind: .english,
-                              recognizer: PathDecoder(entries: en.map { ($0.0, $0.1, nil) }, joiner: " "))]
+                              recognizer: (try? PathDecoder.load("words-en")).flatMap { $0 }
+                                ?? PathDecoder(entries: en.map { ($0.0, $0.1, nil) }, joiner: " "))]
         if InputSourceGuard.pinyinAvailable, let zhURL = Lexicon.url(named: "pinyin-zh"),
            let zh = try? Lexicon.loadEntries(from: zhURL) {
             let decoder = PathDecoder(entries: zh.map { ($0.word, $0.count, $0.hint) }, joiner: "")

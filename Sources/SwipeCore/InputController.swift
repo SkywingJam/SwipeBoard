@@ -77,6 +77,8 @@ public final class InputController {
     /// 上一个打出的字符不是空格，下一次滑动前要补空格。
     private var lastWasWordChar = false
     private var lastShiftTap: Date?
+    /// 最近一个完整的词（英文），作为下一笔的上下文。打了字母、标点、回车或移动光标后清空。
+    private var contextWord: String?
 
     public init(sink: TextSink, languages: [Language]) {
         precondition(!languages.isEmpty)
@@ -126,7 +128,10 @@ public final class InputController {
         case .space:
             sink.insert(" ")
             lastWasWordChar = false
+            // 空格不打断上下文：“thank” 空格 “you” 仍按 thank 判断下一个词。
+            let keep = contextWord
             clearSwipe()
+            contextWord = keep
         case .enter:
             sink.pressReturn()
             lastWasWordChar = false
@@ -166,7 +171,8 @@ public final class InputController {
     public func swipe(_ points: [CGPoint], times: [Double] = []) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
-        let info = language.recognizer.recognize(points, limit: 3)
+        let info = language.recognizer.recognize(points, limit: 3,
+                                                 context: language.kind == .english ? contextWord : nil)
         let found = info.map { english ? applyShift($0.text) : $0.text }
         onEvent?(.stroke(points: points, times: times, language: language.label, candidates: info, committed: found.first))
         guard let top = found.first else { return }
@@ -176,6 +182,7 @@ public final class InputController {
         candidates = found
         candidateInfo = info
         selectedCandidate = 0
+        contextWord = info.first?.units.last
         swipedWord = top
         lastWasWordChar = true
         onChange?()
@@ -186,6 +193,7 @@ public final class InputController {
         guard index < candidates.count, let current = swipedWord, index != selectedCandidate else { return }
         let word = candidates[index]
         onEvent?(.pick(index: index, text: word))
+        if index < candidateInfo.count { contextWord = candidateInfo[index].units.last }
         sink.deleteBackward(current.count)
         sink.insert(word)
         swipedWord = word
@@ -222,6 +230,7 @@ public final class InputController {
     }
 
     private func clearSwipe() {
+        contextWord = nil
         swipedWord = nil
         candidates = []
         candidateInfo = []

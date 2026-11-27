@@ -42,7 +42,7 @@ let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "
 // --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
 // 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
 if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {
-    var rest = Array(CommandLine.arguments[(i + 1)...]).filter { $0 != "--tune" }
+    var rest = Array(CommandLine.arguments[(i + 1)...]).filter { !$0.hasPrefix("--") }
     var report: String?
     if CommandLine.arguments[i] == "--report", !rest.isEmpty { report = rest.removeFirst() }
     if rest.isEmpty {
@@ -112,7 +112,7 @@ if CommandLine.arguments.contains("--tune") {
 
 if !evalOnly {
     print("\n[输入逻辑]")
-    let enDecoder = PathDecoder(entries: lexicon.map { ($0.0, $0.1, nil) }, joiner: " ")
+    let enDecoder = try PathDecoder.load("words-en")!
     do {
         let sink = RecordingSink()
         let c = InputController(sink: sink, recognizer: enDecoder)

@@ -6,6 +6,8 @@ import SwipeCore
 struct EvalCase {
     let expected: String
     let units: [String]
+    /// 前一个词（上一笔），识别时作为上下文。
+    var context: String? = nil
 }
 
 /// 生成评测样本：单个词，以及 2 个单元连成的一笔。
@@ -25,11 +27,28 @@ func makeEvalSets(entries: [(String, Double)], joiner: String, seed: UInt64, per
         let b = short[Int.random(in: 0..<short.count, using: &rng)]
         return EvalCase(expected: a + joiner + b, units: [a, b])
     }
-    return [
+    var sets: [(String, [EvalCase])] = [
         ("单词 前 1000", single(0..<1000)),
         ("单词 1000–5000", single(1000..<5000)),
         ("两个常用词连滑", pairs),
     ]
+    // 英文：真实常见词组（来自二元组表前 3000 个，两个词都在常用词范围内）。
+    if joiner == " ", let url = Lexicon.url(named: "bigrams-en"), let bi = try? Lexicon.loadBigrams(from: url) {
+        let rank = Dictionary(entries.enumerated().map { ($1.0, $0) }, uniquingKeysWith: { a, _ in a })
+        let common = bi.prefix(3000).filter { (rank[$0.0] ?? .max) < 5000 && (rank[$0.1] ?? .max) < 5000
+            && SwipeRecognizer.keyPath(for: $0.1).count >= 2 }
+        let phrase = (0..<perSet).map { _ -> EvalCase in
+            let p = common[Int.random(in: 0..<common.count, using: &rng)]
+            return EvalCase(expected: p.0 + " " + p.1, units: [p.0, p.1])
+        }
+        let follow = (0..<perSet).map { _ -> EvalCase in
+            let p = common[Int.random(in: 0..<common.count, using: &rng)]
+            return EvalCase(expected: p.1, units: [p.1], context: p.0)
+        }
+        sets.append(("常见词组连滑", phrase))
+        sets.append(("接上一词滑", follow))
+    }
+    return sets
 }
 
 /// `--sloppy`：用带“冲过头、起笔小钩、手抖”的轨迹评测，更接近真人。
@@ -49,7 +68,7 @@ func evaluate(_ rec: StrokeRecognizer, sets: [(String, [EvalCase])], noise: Doub
         let start = Date()
         for c in cases {
             let path = synthPath(c, noise: noise, rng: &rng)
-            let r = rec.recognize(path, limit: 3).map(\.text)
+            let r = rec.recognize(path, limit: 3, context: c.context).map(\.text)
             if r.first == c.expected { top1 += 1 } else if misses.count < 4 {
                 misses.append("\(c.expected)→\(r.first ?? "-")")
             }
@@ -73,7 +92,7 @@ func runDecoderEval(lexiconName: String) throws {
     let entries = try Lexicon.loadEntries(from: url)
     let pinyin = lexiconName != "words-en"
     let joiner = pinyin ? "" : " "
-    let decoder = PathDecoder(entries: entries.map { ($0.word, $0.count, $0.hint) }, joiner: joiner)
+    let decoder = try PathDecoder.load(lexiconName, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))!
     let old = SwipeRecognizer(lexicon: entries.map { ($0.word, $0.count) })
     print("词表 \(lexiconName)：\(decoder.unitCount) 个单元")
 

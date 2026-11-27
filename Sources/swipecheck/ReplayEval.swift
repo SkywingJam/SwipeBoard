@@ -77,10 +77,10 @@ struct Recognizers {
 
     static func load() throws -> Recognizers {
         var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:]
-        for (lang, name, joiner) in [("EN", "words-en", " "), ("中", "pinyin-zh", "")] {
+        for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
             guard let url = Lexicon.url(named: name) else { continue }
             let e = try Lexicon.loadEntries(from: url)
-            d[lang] = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: joiner)
+            d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
             o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
         }
         return Recognizers(decoder: d, old: o)
@@ -95,10 +95,11 @@ func tuneOnReal(strokes: [RecordedStroke]) throws {
     var synth: [String: [(String, [CGPoint])]] = [:]
     var cleanSynth: [String: [(String, [CGPoint])]] = [:]
     var rng = SeededRandom(seed: 21)
-    for (lang, name, joiner) in [("EN", "words-en", " "), ("中", "pinyin-zh", "")] {
+    for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
         guard let url = Lexicon.url(named: name) else { continue }
         let e = try Lexicon.loadEntries(from: url)
-        decoders[lang] = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: joiner)
+        let joiner = name == "words-en" ? " " : ""
+        decoders[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
         let words = e.prefix(2000).map(\.word).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
         var cases: [(String, [CGPoint])] = []
         for _ in 0..<60 {

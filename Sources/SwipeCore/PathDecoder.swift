@@ -14,7 +14,14 @@ public struct SwipeCandidate: Equatable {
 
 /// 能把一笔滑动识别成候选的东西。
 public protocol StrokeRecognizer: AnyObject {
-    func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate]
+    /// - Parameter context: 前一个词（上一笔的最后一个词），有二元组数据时用来判断下一个词。
+    func recognize(_ points: [CGPoint], limit: Int, context: String?) -> [SwipeCandidate]
+}
+
+extension StrokeRecognizer {
+    public func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate] {
+        recognize(points, limit: limit, context: nil)
+    }
 }
 
 /// 按顺序对齐键位的解码器，一笔可以是一个或几个单元（英文单词、拼音词）。
@@ -57,6 +64,13 @@ public final class PathDecoder: StrokeRecognizer {
     private var letterOf: [UInt8] = []
     private var unitAt: [Int32] = []
     private var units: [(text: String, cost: Double, hint: String?)] = []
+    private var unitCounts: [Double] = []
+    private var unitIndex: [String: Int] = [:]
+    /// 二元组：键 = 前一单元 << 32 | 后一单元，值 = −log P(后 | 前)。
+    private var bigramCost: [Int64: Double] = [:]
+    /// 没有二元组时退回单词词频，再乘这个系数（“stupid backoff”）。
+    public var backoff: Double = 0.4
+    public var hasBigrams: Bool { !bigramCost.isEmpty }
     private let joiner: String
     private let keyCenters: [CGPoint]
 
@@ -89,8 +103,28 @@ public final class PathDecoder: StrokeRecognizer {
             }
             guard unitAt[node] < 0 else { continue }
             unitAt[node] = Int32(units.count)
+            unitIndex[text] = units.count
+            unitCounts.append(count)
             units.append((text, -log(count / total), hint))
         }
+    }
+
+    /// 载入二元组（前一个词、后一个词、次数）。计数要和词表的词频来自同一份语料。
+    public func setBigrams(_ pairs: [(String, String, Double)]) {
+        var map: [Int64: Double] = [:]
+        for (a, b, c) in pairs {
+            guard let i = unitIndex[a], let j = unitIndex[b], unitCounts[i] > 0 else { continue }
+            let p = min(1, c / unitCounts[i])
+            map[Int64(i) << 32 | Int64(j)] = -log(p)
+        }
+        bigramCost = map
+    }
+
+    /// 单元 u 接在 prev 后面的语言模型代价。
+    private func unitCost(_ u: Int, after prev: Int?) -> Double {
+        guard let prev, !bigramCost.isEmpty else { return units[u].cost }
+        if let c = bigramCost[Int64(prev) << 32 | Int64(u)] { return c }
+        return units[u].cost - log(backoff)
     }
 
     @discardableResult
@@ -110,8 +144,9 @@ public final class PathDecoder: StrokeRecognizer {
         var best: Double
     }
 
-    public func recognize(_ rawInput: [CGPoint], limit: Int = 3) -> [SwipeCandidate] {
+    public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
+        let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
         let n = Self.sampleCount
         let pts = Geometry.resample(rawInput, count: n)
         let p = params
@@ -202,7 +237,8 @@ public final class PathDecoder: StrokeRecognizer {
                 // 词表按词频排序，下标就是名次。
                 let usable = u >= 0 && (s.units.isEmpty || u < p.phraseVocab)
                 if usable {
-                    let lm = s.lm + p.freqWeight * units[u].cost + (s.units.isEmpty ? 0 : p.wordPenalty)
+                    let lm = s.lm + p.freqWeight * unitCost(u, after: s.units.last ?? contextUnit)
+                        + (s.units.isEmpty ? 0 : p.wordPenalty)
                     let end = s.row[n - 1]
                     if end < inf {
                         let total = end + lm
@@ -255,8 +291,21 @@ extension Geometry {
 
 /// 旧的单词识别器也按同一个接口提供结果，便于对比。
 extension SwipeRecognizer: StrokeRecognizer {
-    public func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate] {
+    public func recognize(_ points: [CGPoint], limit: Int, context: String?) -> [SwipeCandidate] {
         let found: [Candidate] = recognize(points, limit: limit)
         return found.map { SwipeCandidate(text: $0.word, units: [$0.word], hint: nil, score: $0.score) }
+    }
+}
+
+extension PathDecoder {
+    /// 按名字载入词表建解码器。英文（words-en）会顺带载入二元组 bigrams-en（如果有，且 withBigrams 为 true）。
+    public static func load(_ name: String, withBigrams: Bool = true) throws -> PathDecoder? {
+        guard let url = Lexicon.url(named: name) else { return nil }
+        let e = try Lexicon.loadEntries(from: url)
+        let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
+        if withBigrams, name == "words-en", let b = Lexicon.url(named: "bigrams-en") {
+            d.setBigrams(try Lexicon.loadBigrams(from: b))
+        }
+        return d
     }
 }

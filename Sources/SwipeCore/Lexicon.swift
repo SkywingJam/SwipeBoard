@@ -19,6 +19,20 @@ public enum Lexicon {
         return out
     }
 
+    /// 读“词1 词2<TAB>次数”格式的二元组表。
+    public static func loadBigrams(from url: URL) throws -> [(String, String, Double)] {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var out: [(String, String, Double)] = []
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "\t")
+            guard parts.count == 2, let c = Double(parts[1]) else { continue }
+            let words = parts[0].split(separator: " ")
+            guard words.count == 2 else { continue }
+            out.append((String(words[0]), String(words[1]), c))
+        }
+        return out
+    }
+
     /// 英文词表。
     public static func defaultURL() -> URL? { url(named: "words-en") }
 
