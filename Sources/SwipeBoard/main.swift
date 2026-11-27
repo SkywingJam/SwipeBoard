@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "autoHideInFullscreen") }
     }
     private var gestureAvailable = false
+    /// 滑动删词开始时的前台 App；松手时焦点不在它上面就不删。
+    private var deleteTargetPID: pid_t?
+    /// 删除预览读取的序号，只认最新一次。
+    private var deletePreviewSeq = 0
     private let systemCandidates = SystemCandidates()
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -51,10 +55,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
         // 滑动删词的预览：选区变了就读一下选中的文字（等目标 App 处理完按键）。
+        // 每次读都带上序号，只用最新一次的结果：前一次手势或前一次选区的迟到结果不覆盖预览。
         view.onDeleteSelectionChange = { [weak self, weak view] in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                self?.systemCandidates.readSelectedText { text in view?.deletePreview = text }
+            guard let self else { return }
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if self.deleteTargetPID == nil { self.deleteTargetPID = front }
+            self.deletePreviewSeq += 1
+            let seq = self.deletePreviewSeq
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.systemCandidates.readSelectedText { text in
+                    guard let self, seq == self.deletePreviewSeq, self.controller.pendingDeleteCount > 0,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == self.deleteTargetPID else { return }
+                    view?.deletePreview = text
+                }
             }
+        }
+        view.isDeleteTargetUnchanged = { [weak self] in
+            guard let self else { return true }
+            let target = self.deleteTargetPID
+            self.deleteTargetPID = nil
+            self.deletePreviewSeq += 1
+            return target == nil || target == NSWorkspace.shared.frontmostApplication?.processIdentifier
         }
 
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
@@ -68,7 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 拖到屏幕左右边缘外：收起成贴边小图标；点图标展开。
         panel.onDock = { [weak self] edge, y in
-            guard let self else { return }
+            // 甩出去的判断是延迟执行的：这期间用户已经用快捷键隐藏、或全屏把键盘藏起来了，就不再收起成图标。
+            guard let self, self.mode == .shown, !self.suppressedByFullscreen, self.panel.isVisible else { return }
             self.dockIcon.dock(on: edge, y: y, screen: self.panel.screen)
             self.mode = .docked
             self.apply()
@@ -358,6 +380,7 @@ enum Snapshot {
         func moveCursor(by steps: Int) {}
         func deleteWords(_ count: Int) {}
         func extendSelectionByWords(_ delta: Int) {}
+        func collapseSelection() {}
         func deleteSelection() {}
         func undo() {}
     }

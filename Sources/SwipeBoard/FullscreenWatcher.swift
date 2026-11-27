@@ -32,24 +32,28 @@ final class FullscreenWatcher {
         queue.async { [weak self] in
             let full = isSelf ? false : Self.focusedWindowIsFullscreen(pid: pid)
             DispatchQueue.main.async {
-                guard let self, full != self.isFullscreen else { return }
+                // 查询期间前台换了 App：结果已经过时，等下一次检查。查询没完成（超时）：保持原状态。
+                guard let self, let full, full != self.isFullscreen,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 self.isFullscreen = full
                 self.onChange?(full)
             }
         }
     }
 
-    static func focusedWindowIsFullscreen(pid: pid_t) -> Bool {
+    /// 前台 App 的焦点窗口是否全屏。没有焦点窗口、窗口没有这个属性算不是全屏；
+    /// 查询没完成（App 无响应、超时）返回 nil。
+    static func focusedWindowIsFullscreen(pid: pid_t) -> Bool? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
         var w: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let w else {
-            return false
-        }
+        let e1 = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w)
+        if e1 == .cannotComplete { return nil }
+        guard e1 == .success, let w else { return false }
         var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(w as! AXUIElement, "AXFullScreen" as CFString, &v) == .success else {
-            return false
-        }
+        let e2 = AXUIElementCopyAttributeValue(w as! AXUIElement, "AXFullScreen" as CFString, &v)
+        if e2 == .cannotComplete { return nil }
+        guard e2 == .success else { return false }
         return (v as? Bool) ?? false
     }
 }

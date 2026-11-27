@@ -101,6 +101,8 @@ final class KeyboardView: NSView {
     var afterInput: (() -> Void)?
     /// 滑动删词时选区变了（App 用它去读选中的文字）。
     var onDeleteSelectionChange: (() -> Void)?
+    /// 滑动删词松手时问 App：焦点还在开始滑动时的那个 App 吗？不在就不删。
+    var isDeleteTargetUnchanged: (() -> Bool)?
     /// 滑动删词时要删掉的文字（从目标文本框读到的选区），显示在候选栏。
     var deletePreview: String? { didSet { needsDisplay = true } }
     /// 最近一次绘制时各系统候选的位置，用于点击判断。
@@ -410,7 +412,7 @@ final class KeyboardView: NSView {
         trail = []
         if cursorMode { return }
         if deleteMode {
-            controller.commitDelete()
+            controller.commitDelete(sameTarget: isDeleteTargetUnchanged?() ?? true)
             deletePreview = nil
             return
         }

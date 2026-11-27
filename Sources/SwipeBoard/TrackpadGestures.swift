@@ -15,11 +15,16 @@ final class TrackpadGestures {
     /// 收到过的触点帧数（调试用，确认回调在工作）。
     private(set) var frameCount = 0
 
-    // 一次触摸的状态。
-    private var touchStart: Double?
-    private var maxFingers = 0
-    private var startCentroid: CGPoint?
-    private var maxDrift: CGFloat = 0
+    /// 一次触摸的状态。每块触控板单独记（内建和外接同时连着时，触点帧不能混在一起）。
+    private struct Touch {
+        var start: Double
+        var maxFingers = 0
+        var startCentroid: CGPoint?
+        var maxDrift: CGFloat = 0
+    }
+    private var touches: [Int32: Touch] = [:]
+    /// 回调可能来自框架的不同线程，状态读写加锁。
+    private let lock = NSLock()
 
     private typealias DeviceCreateList = @convention(c) () -> Unmanaged<CFArray>
     private typealias Callback = @convention(c) (Int32, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
@@ -40,8 +45,8 @@ final class TrackpadGestures {
         deviceCount = devices.count
         for d in devices {
             let ptr = Unmanaged.passUnretained(d).toOpaque()
-            register(ptr, { _, data, count, timestamp, _ in
-                TrackpadGestures.shared.handle(data: data, count: Int(count), time: timestamp)
+            register(ptr, { device, data, count, timestamp, _ in
+                TrackpadGestures.shared.handle(device: device, data: data, count: Int(count), time: timestamp)
                 return 0
             })
             startDevice(ptr, 0)
@@ -52,7 +57,9 @@ final class TrackpadGestures {
     /// 每个触点结构 96 字节，归一化坐标 (x, y) 在偏移 32、36 处（float）。
     private static let fingerStride = 96
 
-    private func handle(data: UnsafeMutableRawPointer?, count: Int, time: Double) {
+    private func handle(device: Int32, data: UnsafeMutableRawPointer?, count: Int, time: Double) {
+        lock.lock()
+        defer { lock.unlock() }
         frameCount += 1
         var centroid = CGPoint.zero
         if let data, count > 0 {
@@ -65,28 +72,22 @@ final class TrackpadGestures {
             centroid.y /= CGFloat(count)
         }
         if count > 0 {
-            if touchStart == nil {
-                touchStart = time
-                maxFingers = 0
-                startCentroid = nil
-                maxDrift = 0
-            }
-            maxFingers = max(maxFingers, count)
+            var t = touches[device] ?? Touch(start: time)
+            t.maxFingers = max(t.maxFingers, count)
             // 手指数到 4 时记下位置，之后算移动了多远。
             if count == 4 {
-                if let s = startCentroid {
-                    maxDrift = max(maxDrift, hypot(centroid.x - s.x, centroid.y - s.y))
+                if let s = t.startCentroid {
+                    t.maxDrift = max(t.maxDrift, hypot(centroid.x - s.x, centroid.y - s.y))
                 } else {
-                    startCentroid = centroid
+                    t.startCentroid = centroid
                 }
             }
+            touches[device] = t
             return
         }
-        // 全部手指抬起：判断是不是四指轻点。
-        defer { touchStart = nil }
-        guard let t0 = touchStart else { return }
-        let duration = time - t0
-        if maxFingers == 4, duration < 0.3, startCentroid != nil, maxDrift < 0.04 {
+        // 这块触控板上的手指全部抬起：判断是不是四指轻点。
+        guard let t = touches.removeValue(forKey: device) else { return }
+        if t.maxFingers == 4, time - t.start < 0.3, t.startCentroid != nil, t.maxDrift < 0.04 {
             DispatchQueue.main.async { self.onFourFingerTap?() }
         }
     }

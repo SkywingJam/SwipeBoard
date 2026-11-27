@@ -46,6 +46,11 @@ final class EventTextSink: TextSink {
         for _ in 0..<abs(delta) { post(keyCode: code, flags: [.maskAlternate, .maskShift]) }
     }
 
+    /// → 键：有选区时取消选区，光标落在选区末尾（滑动删词时就是原来的光标处）。
+    func collapseSelection() {
+        post(keyCode: CGKeyCode(kVK_RightArrow), flags: [])
+    }
+
     func deleteSelection() {
         post(keyCode: CGKeyCode(kVK_Delete), flags: [])
     }

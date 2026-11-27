@@ -243,7 +243,11 @@ func runReplay(paths: [String], reportPath: String?) throws {
         print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）")
         // 答案里有词表外的词时，另算“词表内”的准确率（词表外的词不可能认对）。
         if let vocab = recs.vocab[lang] {
-            let inv = labeled.filter { $0.stroke.label!.split(separator: " ").allSatisfy { vocab.contains(String($0)) } }
+            // 英文答案按空格分词；拼音答案是连写的（womende），能切成词表里的单元就算词表内。
+            let inv = labeled.filter { r in
+                lang == "中" ? segmentable(r.stroke.label!, vocab)
+                    : r.stroke.label!.split(separator: " ").allSatisfy { vocab.contains(String($0)) }
+            }
             if inv.count < labeled.count {
                 let i1 = inv.filter { $0.new.first == $0.stroke.label }.count
                 let i3 = inv.filter { $0.new.contains($0.stroke.label!) }.count
@@ -252,7 +256,8 @@ func runReplay(paths: [String], reportPath: String?) throws {
                 print("  其中词表内 \(inv.count) 笔（词表外 \(labeled.count - inv.count) 笔）：新解码器首选 \(pc(i1, inv.count))、前 3 \(pc(i3, inv.count))；旧识别器首选 \(pc(q1, inv.count))")
             }
         }
-        for r in labeled.prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) where r.new.first != r.stroke.label {
+        // 先筛出认错的，再取前 200 条。
+        for r in labeled.filter({ $0.new.first != $0.stroke.label }).prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) {
             print("  ✗ \(r.stroke.label!) → 新 \(r.new)  旧 \(r.old)")
         }
     }
@@ -359,4 +364,16 @@ private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [St
         html += "</div>"
     }
     try html.write(toFile: out, atomically: true, encoding: .utf8)
+}
+
+/// s 能不能整个切成 vocab 里的词（连写的拼音用）。
+func segmentable(_ s: String, _ vocab: Set<String>) -> Bool {
+    let c = Array(s)
+    guard !c.isEmpty else { return false }
+    var ok = [Bool](repeating: false, count: c.count + 1)
+    ok[0] = true
+    for i in 0..<c.count where ok[i] {
+        for j in (i + 1)...c.count where !ok[j] && vocab.contains(String(c[i..<j])) { ok[j] = true }
+    }
+    return ok[c.count]
 }

@@ -48,6 +48,10 @@ final class RecordingSink: TextSink {
         }
         selStart = i == cursor ? nil : i
     }
+    /// 模拟 → 键：有选区时取消选区，光标留在选区末尾；没有选区时右移一格。
+    func collapseSelection() {
+        if selStart != nil { selStart = nil } else { moveCursor(by: 1) }
+    }
     var selectedText: String {
         guard let s = selStart else { return "" }
         return String(Array(text)[s..<cursor])
@@ -306,6 +310,46 @@ if !evalOnly {
         c.previewDelete(0)
         c.commitDelete()
         check(sink.text == "what is the weather" && sink.selStart == nil && !c.canUndoDelete, "滑回 0 再松手：什么都不删")
+    }
+    do {
+        // 往回选超过了文本开头，再往回滑：选区要和显示的词数一致，不能缩过头。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        for w in ["red", "blue"] { c.swipe(idealPath(w)) }
+        c.previewDelete(5)
+        check(sink.selectedText == "red blue", "滑到 5 个词（只有 2 个）：全选：\(sink.selectedText.debugDescription)")
+        c.previewDelete(2)
+        check(sink.selectedText == "red blue", "往回滑到 2 个词：仍选中 2 个词：\(sink.selectedText.debugDescription)")
+        c.previewDelete(1)
+        check(sink.selectedText == "blue", "往回滑到 1 个词：选中 blue：\(sink.selectedText.debugDescription)")
+        c.commitDelete()
+        check(sink.text == "red ", "松手删掉 blue：\(sink.text.debugDescription)")
+    }
+    do {
+        // 滑动途中焦点换了 App：松手不删。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        for w in ["red", "blue"] { c.swipe(idealPath(w)) }
+        c.previewDelete(1)
+        c.commitDelete(sameTarget: false)
+        check(sink.text == "red blue" && !c.canUndoDelete && c.pendingDeleteCount == 0, "焦点换了 App：松手不删：\(sink.text.debugDescription)")
+        // 键盘在滑动途中被收起：待删计数清零。
+        c.previewDelete(1)
+        c.reset()
+        check(c.pendingDeleteCount == 0, "收起键盘清掉待删计数")
+    }
+    do {
+        // 在键盘外点过鼠标（可能换了文本框）：不再倒扣空格，也不再提供撤销删除。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.swipe(idealPath("hello"))
+        c.tap(special(.space))
+        c.breakContext()
+        c.tap(key("."))
+        check(sink.text == "hello .", "空格后在键盘外点过鼠标，句号不倒扣空格：\(sink.text.debugDescription)")
+        c.deleteWords(1)
+        c.breakContext()
+        check(!c.canUndoDelete, "删词后在键盘外点过鼠标，不再提供撤销删除")
     }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()

@@ -12,6 +12,8 @@ public protocol TextSink: AnyObject {
     func deleteWords(_ count: Int)
     /// 选区按词扩大（正数，往回多选几个词）或缩小（负数）。用于滑动删词时实时预览。
     func extendSelectionByWords(_ delta: Int)
+    /// 取消选区，光标回到选区末尾（→ 键）。
+    func collapseSelection()
     /// 删除当前选区。
     func deleteSelection()
     /// 撤销（⌘Z）。
@@ -249,16 +251,28 @@ public final class InputController {
         let n = max(0, count)
         guard n != pendingDeleteCount else { return }
         if pendingDeleteCount == 0 { clearSwipe(); lastWasWordChar = false }
-        sink.extendSelectionByWords(n - pendingDeleteCount)
+        if n > pendingDeleteCount {
+            sink.extendSelectionByWords(n - pendingDeleteCount)
+        } else {
+            // 缩小：先取消选区回到原光标处，再重新往回选 n 个词。不用 ⌥⇧→ 按词缩：
+            // 往回选超过了文本开头时，多按的 ⌥⇧← 没有效果，再按同样次数的 ⌥⇧→ 会缩过头。
+            sink.collapseSelection()
+            if n > 0 { sink.extendSelectionByWords(n) }
+        }
         pendingDeleteCount = n
         onChange?()
     }
 
     /// 滑动删词松手：选区里有词就删掉（一步操作，可撤销）；滑回 0 就什么都不做。
-    public func commitDelete() {
+    /// sameTarget 为 false（App 判断出焦点在滑动途中换了 App）时不删。
+    public func commitDelete(sameTarget: Bool = true) {
         let n = pendingDeleteCount
         pendingDeleteCount = 0
         guard n > 0 else { onChange?(); return }
+        guard sameTarget else {
+            // 滑动过程中焦点换到了别的 App：选区在原来的 App 里，删除键会落到新的 App，放弃这次删除。
+            clearSwipe(); lastWasWordChar = false; onChange?(); return
+        }
         onEvent?(.deleteWords(count: n))
         sink.deleteSelection()
         clearSwipe()
@@ -290,7 +304,8 @@ public final class InputController {
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
-        guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty else { return }
+        guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
+                || spaceAfterWord || canUndoDelete || contextWord != nil else { return }
         clearSwipe()
         lastWasWordChar = false
         onChange?()
@@ -299,6 +314,7 @@ public final class InputController {
     /// 键盘收起时调用，下次弹出不再接着上次的状态补空格。
     public func reset() {
         clearSwipe()
+        pendingDeleteCount = 0
         lastWasWordChar = false
         shift = .off
         layer = .letters
@@ -338,6 +354,7 @@ final class NullSink: TextSink {
     func pressReturn() {}
     func moveCursor(by steps: Int) {}
     func deleteWords(_ count: Int) {}
+    func collapseSelection() {}
     func extendSelectionByWords(_ delta: Int) {}
     func deleteSelection() {}
     func undo() {}

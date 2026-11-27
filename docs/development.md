@@ -59,7 +59,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 - 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；4K 电视像素数下滑动时重画一帧的耗时。约半分钟，不需要权限，也不启动键盘界面。
 - 阈值在 `perf/thresholds.json`：耗时类约为基线的 1.5 倍，准确率比基线低 2 个百分点。最长耗时受机器负载影响大（同一台机器连跑 50–109 ms），只设宽上限。改阈值要在提交说明里写理由。
-- 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、已过期、实测值超过 `allow`，都不算放行。
+- 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
 - 结果会和 `perf/history.jsonl` 的上一条比较。以后可以接到 CI。
 - 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度）。

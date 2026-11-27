@@ -166,7 +166,7 @@ public final class PathDecoder: StrokeRecognizer {
         let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
         let length = Double(Geometry.pathLength(rawInput))
         let n = p.samplesPerKey > 0
-            ? min(p.maxSamples, max(p.minSamples, Int(length * p.samplesPerKey) + 1))
+            ? min(p.maxSamples, max(p.minSamples, Int(min(length * p.samplesPerKey, Double(p.maxSamples))) + 1))
             : p.minSamples
         let pts = Geometry.resample(rawInput, count: n)
         let inf = Double.infinity

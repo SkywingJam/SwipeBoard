@@ -6,7 +6,7 @@
 
 放行（perf/waivers.json）：超标但有正当理由时，加一条
   {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
-理由为空、已过期、或实测值超过 allow，都不算放行。
+理由为空、到期日不是合法日期或已过期、或实测值超过 allow，都不算放行。
 """
 import datetime
 import json
@@ -37,6 +37,8 @@ oks = sum(1 for l in out.splitlines() if l.startswith("  ok"))
 if fails:
     print("\n".join(fails))
     sys.exit(f"输入逻辑检查有 {len(fails)} 项失败")
+if oks == 0:
+    sys.exit("输入逻辑检查没有执行任何一项（输出格式变了？）")
 print(f"  {oks} 项全部通过")
 
 metrics = {"logic_checks": oks}
@@ -50,7 +52,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
 thresholds = json.load(open("perf/thresholds.json"))["metrics"]
 waivers = json.load(open("perf/waivers.json"))
-today = datetime.date.today().isoformat()
+today = datetime.date.today()
+
+
+def waiver_valid(w):
+    """理由非空、到期日是合法日期且没过期。"""
+    if not str(w.get("reason", "")).strip():
+        return False
+    try:
+        return datetime.date.fromisoformat(str(w.get("expires", ""))) >= today
+    except ValueError:
+        return False
+
+
 history = [json.loads(l) for l in open("perf/history.jsonl") if l.strip()]
 last = history[-1]["metrics"] if history else {}
 
@@ -58,16 +72,16 @@ failed = []
 print(f"\n{'指标':<20}{'本次':>9}{'阈值':>12}{'上次':>9}  结果")
 for name, t in thresholds.items():
     v = metrics.get(name)
-    if v is None:
+    # 缺失、不是数、或负数（测量失败时 swipecheck 输出 -1）都算没测到，不能当成达标。
+    if not isinstance(v, (int, float)) or v != v or v < 0:
         failed.append(name)
-        print(f"{name:<20}{'缺失':>9}")
+        print(f"{name:<20}{'没测到':>9}  （值 {v!r}）")
         continue
     bound = f"≤{t['max']}" if "max" in t else f"≥{t['min']}"
     bad = v > t["max"] if "max" in t else v < t["min"]
     status = "OK"
     if bad:
-        w = next((w for w in waivers if w.get("metric") == name and w.get("reason", "").strip()
-                  and w.get("expires", "") >= today
+        w = next((w for w in waivers if w.get("metric") == name and waiver_valid(w)
                   and (v <= w["allow"] if "max" in t else v >= w["allow"])), None)
         if w:
             status = f"放行（{w['reason']}，到 {w['expires']}）"
