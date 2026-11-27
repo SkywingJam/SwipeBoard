@@ -81,6 +81,8 @@ struct Recognizers {
             guard let url = Lexicon.url(named: name) else { continue }
             let e = try Lexicon.loadEntries(from: url)
             d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
+            // 调试：SWIPE_PAUSE_WEIGHT=0 关掉停顿判断，或试别的权重。
+            if let w = ProcessInfo.processInfo.environment["SWIPE_PAUSE_WEIGHT"].flatMap(Double.init) { d[lang]?.params.pauseWeight = w }
             o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
         }
         return Recognizers(decoder: d, old: o)
@@ -195,7 +197,7 @@ func runReplay(paths: [String], reportPath: String?) throws {
 
     var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []
     for s in strokes {
-        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3).map(\.text) ?? []
+        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: nil, times: s.times).map(\.text) ?? []
         let oldR: [String] = recs.old[s.language].map { r in
             let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
             return c.map(\.text)

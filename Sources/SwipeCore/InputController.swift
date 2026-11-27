@@ -172,7 +172,8 @@ public final class InputController {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
         let info = language.recognizer.recognize(points, limit: 3,
-                                                 context: language.kind == .english ? contextWord : nil)
+                                                 context: language.kind == .english ? contextWord : nil,
+                                                 times: times.count == points.count ? times : nil)
         let found = info.map { english ? applyShift($0.text) : $0.text }
         onEvent?(.stroke(points: points, times: times, language: language.label, candidates: info, committed: found.first))
         guard let top = found.first else { return }

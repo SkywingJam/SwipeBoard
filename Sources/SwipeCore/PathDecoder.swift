@@ -14,13 +14,18 @@ public struct SwipeCandidate: Equatable {
 
 /// 能把一笔滑动识别成候选的东西。
 public protocol StrokeRecognizer: AnyObject {
-    /// - Parameter context: 前一个词（上一笔的最后一个词），有二元组数据时用来判断下一个词。
-    func recognize(_ points: [CGPoint], limit: Int, context: String?) -> [SwipeCandidate]
+    /// - Parameters:
+    ///   - context: 前一个词（上一笔的最后一个词），有二元组数据时用来判断下一个词。
+    ///   - times: 每个点距按下的毫秒数（可为空）。有的话会用明显的停顿帮助判断。
+    func recognize(_ points: [CGPoint], limit: Int, context: String?, times: [Double]?) -> [SwipeCandidate]
 }
 
 extension StrokeRecognizer {
     public func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate] {
-        recognize(points, limit: limit, context: nil)
+        recognize(points, limit: limit, context: nil, times: nil)
+    }
+    public func recognize(_ points: [CGPoint], limit: Int, context: String?) -> [SwipeCandidate] {
+        recognize(points, limit: limit, context: context, times: nil)
     }
 }
 
@@ -53,6 +58,11 @@ public final class PathDecoder: StrokeRecognizer {
         /// 只有一个单元时不限。
         public var phraseVocab: Int = 5000
         public var maxUnits: Int = 3
+        /// 明显停顿附近没有这个候选的字母时的扣分权重（0 表示不用停顿）。
+        /// 默认关闭：2026-11-28 在 105 笔真人采样上试过 1–16，没有提升，4 以上反而让中文变差（见 docs/status.md）。
+        public var pauseWeight: Double = 0
+        /// 停顿离候选最近的字母超过这个距离（键宽）才扣分。
+        public var pauseSlack: CGFloat = 0.6
         public init() {}
     }
 
@@ -144,7 +154,8 @@ public final class PathDecoder: StrokeRecognizer {
         var best: Double
     }
 
-    public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil) -> [SwipeCandidate] {
+    public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
+                          times: [Double]? = nil) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
         let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
         let n = Self.sampleCount
@@ -261,6 +272,31 @@ public final class PathDecoder: StrokeRecognizer {
         }
 
         finished.sort { $0.score < $1.score }
+        // 明显的停顿：真人记录里 85% 落在想打的字母键上（随便一个轨迹点只有 68%）。
+        // 对前面一批候选按“停顿附近有没有它的字母”重新排序。
+        if p.pauseWeight > 0, let times, times.count == rawInput.count {
+            let stops = Self.pauses(rawInput, times: times)
+            if !stops.isEmpty {
+                var seenTop = Set<String>()
+                var top: [(units: [Int], score: Double)] = []
+                for f in finished {
+                    let key = f.units.map { String($0) }.joined(separator: ",")
+                    guard seenTop.insert(key).inserted else { continue }
+                    top.append(f)
+                    if top.count == 30 { break }
+                }
+                finished = top.map { f in
+                    let letters = f.units.flatMap { units[$0].text.utf8.map { Int($0) - 97 } }.filter { $0 >= 0 && $0 < 26 }
+                    var penalty = 0.0
+                    for s in stops {
+                        let d = letters.map { keyCenters[$0].distance(to: s) }.min() ?? 0
+                        let over = Double(max(0, d - p.pauseSlack))
+                        penalty += over * over
+                    }
+                    return (f.units, f.score + p.pauseWeight * penalty)
+                }.sorted { $0.score < $1.score }
+            }
+        }
         var seen = Set<String>()
         var result: [SwipeCandidate] = []
         for f in finished {
@@ -278,6 +314,34 @@ public final class PathDecoder: StrokeRecognizer {
     }
 }
 
+extension PathDecoder {
+    /// 找明显的停顿：速度低于 2 键宽/秒并持续至少 60 毫秒，且不在开头或结尾 8% 的时间里。
+    /// 返回每段停顿里最慢的那个点。速度用前后各 2 个点算。
+    static func pauses(_ pts: [CGPoint], times: [Double]) -> [CGPoint] {
+        let n = pts.count
+        guard n > 6, let total = times.last, total > 0 else { return [] }
+        var speed = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            let a = max(0, i - 2), b = min(n - 1, i + 2)
+            let dt = (times[b] - times[a]) / 1000
+            speed[i] = dt > 0 ? Double(pts[a].distance(to: pts[b])) / dt : 0
+        }
+        var out: [CGPoint] = []
+        var i = 0
+        while i < n {
+            guard speed[i] < 2 else { i += 1; continue }
+            var j = i
+            while j + 1 < n, speed[j + 1] < 2 { j += 1 }
+            if times[j] - times[i] >= 60, times[i] > 0.08 * total, times[j] < 0.92 * total {
+                let k = (i...j).min { speed[$0] < speed[$1] }!
+                out.append(pts[k])
+            }
+            i = j + 1
+        }
+        return out
+    }
+}
+
 extension Geometry {
     static func distanceSquared(_ p: CGPoint, segment a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y
@@ -291,7 +355,7 @@ extension Geometry {
 
 /// 旧的单词识别器也按同一个接口提供结果，便于对比。
 extension SwipeRecognizer: StrokeRecognizer {
-    public func recognize(_ points: [CGPoint], limit: Int, context: String?) -> [SwipeCandidate] {
+    public func recognize(_ points: [CGPoint], limit: Int, context: String?, times: [Double]?) -> [SwipeCandidate] {
         let found: [Candidate] = recognize(points, limit: limit)
         return found.map { SwipeCandidate(text: $0.word, units: [$0.word], hint: nil, score: $0.score) }
     }
