@@ -23,15 +23,12 @@ public struct Language {
 
     public let label: String
     public let kind: Kind
-    public let recognizer: SwipeRecognizer
-    /// 候选的提示文字，拼音模式下是对应的常用汉字词。
-    public let hints: [String: String]
+    public let recognizer: StrokeRecognizer
 
-    public init(label: String, kind: Kind, recognizer: SwipeRecognizer, hints: [String: String] = [:]) {
+    public init(label: String, kind: Kind, recognizer: StrokeRecognizer) {
         self.label = label
         self.kind = kind
         self.recognizer = recognizer
-        self.hints = hints
     }
 }
 
@@ -42,6 +39,8 @@ public final class InputController {
     public private(set) var layer: Layer = .letters
     public private(set) var shift: ShiftState = .off
     public private(set) var candidates: [String] = []
+    /// 和 candidates 一一对应：显示用的拆分（如 “wo de”）和汉字提示。
+    private var candidateInfo: [SwipeCandidate] = []
     public private(set) var selectedCandidate: Int?
     public let languages: [Language]
     public private(set) var languageIndex = 0
@@ -65,12 +64,20 @@ public final class InputController {
         self.languages = languages
     }
 
-    public convenience init(sink: TextSink, recognizer: SwipeRecognizer) {
+    public convenience init(sink: TextSink, recognizer: StrokeRecognizer) {
         self.init(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: recognizer)])
     }
 
-    public func hint(for candidate: String) -> String? {
-        language.hints[candidate.lowercased()]
+    /// 第 i 个候选的汉字提示（拼音模式）。
+    public func hint(at i: Int) -> String? {
+        i < candidateInfo.count ? candidateInfo[i].hint : nil
+    }
+
+    /// 第 i 个候选的显示文字：拼音按单元用空格隔开，英文就是输出的文字。
+    public func label(at i: Int) -> String {
+        guard i < candidates.count else { return "" }
+        if language.kind == .pinyin, i < candidateInfo.count { return candidateInfo[i].units.joined(separator: " ") }
+        return candidates[i]
     }
 
     public func tap(_ key: Key, now: Date = Date()) {
@@ -126,12 +133,14 @@ public final class InputController {
     public func swipe(_ points: [CGPoint]) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
-        let found = language.recognizer.recognize(points, limit: 3).map { english ? applyShift($0.word) : $0.word }
+        let info = language.recognizer.recognize(points, limit: 3)
+        let found = info.map { english ? applyShift($0.text) : $0.text }
         guard let top = found.first else { return }
         if language.kind == .english, swipedWord != nil || lastWasWordChar { sink.insert(" ") }
         sink.insert(top)
         if english { consumeShift() }
         candidates = found
+        candidateInfo = info
         selectedCandidate = 0
         swipedWord = top
         lastWasWordChar = true
@@ -170,6 +179,7 @@ public final class InputController {
     private func clearSwipe() {
         swipedWord = nil
         candidates = []
+        candidateInfo = []
         selectedCandidate = nil
     }
 

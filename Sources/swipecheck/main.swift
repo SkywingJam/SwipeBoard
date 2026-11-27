@@ -26,6 +26,10 @@ let lexiconName: String = {
     return "words-en"
 }()
 let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "words-en"
+if CommandLine.arguments.contains("--decoder") {
+    try runDecoderEval(lexiconName: lexiconName)
+    exit(0)
+}
 guard let url = Lexicon.url(named: lexiconName) else { print("找不到 Resources/\(lexiconName).txt"); exit(1) }
 let lexicon = try Lexicon.load(from: url)
 let t0 = Date()
@@ -82,9 +86,10 @@ if CommandLine.arguments.contains("--tune") {
 
 if !evalOnly {
     print("\n[输入逻辑]")
+    let enDecoder = PathDecoder(entries: lexicon.map { ($0.0, $0.1, nil) }, joiner: " ")
     do {
         let sink = RecordingSink()
-        let c = InputController(sink: sink, recognizer: recognizer)
+        let c = InputController(sink: sink, recognizer: enDecoder)
         c.swipe(idealPath("hello"))
         check(sink.text == "hello", "第一次滑动不补空格：\(sink.text.debugDescription)")
         c.swipe(idealPath("world"))
@@ -110,7 +115,7 @@ if !evalOnly {
     }
     do {
         let sink = RecordingSink()
-        let c = InputController(sink: sink, recognizer: recognizer)
+        let c = InputController(sink: sink, recognizer: enDecoder)
         let t = Date()
         c.tap(special(.shift), now: t)
         c.swipe(idealPath("hello"))
@@ -132,12 +137,21 @@ if !evalOnly {
         c.tap(special(.globe, .symbols))
         check(c.currentLanguage == "EN", "语言键在只有英文时保持 EN")
     }
+    do {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.swipe(idealPath("whatis"))
+        check(sink.text == "what is", "英文一笔滑出两个词：\(sink.text.debugDescription)")
+        c.swipe(idealPath("the"))
+        check(sink.text == "what is the", "之后再滑照样补空格：\(sink.text.debugDescription)")
+        c.tap(special(.backspace))
+        check(sink.text == "what is ", "退格删掉刚滑出的词：\(sink.text.debugDescription)")
+    }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()
         let zhLang = Language(label: "中", kind: .pinyin,
-                              recognizer: SwipeRecognizer(lexicon: zh.map { ($0.word, $0.count) }),
-                              hints: Dictionary(zh.compactMap { e in e.hint.map { (e.word, $0) } }, uniquingKeysWith: { a, _ in a }))
-        let c = InputController(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: recognizer), zhLang])
+                              recognizer: PathDecoder(entries: zh.map { ($0.word, $0.count, $0.hint) }, joiner: ""))
+        let c = InputController(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: enDecoder), zhLang])
         var switched: String?
         c.onLanguageChange = { switched = $0.label }
         c.swipe(idealPath("hello"))
@@ -147,15 +161,18 @@ if !evalOnly {
         c.swipe(idealPath("women"))
         c.swipe(idealPath("xianzai"))
         check(sink.text == "hellowomenxianzai", "拼音连续滑动不补空格：\(sink.text.debugDescription)")
-        check(c.hint(for: "xianzai")?.hasPrefix("现在") == true, "拼音候选带汉字提示：\(c.hint(for: "xianzai") ?? "-")")
+        check(c.hint(at: 0)?.hasPrefix("现在") == true, "拼音候选带汉字提示：\(c.hint(at: 0) ?? "-")")
+        c.swipe(idealPath("wode"))
+        check(sink.text.hasSuffix("xianzaiwode") && c.label(at: 0) == "wo de" && c.hint(at: 0) == "我的",
+              "一笔滑出两个拼音单元 wo de（我的）：\(c.label(at: 0)) \(c.hint(at: 0) ?? "-")")
         c.tap(special(.backspace))
-        check(sink.text == "hellowomen", "拼音模式退格删掉整个滑出的拼音：\(sink.text.debugDescription)")
+        check(sink.text == "hellowomenxianzai", "拼音模式退格删掉整个滑出的拼音：\(sink.text.debugDescription)")
         c.tap(special(.shift))
         c.swipe(idealPath("dianying"))
-        check(sink.text == "hellowomendianying", "拼音不跟 Shift 大写：\(sink.text.debugDescription)")
+        check(sink.text == "hellowomenxianzaidianying", "拼音不跟 Shift 大写：\(sink.text.debugDescription)")
         c.breakContext()
         c.tap(special(.backspace))
-        check(sink.text == "hellowomendianyin", "在键盘外点过鼠标后，退格只删一个字：\(sink.text.debugDescription)")
+        check(sink.text == "hellowomenxianzaidianyin", "在键盘外点过鼠标后，退格只删一个字：\(sink.text.debugDescription)")
         c.tap(special(.globe))
         check(c.currentLanguage == "EN", "再按一次回到英文")
     } else {

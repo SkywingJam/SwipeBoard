@@ -1,0 +1,262 @@
+import Foundation
+import CoreGraphics
+
+/// 一条识别结果。
+public struct SwipeCandidate: Equatable {
+    /// 要输出的文字：英文是用空格连起来的单词，拼音是连在一起的字母。
+    public let text: String
+    /// 组成它的单元（单词或拼音词）。
+    public let units: [String]
+    /// 显示用的提示，拼音模式下是对应的常用汉字。
+    public let hint: String?
+    public let score: Double
+}
+
+/// 能把一笔滑动识别成候选的东西。
+public protocol StrokeRecognizer: AnyObject {
+    func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate]
+}
+
+/// 按顺序对齐键位的解码器，一笔可以是一个或几个单元（英文单词、拼音词）。
+///
+/// 做法：
+/// 1. 轨迹按弧长重采样成 N 个点。
+/// 2. 一串键 k1…km 的代价 = 每个键离它对齐到的轨迹点的距离，加上轨迹各段离对应键间连线的距离。
+///    第一个键对齐到起点，最后一个键对齐到终点，中间单调向前；用动态规划求最小值。
+///    相邻两键之间的那段轨迹代价可以写成前缀和之差，所以每加一个键只要 O(N)。
+/// 3. 在词表前缀树上做束搜索：每走一个字母就加一个键；走到词尾时可以接着从树根走下一个词，
+///    这样一笔就能打出 “what is”、“wo de”。
+/// 4. 总分 = 对齐代价 + 语言模型代价（−log 词频）+ 每多一个词的固定代价。
+public final class PathDecoder: StrokeRecognizer {
+    public struct Params {
+        /// 每个键对齐点的距离权重（单位：键宽²）。
+        public var keyWeight: Double = 2.0
+        /// 轨迹偏离键间连线的权重（按点平均）。
+        public var lineWeight: Double = 4.0
+        /// 轨迹在两键之间往回走的距离的权重。防止来回折返的轨迹被当成一条直线。
+        public var backWeight: Double = 32.0
+        /// 词频权重。
+        public var freqWeight: Double = 0.35
+        /// 每多一个词的代价。
+        public var wordPenalty: Double = 0.75
+        /// 起点离第一个键超过这个距离就不考虑这个键。
+        public var startRadius: CGFloat = 1.6
+        public var beamWidth: Int = 600
+        /// 一笔里有多个单元时，每个单元都必须在词表前这么多名内，避免拼出罕见缩写（如 “weather rr”）。
+        /// 只有一个单元时不限。
+        public var phraseVocab: Int = 5000
+        public var maxUnits: Int = 3
+        public init() {}
+    }
+
+    public var params = Params()
+    static let sampleCount = 32
+
+    /// 前缀树。children 按 a–z 存 26 个子节点下标，-1 表示没有。
+    private var children: [Int32] = []
+    private var letterOf: [UInt8] = []
+    private var unitAt: [Int32] = []
+    private var units: [(text: String, cost: Double, hint: String?)] = []
+    private let joiner: String
+    private let keyCenters: [CGPoint]
+
+    public var unitCount: Int { units.count }
+
+    /// - Parameters:
+    ///   - entries: (单元, 词频, 提示)。单元只含 a–z。
+    ///   - joiner: 多个单元输出时的连接符，英文用空格，拼音用空串。
+    public init(entries: [(String, Double, String?)], joiner: String,
+                keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
+        self.joiner = joiner
+        var centers = [CGPoint](repeating: .zero, count: 26)
+        for (c, p) in keyCenters {
+            if let a = c.asciiValue, a >= 97, a < 123 { centers[Int(a) - 97] = p }
+        }
+        self.keyCenters = centers
+        let total = entries.reduce(0) { $0 + $1.1 }
+        newNode(letter: 255)
+        for (text, count, hint) in entries {
+            let letters = text.utf8.map { Int($0) - 97 }
+            guard !letters.isEmpty, letters.allSatisfy({ $0 >= 0 && $0 < 26 }) else { continue }
+            var node = 0
+            for l in letters {
+                let idx = node * 26 + l
+                if children[idx] < 0 {
+                    let n = newNode(letter: UInt8(l))
+                    children[idx] = Int32(n)
+                }
+                node = Int(children[idx])
+            }
+            guard unitAt[node] < 0 else { continue }
+            unitAt[node] = Int32(units.count)
+            units.append((text, -log(count / total), hint))
+        }
+    }
+
+    @discardableResult
+    private func newNode(letter: UInt8) -> Int {
+        children.append(contentsOf: repeatElement(-1, count: 26))
+        letterOf.append(letter)
+        unitAt.append(-1)
+        return letterOf.count - 1
+    }
+
+    private struct State {
+        var node: Int
+        var lastKey: Int
+        var units: [Int]
+        var lm: Double
+        var row: [Double]
+        var best: Double
+    }
+
+    public func recognize(_ rawInput: [CGPoint], limit: Int = 3) -> [SwipeCandidate] {
+        guard rawInput.count >= 2 else { return [] }
+        let n = Self.sampleCount
+        let pts = Geometry.resample(rawInput, count: n)
+        let p = params
+        let inf = Double.infinity
+
+        // 每个键到每个轨迹点的距离²，提前算好。
+        var keyDist = [Double](repeating: 0, count: 26 * n)
+        for k in 0..<26 {
+            let c = keyCenters[k]
+            for i in 0..<n {
+                let dx = Double(pts[i].x - c.x), dy = Double(pts[i].y - c.y)
+                keyDist[k * n + i] = dx * dx + dy * dy
+            }
+        }
+        // 键 a→b 的连线：每个点到线段距离²的前缀和（pre），以及沿 a→b 方向往回走的距离的前缀和（back）。
+        // 按需计算并缓存。
+        var lineCache: [Int: (pre: [Double], back: [Double])] = [:]
+        func linePrefix(_ a: Int, _ b: Int) -> (pre: [Double], back: [Double]) {
+            let key = a * 26 + b
+            if let v = lineCache[key] { return v }
+            let s = keyCenters[a], e = keyCenters[b]
+            let len = max(s.distance(to: e), 0.001)
+            let ux = Double((e.x - s.x) / len), uy = Double((e.y - s.y) / len)
+            var pre = [Double](repeating: 0, count: n + 1)
+            var back = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                pre[i + 1] = pre[i] + Double(Geometry.distanceSquared(pts[i], segment: s, e))
+                if i > 0 {
+                    let along = Double(pts[i].x - pts[i - 1].x) * ux + Double(pts[i].y - pts[i - 1].y) * uy
+                    back[i] = back[i - 1] + max(0, -along)
+                }
+            }
+            lineCache[key] = (pre, back)
+            return (pre, back)
+        }
+        let lineScale = p.lineWeight / Double(n)
+
+        func advance(_ row: [Double], from a: Int, to b: Int) -> [Double] {
+            var out = [Double](repeating: inf, count: n)
+            let (pre, back) = linePrefix(a, b)
+            let bw = p.backWeight
+            var runMin = inf
+            for i in 1..<n {
+                // 前一个键对齐在 i' < i；点 i'+1…i 归这一段，i'→i 之间的移动也归这一段。
+                let prev = row[i - 1]
+                if prev < inf { runMin = min(runMin, prev - lineScale * pre[i] - bw * back[i - 1]) }
+                if runMin < inf {
+                    out[i] = runMin + lineScale * pre[i + 1] + bw * back[i] + p.keyWeight * keyDist[b * n + i]
+                }
+            }
+            return out
+        }
+
+        func expand(_ s: State) -> [State] {
+            var out: [State] = []
+            let base = s.node * 26
+            for l in 0..<26 {
+                let child = Int(children[base + l])
+                guard child >= 0 else { continue }
+                // 连续相同字母（hello 的 ll、is so 的 s s）不增加新键。
+                let row = l == s.lastKey ? s.row : advance(s.row, from: s.lastKey, to: l)
+                let best = row.min() ?? inf
+                guard best < inf else { continue }
+                out.append(State(node: child, lastKey: l, units: s.units, lm: s.lm, row: row, best: best))
+            }
+            return out
+        }
+
+        var beam: [State] = []
+        let startR2 = Double(p.startRadius * p.startRadius)
+        for k in 0..<26 {
+            let child = Int(children[k])
+            guard child >= 0, keyDist[k * n] < startR2 else { continue }
+            var row = [Double](repeating: inf, count: n)
+            row[0] = p.keyWeight * keyDist[k * n]
+            beam.append(State(node: child, lastKey: k, units: [], lm: 0, row: row, best: row[0]))
+        }
+
+        var finished: [(units: [Int], score: Double)] = []
+        var bestFinished = inf
+        let margin = 25.0
+
+        while !beam.isEmpty {
+            var next: [State] = []
+            for s in beam {
+                // 走到词尾：记录完整结果，或从树根接下一个词。
+                let u = Int(unitAt[s.node])
+                // 词表按词频排序，下标就是名次。
+                let usable = u >= 0 && (s.units.isEmpty || u < p.phraseVocab)
+                if usable {
+                    let lm = s.lm + p.freqWeight * units[u].cost + (s.units.isEmpty ? 0 : p.wordPenalty)
+                    let end = s.row[n - 1]
+                    if end < inf {
+                        let total = end + lm
+                        finished.append((s.units + [u], total))
+                        bestFinished = min(bestFinished, total)
+                    }
+                    if s.units.count + 1 < p.maxUnits, u < p.phraseVocab {
+                        next.append(contentsOf: expand(State(node: 0, lastKey: s.lastKey, units: s.units + [u],
+                                                             lm: lm, row: s.row, best: s.best)))
+                    }
+                }
+                next.append(contentsOf: expand(s))
+            }
+            next = next.filter { $0.best + $0.lm < bestFinished + margin }
+            if next.count > p.beamWidth {
+                next.sort { $0.best + $0.lm < $1.best + $1.lm }
+                next.removeLast(next.count - p.beamWidth)
+            }
+            beam = next
+        }
+
+        finished.sort { $0.score < $1.score }
+        var seen = Set<String>()
+        var result: [SwipeCandidate] = []
+        for f in finished {
+            let parts = f.units.map { units[$0].text }
+            let text = parts.joined(separator: joiner)
+            guard seen.insert(text).inserted else { continue }
+            let hints = f.units.map { units[$0].hint?.split(separator: "/").first.map(String.init) }
+            let hint: String? = hints.allSatisfy({ $0 != nil })
+                ? (f.units.count == 1 ? units[f.units[0]].hint : hints.compactMap { $0 }.joined())
+                : nil
+            result.append(SwipeCandidate(text: text, units: parts, hint: hint, score: -f.score))
+            if result.count == limit { break }
+        }
+        return result
+    }
+}
+
+extension Geometry {
+    static func distanceSquared(_ p: CGPoint, segment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        var t: CGFloat = 0
+        if len2 > 0 { t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) }
+        let qx = a.x + t * dx - p.x, qy = a.y + t * dy - p.y
+        return qx * qx + qy * qy
+    }
+}
+
+/// 旧的单词识别器也按同一个接口提供结果，便于对比。
+extension SwipeRecognizer: StrokeRecognizer {
+    public func recognize(_ points: [CGPoint], limit: Int) -> [SwipeCandidate] {
+        let found: [Candidate] = recognize(points, limit: limit)
+        return found.map { SwipeCandidate(text: $0.word, units: [$0.word], hint: nil, score: $0.score) }
+    }
+}

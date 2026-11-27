@@ -48,12 +48,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 英文必有；系统启用了“拼音 - 简体”且有拼音词表时，再加中文。
     static func loadLanguages() -> [Language] {
         guard let enURL = Lexicon.defaultURL(), let en = try? Lexicon.load(from: enURL) else { return [] }
-        var langs = [Language(label: "EN", kind: .english, recognizer: SwipeRecognizer(lexicon: en))]
+        var langs = [Language(label: "EN", kind: .english,
+                              recognizer: PathDecoder(entries: en.map { ($0.0, $0.1, nil) }, joiner: " "))]
         if InputSourceGuard.pinyinAvailable, let zhURL = Lexicon.url(named: "pinyin-zh"),
            let zh = try? Lexicon.loadEntries(from: zhURL) {
-            let hints = Dictionary(zh.compactMap { e in e.hint.map { (e.word, $0) } }, uniquingKeysWith: { a, _ in a })
-            langs.append(Language(label: "中", kind: .pinyin,
-                                  recognizer: SwipeRecognizer(lexicon: zh.map { ($0.word, $0.count) }), hints: hints))
+            let decoder = PathDecoder(entries: zh.map { ($0.word, $0.count, $0.hint) }, joiner: "")
+            langs.append(Language(label: "中", kind: .pinyin, recognizer: decoder))
         }
         return langs
     }

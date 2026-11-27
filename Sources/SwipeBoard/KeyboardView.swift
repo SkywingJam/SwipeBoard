@@ -137,7 +137,7 @@ final class KeyboardView: NSView {
             guard i < cands.count else { continue }
             let selected = i == controller.selectedCandidate
             let color = selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: 1)
-            if let hint = controller.hint(for: cands[i]) {
+            if let hint = controller.hint(at: i) {
                 // 拼音候选：上面是对应的常用汉字词，下面是拼音本身。
                 let top = r.divided(atDistance: r.height * 0.6, from: .minYEdge)
                 let big: [NSAttributedString.Key: Any] = [
@@ -145,7 +145,7 @@ final class KeyboardView: NSView {
                 let small: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: u * 0.22, weight: .regular), .foregroundColor: color.withAlphaComponent(0.75)]
                 drawCentered(hint.replacingOccurrences(of: "/", with: " · "), attrs: big, in: top.slice.offsetBy(dx: 0, dy: u * 0.06))
-                drawCentered(cands[i], attrs: small, in: top.remainder.offsetBy(dx: 0, dy: -u * 0.04))
+                drawCentered(controller.label(at: i), attrs: small, in: top.remainder.offsetBy(dx: 0, dy: -u * 0.04))
             } else {
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular), .foregroundColor: color]
