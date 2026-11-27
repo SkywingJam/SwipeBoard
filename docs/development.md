@@ -1,0 +1,95 @@
+# 开发说明
+
+## 代码结构
+
+| 目录 | 内容 |
+|---|---|
+| `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder` 新解码器，`SwipeRecognizer` 旧的简化 SHARK2，只留着对比）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`） |
+| `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`）、调试探针（`IMEProbe`） |
+| `Sources/swipecheck` | 命令行检查和评测工具 |
+| `Resources` | 英文词表、英文二元组、拼音词表 |
+| `scripts` | 打包脚本、词表生成脚本、FUTO 数据转换脚本 |
+
+键盘坐标：键宽 = 1，字母区左上角为原点，y 向下。字母区和底行占 y 0–4，数字行在 y −0.8–0（放在负坐标上，加数字行之前录的轨迹不用换算）。识别器和界面用同一份坐标。
+
+## 构建和签名
+
+```sh
+swift build -c release            # 编译全部
+scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
+```
+
+- 只有 Xcode 命令行工具，没有 Xcode，所以用 SwiftPM 编译，再由脚本拼出 .app。
+- 签名：脚本优先用登录钥匙串里的自签名证书“SwipeBoard Dev”。签名身份绑定证书，重新打包后辅助功能授权保留；没有证书时退回临时签名，每次打包都要重新授权。
+- 建证书（换电脑时）：用 `/usr/bin/openssl` 生成带 `extendedKeyUsage=codeSigning`、`keyUsage=digitalSignature` 的自签名证书，导出 p12，再 `security import id.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`。不用设为受信任，codesign 照样能用。用系统自带的 `/usr/bin/openssl`（LibreSSL）导出的 p12 能直接导入（实测）；换用 Homebrew 的 OpenSSL 3 以上时可能要加 `-legacy`（没试过）。
+- 每次打包的 `CFBundleVersion` 带时间戳。
+
+## 检查和评测（swipecheck）
+
+```sh
+swift build -c release
+.build/release/swipecheck                       # 输入逻辑检查（47 项）+ 旧识别器在合成轨迹上的准确率
+.build/release/swipecheck --decoder             # 新解码器在合成轨迹上的评测（英文）
+.build/release/swipecheck --decoder --lexicon pinyin-zh   # 拼音
+.build/release/swipecheck --replay              # 用测试平台的真实记录评测新旧识别器
+.build/release/swipecheck --report out.html     # 同上，另外生成 HTML 报告（在键盘图上画出每一笔）
+```
+
+常用选项：
+
+| 选项 | 作用 |
+|---|---|
+| `--decoder --sloppy` | 合成轨迹加上冲过头、起笔小钩和手抖 |
+| `--decoder --tune` | 只用合成轨迹调参（坐标下降） |
+| `--replay --tune [路径…]` | 用真实记录 + 合成轨迹调参；路径里文件名带 `futo` 的算作 FUTO 数据 |
+| `--replay --context` | 用记录里的上一个词作为上下文（FUTO 数据有） |
+| `--no-bigrams` | 关掉英文二元组，做对比 |
+| `--all-misses` | 列出所有认错的笔（默认只看前 200 笔） |
+
+`--replay` 不给路径时读 `~/Library/Application Support/SwipeBoard/sessions/`，不含子文件夹。
+
+调试用的环境变量（只在评测工具里生效）：`SWIPE_SAMPLES_PER_KEY`、`SWIPE_BACK_WEIGHT`、`SWIPE_PAUSE_WEIGHT` 覆盖对应参数；`SWIPE_SHRINK=0.75` 让合成轨迹整体缩小。
+
+## 测试平台的记录格式
+
+每次测试一个 JSONL 文件，一行一个事件：`session`（题组、键盘面板大小、版本）、`prompt`、`stroke`（`points` 是 `[x, y, 毫秒]` 的列表，`candidates`、`committed`，采样时有 `label`）、`tap`、`pick`、`language`、`cursor`、`deleteWords`、`undo`、`submit`（题目、打出的文字、用时、编辑距离）、`skip`、`end`。只存在本机。
+
+## App 的调试开关
+
+| 开关 | 作用 |
+|---|---|
+| `--show` | 启动时显示键盘 |
+| `--test-bench` | 启动时打开测试平台 |
+| `--snapshot out.png 词 [--zh] [--fake-system]` | 离屏画一张键盘截图（模拟滑动一次），不需要权限 |
+| `--bench-selftest` | 用合成轨迹走一遍测试平台，记录挪到 `sessions/selftest/` |
+| `--probe-ime 文件` | 在前台 App 里打出 `nihao`，读系统候选、选中第 1 个，结果写到文件 |
+| `--probe-gesture 文件` | 写出触控板设备数和收到的触点帧数 |
+| `--probe-delete-preview` | 启动 2 秒后模拟按住退格往左滑并停 4 秒，用来截图检查删除预览 |
+
+需要辅助功能权限的检查，一律放进 App 的调试开关里做。不要从终端直接调用辅助功能接口：macOS 会把请求算到终端所在的 App（如 T3 Code）头上并弹出授权窗口。
+
+## 词表和数据
+
+| 文件 | 生成方式 |
+|---|---|
+| `Resources/words-en.txt` | `python3 scripts/make-words-en.py count_1w.txt en_full.txt 50000 3`：Norvig 网页词频，只留在字幕全集里出现至少 3 次的纯字母词，取前 5 万 |
+| `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py count_2w.txt`：合并大小写，只留两个词都在词表里的词对（要先生成词表） |
+| `Resources/pinyin-zh.txt` | `python3 scripts/make-pinyin-lexicon.py zh_cn_full.txt dict.txt 60000`：字幕词频为主，jieba × 0.3 补充，繁体转简体后合并，pypinyin 注音，同拼音的词频相加，取前 6 万；需要 `pip install pypinyin opencc-python-reimplemented` |
+
+下载地址：
+- `count_1w.txt`、`count_2w.txt`：https://norvig.com/ngrams/
+- `en_full.txt`、`zh_cn_full.txt`：https://github.com/hermitdave/FrequencyWords（`content/2018/`）
+- jieba `dict.txt`：https://github.com/fxsjy/jieba（`jieba/dict.txt`）
+
+## 用 FUTO 数据集评测
+
+FUTO swipe.futo.org 数据集：Hugging Face `futo-org/swipe.futo.org`，MIT 许可，约 100 万次英文滑动（手机手指）。原始文件大（test 集约 270 MB），不进仓库。
+
+```sh
+# 下载 test.jsonl（评测用）和 dev.jsonl（调参用）
+curl -L -o test.jsonl https://huggingface.co/datasets/futo-org/swipe.futo.org/resolve/main/test.jsonl
+python3 scripts/futo-to-sessions.py test.jsonl futo-test-3000.jsonl 3000 1
+.build/release/swipecheck --replay --context futo-test-3000.jsonl
+```
+
+转换：FUTO 的坐标按三行字母区归一化，x × 10、y × 3 就是我们的键盘坐标；同一句里的上一个词作为上下文。调参用 dev 集，报告用 test 集，不要混用。
