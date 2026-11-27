@@ -4,36 +4,43 @@ import ApplicationServices
 /// 监视前台 App 是否全屏（如全屏看视频）。变化时在主线程回调。
 ///
 /// 判断方法：前台 App 的焦点窗口的 AXFullScreen 属性（需要辅助功能权限，已有）。
-/// 在切换桌面（进入全屏会新开一个桌面）、切换 App 时检查，另外每 1.5 秒兜底检查一次。
+/// 只在事件发生时检查，不定时查询（省电）：AXFullScreen 只对系统原生全屏有效，而原生全屏的进入、退出
+/// 都会切换桌面。所以在切换桌面、切换 App、唤醒后各查两次（0.8 秒、2 秒：全屏动画长短不一），
+/// 查询超时（App 无响应）时隔 1 秒重试，最多 3 次。
 /// 辅助功能查询放在后台队列，避免前台是本程序时卡住主线程。
 final class FullscreenWatcher {
     var onChange: ((Bool) -> Void)?
     private(set) var isFullscreen = false
     private let queue = DispatchQueue(label: "SwipeBoard.Fullscreen")
-    private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+                     NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                // 全屏动画要一会儿，稍等再查。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.check() }
+                // 全屏动画要一会儿，稍等再查；动画长短不一，过一会儿再查一次。
+                for delay in [0.8, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self?.check() } }
             })
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.check() }
         check()
     }
 
-    func check() {
+    func check(retries: Int = 3) {
         guard let app = NSWorkspace.shared.frontmostApplication else { return }
         let pid = app.processIdentifier
         let isSelf = pid == ProcessInfo.processInfo.processIdentifier
         queue.async { [weak self] in
             let full = isSelf ? false : Self.focusedWindowIsFullscreen(pid: pid)
             DispatchQueue.main.async {
-                // 查询期间前台换了 App：结果已经过时，等下一次检查。查询没完成（超时）：保持原状态。
-                guard let self, let full, full != self.isFullscreen,
+                guard let self else { return }
+                // 查询没完成（超时）：保持原状态，过 1 秒重试。
+                guard let full else {
+                    if retries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.check(retries: retries - 1) } }
+                    return
+                }
+                // 查询期间前台换了 App：结果已经过时，换 App 的事件会再查。
+                guard full != self.isFullscreen,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 self.isFullscreen = full
                 self.onChange?(full)

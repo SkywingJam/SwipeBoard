@@ -424,6 +424,42 @@ if !evalOnly {
         check(KeyboardLayout.key(at: CGPoint(x: 9.9, y: 2.5), layer: .letters)?.action == .backspace, "命中退格")
         check(KeyboardLayout.key(at: CGPoint(x: 0.2, y: 1.5), layer: .letters)?.label == "a", "a 行左侧空隙归到 a")
     }
+    do {
+        // 后台识别：识别期间的操作排队，结果回来后按原顺序执行，最终和同步识别一样；点候选针对旧候选，忽略。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        var jobs: [() -> Void] = []
+        c.runRecognition = { work, done in jobs.append { done(work()) } }
+        func finish() { if !jobs.isEmpty { jobs.removeFirst()() } }
+        var events: [String] = []
+        c.onEvent = { e in
+            switch e {
+            case let .stroke(_, _, _, _, committed): events.append("stroke:\(committed ?? "-")")
+            case let .tap(key, _, _): events.append("tap:\(key)")
+            case let .pick(i, _): events.append("pick:\(i)")
+            default: events.append("other")
+            }
+        }
+        c.swipe(idealPath("hello"))
+        c.tap(special(.space))
+        c.tap(special(.shift))
+        c.swipe(idealPath("world"))
+        c.pickCandidate(1)
+        c.tap(key("."))
+        check(sink.text == "" && c.isRecognizing && events.isEmpty, "后台识别期间不出字，之后的操作排队：\(sink.text.debugDescription) \(events)")
+        var idle = false
+        c.whenIdle { idle = true }
+        finish()
+        check(sink.text == "hello " && c.isRecognizing && !idle, "第一笔结果回来：出字、执行排队的空格，再开始识别第二笔：\(sink.text.debugDescription)")
+        finish()
+        check(sink.text == "hello World." && !c.isRecognizing && idle, "第二笔回来后执行剩下的操作，结果和同步识别一样：\(sink.text.debugDescription)")
+        check(events == ["stroke:hello", "tap:space", "tap:⇧", "stroke:World", "tap:."], "事件按原顺序记录，识别中点的候选被忽略：\(events)")
+        c.swipe(idealPath("the"))
+        c.reset()
+        c.tap(key("a"))
+        finish()
+        check(sink.text == "hello World. thea", "识别中收起：先出字再收起，收起后不补空格：\(sink.text.debugDescription)")
+    }
 }
 
 print("\n[识别准确率：合成轨迹]")

@@ -40,6 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         controller = InputController(sink: EventTextSink(), languages: languages)
+        // 识别放到后台（每笔几十毫秒，放在主线程会让松手那一下掉帧），结果回主线程出字。
+        let recognitionQueue = DispatchQueue(label: "SwipeBoard.Recognition", qos: .userInteractive)
+        controller.runRecognition = { work, done in
+            recognitionQueue.async {
+                let info = work()
+                DispatchQueue.main.async { done(info) }
+            }
+        }
         // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
         controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
@@ -283,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (0.8, { log += "密码框时安全输入：\(IsSecureEventInputEnabled())\n"; c.swipe(SwipeRecognizer.keyPath(for: "world")) }),
                 (0.6, { c.tap(space) }),
                 (0.3, { secureWindow?.close(); secureWindow = nil }),
-                (0.8, { log += "罕见词（排名 3 万以后）：\(rare)\n"; c.swipe(SwipeRecognizer.keyPath(for: rare)); log += "  认成：\(c.candidates.first ?? "-")\n" }),
+                (0.8, { log += "罕见词（排名 3 万以后）：\(rare)\n"; c.swipe(SwipeRecognizer.keyPath(for: rare)); c.whenIdle { log += "  认成：\(c.candidates.first ?? "-")\n" } }),
                 (0.6, { c.tap(space) }),
                 (0.3, { [self] in
                     daily.flush(wait: true)
@@ -567,8 +575,7 @@ enum Snapshot {
             view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
         }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
-        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let rep = view.snapshot() else { return 1 }
         guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
         do { try png.write(to: URL(fileURLWithPath: path)) } catch { print(error); return 1 }
         print("已写入 \(path)")
@@ -583,7 +590,9 @@ enum Snapshot {
 /// 每层留一张“屏幕上的图”，每个事件之后只把被要求重画的范围清空再画，计时。结果：
 /// - draw_frame：滑动时每移动一步的重画耗时（模拟滑 “weather”）。
 /// - draw_tap：点一个键，按下和松开各算一次。
-/// - draw_full：整块键盘重画一次（第一次显示、改大小时）。
+/// - draw_toggle：切换大小写、符号层、语言后的那一次重画（松开键时）。
+/// - draw_release：滑动松手、候选栏出新候选时的那一次重画（不含识别，识别在后台）。
+/// - draw_full：整块键盘重画一次（第一次显示、缩放松手时），即每层各整层重画一次的总和。
 /// - draw_stale_px：每个事件之后，把每层“屏幕上的图”和整层重画的结果逐像素比较，最多有几个像素不同。
 ///   不是 0 说明有该重画的地方没通知重画（比如旧轨迹没擦掉、按下的高亮没消失）。
 enum DrawBench {
@@ -668,6 +677,7 @@ enum DrawBench {
         var rng = SeededRandom(seed: 9)
         let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
         var frame: [Double] = []
+        var release: [Double] = []
         for round in 0..<3 {
             view.beginForBench(units: units)
             _ = flush(); check("滑动按下")
@@ -678,7 +688,9 @@ enum DrawBench {
                 if round == 0, k % 5 == 0 { check("滑动中") }
             }
             view.endForBench(unit: units.last!)
-            _ = flush(); check("滑动松手")
+            let ms = flush()
+            if round > 0 { release.append(ms) }
+            check("滑动松手")
         }
 
         var tap: [Double] = []
@@ -708,23 +720,34 @@ enum DrawBench {
         view.beginForBench(units: [sp]); _ = flush()
         for k in 1...10 { view.moveForBench(unit: CGPoint(x: sp.x + CGFloat(k) * 0.1, y: sp.y)); _ = flush(); check("空格滑动") }
         view.endForBench(unit: CGPoint(x: sp.x + 1, y: sp.y)); _ = flush(); check("空格松手")
-        // 切换语言（整层重画）。
-        let globe = center(.globe)
-        view.beginForBench(units: [globe]); view.endForBench(unit: globe); _ = flush(); check("切换语言")
-
-        PaintView.recording = false
-        var full: [Double] = []
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
-        for _ in 0..<5 {
-            let t = Date()
-            view.cacheDisplay(in: view.bounds, to: rep)
-            full.append(Date().timeIntervalSince(t) * 1000)
+        // 切换大小写、符号层、语言：按键层整体换样子。
+        var toggle: [Double] = []
+        for round in 0..<3 {
+            for (a, name) in [(KeyAction.shift, "Shift"), (.shift, "Shift"), (.toggleLayer, "符号层"), (.toggleLayer, "字母层"),
+                              (.globe, "切换语言"), (.globe, "切换语言")] {
+                let k = center(a)
+                view.beginForBench(units: [k]); _ = flush()
+                view.endForBench(unit: k)
+                let ms = flush()
+                if round > 0 { toggle.append(ms) }
+                if round == 0 { check(name) }
+            }
         }
 
+        PaintView.recording = false
+        // 整块重画（第一次显示、缩放松手）：窗口里每层各自整层重画，加起来。背景由图层合成，不算在内。
+        var full: [Double] = []
+        let reps = layers.map { _ in bitmap() }
+        for _ in 0..<5 {
+            let t = Date()
+            for (i, v) in layers.enumerated() { paint(v, [v.bounds], into: reps[i]) }
+            full.append(Date().timeIntervalSince(t) * 1000)
+        }
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
-            "draw_tap_p95_ms": q(tap, 0.95), "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale),
+            "draw_tap_p95_ms": q(tap, 0.95), "draw_toggle_p95_ms": q(toggle, 0.95), "draw_release_p95_ms": q(release, 0.95),
+            "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale),
         ]
         print(out)
         if stale > 0 { print("漏画最多的一步：\(staleAt)") }

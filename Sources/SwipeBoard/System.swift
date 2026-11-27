@@ -175,9 +175,9 @@ final class InputSourceGuard {
 /// 不抢焦点的浮动面板：点它时光标仍留在原来的 App。
 final class KeyboardPanel: NSPanel {
     /// 键盘视图。放在一个透明容器里（容器是窗口的 contentView），拖动缩放时窗口先放大，只改键盘在容器里的大小。
-    let keyboardView: NSView
+    let keyboardView: KeyboardView
 
-    init(view: NSView) {
+    init(view: KeyboardView) {
         keyboardView = view
         super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
                    backing: .buffered, defer: false)
@@ -299,8 +299,7 @@ final class KeyboardPanel: NSPanel {
     /// 松手时窗口一次设成最终大小，键盘按新尺寸重画。
     private func beginLiveResize() {
         guard let vf = screen?.visibleFrame, let container = contentView, let rootLayer = container.layer,
-              let rep = keyboardView.bitmapImageRepForCachingDisplay(in: keyboardView.bounds) else { return }
-        keyboardView.cacheDisplay(in: keyboardView.bounds, to: rep)
+              let rep = keyboardView.snapshot() else { return }
         let f = frame
         liveResizeFrame = f
         CATransaction.begin()

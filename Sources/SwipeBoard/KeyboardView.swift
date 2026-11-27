@@ -32,15 +32,16 @@ final class KeyboardView: NSView {
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
+        layer?.backgroundColor = Self.backgroundColor.cgColor
         addSubview(keysView)
         addSubview(trailView)
     }
 
     // MARK: - 分层重画
     //
-    // 4K 电视上整块键盘重画一次要 50 ms 左右（2026-11-28 测），滑动时每动一下都整块重画会掉帧。
+    // 整块重画在 4K 像素数下约 5 ms，滑动时每动一下都整块重画太浪费（120 帧每帧只有 8.3 ms）。
     // 所以分成三层，各自只在自己的内容变了时重画：
-    // - 本视图：背景、顶部拖动条、候选栏。
+    // - 本视图：顶部拖动条、候选栏。背景是图层的 backgroundColor，由显卡合成，不重画。
     // - keysView：所有按键。按下、松开只重画变了的那一两个键；切换大小写、符号层、语言时整层重画。
     // - trailView：滑动轨迹。每动一下只重画新增的那一小段。
 
@@ -92,7 +93,22 @@ final class KeyboardView: NSView {
         }
     }
 
+    // 整块的圆角背景由图层合成（显卡做），不在 draw 里填：整块填一遍半透明圆角矩形，
+    // 2380 px 宽时约 10 ms，占整块重画的大头（2026-11-28 测）。截图（cacheDisplay）不带图层属性，截图时才自己填。
+    static let backgroundColor = NSColor(white: 0.08, alpha: 0.94)
+    private var drawsBackground = false
+
+    /// 整块键盘的截图（带背景）：缩放时的快照、--snapshot 用。
+    func snapshot() -> NSBitmapImageRep? {
+        guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        drawsBackground = true
+        defer { drawsBackground = false }
+        cacheDisplay(in: bounds, to: rep)
+        return rep
+    }
+
     override func resizeSubviews(withOldSize oldSize: NSSize) {
+        layer?.cornerRadius = unit * 0.3
         keysView.frame = bounds
         trailView.frame = bounds
         redrawAll()
@@ -211,9 +227,10 @@ final class KeyboardView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         Self.drawCount += 1
         let u = unit
-        NSColor(white: 0.08, alpha: 0.94).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: u * 0.3, yRadius: u * 0.3).fill()
-
+        if drawsBackground {
+            Self.backgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: u * 0.3, yRadius: u * 0.3).fill()
+        }
         drawHandles(u)
         drawCandidates(u)
     }
@@ -520,7 +537,7 @@ final class KeyboardView: NSView {
             deleteCount = 0
             trailFaded = true
             needsDisplay = true
-            afterInput?()
+            controller.whenIdle { [weak self] in self?.afterInput?() }
         }
         guard downUnit != nil else { return }
         if isSwiping {

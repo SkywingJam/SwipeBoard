@@ -85,6 +85,13 @@ public final class InputController {
     public var onEvent: ((InputEvent) -> Void)?
     /// 为 true 时只识别、不往外发字（采样模式用）。
     public var suppressOutput = false
+    /// 识别在哪里跑。为空时在调用线程上同步识别（自检）；App 里放到后台队列，done 回主线程调用。
+    /// 识别期间到来的操作（点键、下一笔、切换语言、收起等）按顺序排队，识别结果出字后再依次执行，
+    /// 效果和同步识别完全一样，只是晚几十毫秒。点候选和“撤销删除”例外：它们针对的是屏幕上的旧候选，直接忽略。
+    public var runRecognition: ((_ work: @escaping () -> [SwipeCandidate], _ done: @escaping ([SwipeCandidate]) -> Void) -> Void)?
+    /// 正在后台识别一笔。
+    public private(set) var isRecognizing = false
+    private var deferred: [() -> Void] = []
 
     private let realSink: TextSink
     private var sink: TextSink { suppressOutput ? NullSink.shared : realSink }
@@ -124,6 +131,7 @@ public final class InputController {
 
     /// 直接切到第 index 种语言（测试平台按题目切换）。
     public func selectLanguage(_ index: Int) {
+        if deferIfBusy({ [unowned self] in self.selectLanguage(index) }) { return }
         guard index < languages.count, index != languageIndex else { return }
         languageIndex = index
         clearSwipe()
@@ -134,6 +142,7 @@ public final class InputController {
     }
 
     public func tap(_ key: Key, at point: CGPoint? = nil, now: Date = Date()) {
+        if deferIfBusy({ [unowned self] in self.tap(key, at: point, now: now) }) { return }
         onEvent?(.tap(key: key.label, point: point, language: language.label))
         let wasSpaceAfterWord = spaceAfterWord
         spaceAfterWord = false
@@ -196,13 +205,28 @@ public final class InputController {
     }
 
     /// 一次滑动结束。points 是键盘坐标（键宽 = 1），times 是每个点距按下的毫秒数（可省略）。
+    /// 设置了 runRecognition 时在后台识别，出字和之后排队的操作等结果回来再做。
     public func swipe(_ points: [CGPoint], times: [Double] = []) {
+        if deferIfBusy({ [unowned self] in self.swipe(points, times: times) }) { return }
+        // 识别期间其他操作都在排队，状态不会变，所以这里取的上下文和出字时一致。
+        let recognizer = language.recognizer
+        let context = language.kind == .english ? contextWord : nil
+        let t = times.count == points.count ? times : nil
+        let work = { recognizer.recognize(points, limit: 3, context: context, times: t) }
+        guard let run = runRecognition else { finishSwipe(points, times: times, info: work()); return }
+        isRecognizing = true
+        run(work) { [weak self] info in
+            guard let self else { return }
+            self.isRecognizing = false
+            self.finishSwipe(points, times: times, info: info)
+            self.drainDeferred()
+        }
+    }
+
+    private func finishSwipe(_ points: [CGPoint], times: [Double], info: [SwipeCandidate]) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
         spaceAfterWord = false
-        let info = language.recognizer.recognize(points, limit: 3,
-                                                 context: language.kind == .english ? contextWord : nil,
-                                                 times: times.count == points.count ? times : nil)
         let found = info.map { english ? applyShift($0.text) : $0.text }
         onEvent?(.stroke(points: points, times: times, language: language.label, candidates: info, committed: found.first))
         guard let top = found.first else { return }
@@ -221,6 +245,7 @@ public final class InputController {
 
     /// 点候选词：把刚滑出来的词换掉。
     public func pickCandidate(_ index: Int) {
+        guard !isRecognizing else { return }
         guard index < candidates.count, let current = swipedWord, index != selectedCandidate else { return }
         let word = candidates[index]
         onEvent?(.pick(index: index, text: word))
@@ -234,6 +259,7 @@ public final class InputController {
 
     /// 在空格键上左右滑动：移动光标。之后光标不在刚打的词末尾了，不再整词删除，也不自动补空格。
     public func moveCursor(by steps: Int) {
+        if deferIfBusy({ [unowned self] in self.moveCursor(by: steps) }) { return }
         guard steps != 0 else { return }
         onEvent?(.cursor(steps: steps))
         sink.moveCursor(by: steps)
@@ -250,6 +276,7 @@ public final class InputController {
 
     /// 滑动删词过程中，选中的词数变成 count：在目标文本框里扩大或缩小选区，用户能直接看到要删哪些词。
     public func previewDelete(_ count: Int) {
+        if deferIfBusy({ [unowned self] in self.previewDelete(count) }) { return }
         let n = max(0, count)
         guard n != pendingDeleteCount else { return }
         if pendingDeleteCount == 0 { clearSwipe(); lastWasWordChar = false }
@@ -268,6 +295,7 @@ public final class InputController {
     /// 滑动删词松手：选区里有词就删掉（一步操作，可撤销）；滑回 0 就什么都不做。
     /// sameTarget 为 false（App 判断出焦点在滑动途中换了 App）时不删。
     public func commitDelete(sameTarget: Bool = true) {
+        if deferIfBusy({ [unowned self] in self.commitDelete(sameTarget: sameTarget) }) { return }
         let n = pendingDeleteCount
         pendingDeleteCount = 0
         guard n > 0 else { onChange?(); return }
@@ -285,6 +313,7 @@ public final class InputController {
 
     /// 按住退格往左滑：一次删掉 count 个词（仿 Gboard）。不需要预览时直接用这个。
     public func deleteWords(_ count: Int) {
+        if deferIfBusy({ [unowned self] in self.deleteWords(count) }) { return }
         guard count > 0 else { return }
         onEvent?(.deleteWords(count: count))
         sink.deleteWords(count)
@@ -296,7 +325,7 @@ public final class InputController {
 
     /// 撤销刚才的滑动删词。
     public func undoDelete() {
-        guard canUndoDelete else { return }
+        guard canUndoDelete, !isRecognizing else { return }
         onEvent?(.undo)
         sink.undo()
         canUndoDelete = false
@@ -306,6 +335,7 @@ public final class InputController {
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
+        if deferIfBusy({ [unowned self] in self.breakContext() }) { return }
         onEvent?(.contextBreak)
         guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
                 || spaceAfterWord || canUndoDelete || contextWord != nil else { return }
@@ -316,6 +346,7 @@ public final class InputController {
 
     /// 键盘收起时调用，下次弹出不再接着上次的状态补空格。
     public func reset() {
+        if deferIfBusy({ [unowned self] in self.reset() }) { return }
         onEvent?(.contextBreak)
         clearSwipe()
         pendingDeleteCount = 0
@@ -323,6 +354,22 @@ public final class InputController {
         shift = .off
         layer = .letters
         onChange?()
+    }
+
+    /// 正在识别时把操作排到识别结果之后，返回 true；否则返回 false，调用方马上执行。
+    private func deferIfBusy(_ f: @escaping () -> Void) -> Bool {
+        guard isRecognizing else { return false }
+        deferred.append(f)
+        return true
+    }
+
+    /// 没有在识别时马上执行，否则排在识别结果和之前排队的操作之后（App 用它在出字后读系统候选）。
+    public func whenIdle(_ f: @escaping () -> Void) {
+        if !deferIfBusy(f) { f() }
+    }
+
+    private func drainDeferred() {
+        while !isRecognizing, !deferred.isEmpty { deferred.removeFirst()() }
     }
 
     private func clearSwipe() {

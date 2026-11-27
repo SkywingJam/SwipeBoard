@@ -1,22 +1,103 @@
 {
-  "_说明": "性能检测阈值（scripts/perf-check.py）。max：超过算超标；min：低于算超标。基线是 2026-11-28 在 MacBook Pro（Apple 芯片）上测的值；耗时类留约 1.5 倍余量，准确率留 2 个百分点。改阈值要在提交说明里写理由。",
+  "_说明": "性能检测阈值（scripts/perf-check.py）。max：超过算超标；min：低于算超标。基线是 2026-11-28 在 MacBook Pro（Apple 芯片）上测的值；耗时类留约 1.5 倍余量（重画类以 120 帧的 8.3 ms 为上限），准确率留 2 个百分点。改阈值要在提交说明里写理由。",
   "metrics": {
-    "load_ms":           {"max": 1000, "baseline": 560, "desc": "加载中英文词表和识别器"},
-    "footprint_mb":      {"max": 90,   "baseline": 47,  "desc": "加载后的内存占用"},
-    "en_decode_p50_ms":  {"max": 50,   "baseline": 33,  "desc": "英文每笔识别耗时中位数"},
-    "en_decode_p95_ms":  {"max": 70,   "baseline": 45,  "desc": "英文每笔识别耗时 95% 分位"},
-    "en_decode_max_ms":  {"max": 250,  "baseline": 109, "desc": "英文每笔识别最长耗时（受机器负载影响大，只设宽上限）"},
-    "zh_decode_p50_ms":  {"max": 45,   "baseline": 29,  "desc": "拼音每笔识别耗时中位数"},
-    "zh_decode_p95_ms":  {"max": 60,   "baseline": 38,  "desc": "拼音每笔识别耗时 95% 分位"},
-    "zh_decode_max_ms":  {"max": 250,  "baseline": 56,  "desc": "拼音每笔识别最长耗时（只设宽上限）"},
-    "en_top1_pct":       {"min": 69.3, "baseline": 71.3, "desc": "英文固定合成集首选准确率（300 笔，含冲过头和一笔两词）"},
-    "zh_top1_pct":       {"min": 58.0, "baseline": 60.0, "desc": "拼音固定合成集首选准确率（300 笔）"},
-    "real_en_top1_pct":  {"min": 78.3, "baseline": 81.1, "requires": "eval_data", "desc": "用户真实记录评测集（user/test）英文首选准确率，37 笔，允许少对 1 笔。评测集变了要同时更新基线"},
-    "real_zh_top1_pct":  {"min": 75.0, "baseline": 80.0, "requires": "eval_data", "desc": "用户真实记录评测集（user/test）拼音首选准确率，20 笔，允许少对 1 笔。评测集变了要同时更新基线"},
-    "futo_top1_pct":     {"min": 82.3, "baseline": 82.8, "requires": "eval_data", "desc": "FUTO test 3000 笔（带上一个词作上下文）首选准确率，允许下降 0.5 个百分点"},
-    "draw_frame_p95_ms": {"max": 4,    "baseline": 0.05, "desc": "滑动时每移动一步的重画耗时（4K 电视像素数）95% 分位。2026-11-28 分层重画后从 51 降到 0.05；60 帧的上限是 16"},
-    "draw_tap_p95_ms":   {"max": 16,   "baseline": 3.4, "desc": "点一个键，按下和松开各一次重画的 95% 分位（4K 像素数）；16 ms 是 60 帧的上限"},
-    "draw_full_ms":      {"max": 75,   "baseline": 46,  "desc": "整块键盘重画一次（第一次显示、改大小时），只设宽上限"},
-    "draw_stale_px":     {"max": 0,    "baseline": 0,   "desc": "分层重画漏画的像素数：每个事件后每层和整层重画逐像素比较，必须为 0"}
+    "load_ms": {
+      "max": 1000,
+      "baseline": 560,
+      "desc": "加载中英文词表和识别器"
+    },
+    "footprint_mb": {
+      "max": 90,
+      "baseline": 47,
+      "desc": "加载后的内存占用"
+    },
+    "en_decode_p50_ms": {
+      "max": 50,
+      "baseline": 33,
+      "desc": "英文每笔识别耗时中位数。识别在后台线程，不占主线程帧时间，只影响出字延迟"
+    },
+    "en_decode_p95_ms": {
+      "max": 70,
+      "baseline": 45,
+      "desc": "英文每笔识别耗时 95% 分位。识别在后台线程，不占主线程帧时间，只影响出字延迟"
+    },
+    "en_decode_max_ms": {
+      "max": 250,
+      "baseline": 109,
+      "desc": "英文每笔识别最长耗时（受机器负载影响大，只设宽上限）"
+    },
+    "zh_decode_p50_ms": {
+      "max": 45,
+      "baseline": 29,
+      "desc": "拼音每笔识别耗时中位数。识别在后台线程，不占主线程帧时间，只影响出字延迟"
+    },
+    "zh_decode_p95_ms": {
+      "max": 60,
+      "baseline": 38,
+      "desc": "拼音每笔识别耗时 95% 分位。识别在后台线程，不占主线程帧时间，只影响出字延迟"
+    },
+    "zh_decode_max_ms": {
+      "max": 250,
+      "baseline": 56,
+      "desc": "拼音每笔识别最长耗时（只设宽上限）"
+    },
+    "en_top1_pct": {
+      "min": 73.0,
+      "baseline": 75.0,
+      "desc": "英文固定合成集首选准确率（300 笔，含冲过头和一笔两词）"
+    },
+    "zh_top1_pct": {
+      "min": 58.0,
+      "baseline": 60.0,
+      "desc": "拼音固定合成集首选准确率（300 笔）"
+    },
+    "real_en_top1_pct": {
+      "min": 78.3,
+      "baseline": 81.1,
+      "requires": "eval_data",
+      "desc": "用户真实记录评测集（user/test）英文首选准确率，37 笔，允许少对 1 笔。评测集变了要同时更新基线"
+    },
+    "real_zh_top1_pct": {
+      "min": 75.0,
+      "baseline": 80.0,
+      "requires": "eval_data",
+      "desc": "用户真实记录评测集（user/test）拼音首选准确率，20 笔，允许少对 1 笔。评测集变了要同时更新基线"
+    },
+    "futo_top1_pct": {
+      "min": 82.4,
+      "baseline": 82.9,
+      "requires": "eval_data",
+      "desc": "FUTO test 3000 笔（带上一个词作上下文）首选准确率，允许下降 0.5 个百分点"
+    },
+    "draw_frame_p95_ms": {
+      "max": 4,
+      "baseline": 0.05,
+      "desc": "滑动时每移动一步的重画耗时（4K 电视像素数）95% 分位。2026-11-28 分层重画后从 51 降到 0.05；60 帧的上限是 16"
+    },
+    "draw_tap_p95_ms": {
+      "max": 8.3,
+      "baseline": 0.55,
+      "desc": "点一个键，按下和松开各一次重画的 95% 分位（4K 像素数）。8.3 ms 是 120 帧的上限；2026-11-28 背景改由图层合成后从 3.4 降到 0.55"
+    },
+    "draw_toggle_p95_ms": {
+      "max": 8.3,
+      "baseline": 3.4,
+      "desc": "切换大小写、符号层、语言后那一次重画的 95% 分位（按键层整层重画）；8.3 ms 是 120 帧的上限"
+    },
+    "draw_release_p95_ms": {
+      "max": 8.3,
+      "baseline": 1.6,
+      "desc": "滑动松手、候选栏出新候选那一次重画的 95% 分位（不含识别，识别在后台）"
+    },
+    "draw_full_ms": {
+      "max": 8.3,
+      "baseline": 5.0,
+      "desc": "整块键盘重画一次（第一次显示、缩放松手），即每层各整层重画一次的总和。背景由图层合成，不在内。2026-11-28 前用 cacheDisplay 测、含背景，约 46 ms"
+    },
+    "draw_stale_px": {
+      "max": 0,
+      "baseline": 0,
+      "desc": "分层重画漏画的像素数：每个事件后每层和整层重画逐像素比较，必须为 0"
+    }
   }
 }
