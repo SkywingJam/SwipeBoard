@@ -25,7 +25,8 @@
 
 - 自检和评测：`swift run -c release swipecheck`（重新调参：加 `--tune`）。
 - 截图（不需要权限）：`.build/release/SwipeBoard --snapshot out.png weather`。
-- 打包运行：`scripts/build-app.sh --open`。第一次运行要在“系统设置 → 隐私与安全性 → 辅助功能”里打开 SwipeBoard。因为是临时签名，每次重新打包都要重新勾选。
+- 打包运行：`scripts/build-app.sh --open`。第一次运行要在“系统设置 → 隐私与安全性 → 辅助功能”里打开 SwipeBoard。
+- 签名：用登录钥匙串里的自签名证书“SwipeBoard Dev”（2026-11-27 建，有效期 10 年，未设为受信任，codesign 照样能用）。指定要求是 `identifier "local.swipeboard" and certificate leaf = H"71f8c444…"`，重新打包不变，授权保留。换电脑要重建证书：用 `/usr/bin/openssl` 生成带 `extendedKeyUsage=codeSigning` 的自签名证书，导出 p12，再执行 `security import … -T /usr/bin/codesign`。
 
 ## 验证记录（2026-11-27）
 
@@ -56,4 +57,4 @@
 - [ ] 根据试用决定：面板大小能否调、能否拖动；文本框获得焦点时自动弹出。
 - [ ] 用户词典（记住滑出或点出的新词）。
 - [ ] 语言键的最终形式（见 plan.md「语言」）。
-- [ ] 稳定签名：建一个本地代码签名证书，避免每次打包都要重新授权。
+- [ ] 一笔滑多个词（如 `whatis` → `what is`）：现在只按单个词识别。可以用常见词组或分词来拆，优先级低。

@@ -26,7 +26,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# 本机没有开发者证书，先用临时签名。每次重新打包签名都会变，系统会把辅助功能授权当成新 App，需要重新勾选。
-codesign --force --sign - "$APP"
+# 优先用本机自签名证书“SwipeBoard Dev”签名：签名身份绑定证书，重新打包后辅助功能授权仍然有效。
+# 没有这个证书时退回临时签名，那样每次打包都要重新授权。证书的建法见 docs/status.md。
+if security find-certificate -c "SwipeBoard Dev" >/dev/null 2>&1; then
+  codesign --force --sign "SwipeBoard Dev" "$APP"
+else
+  echo "警告：没找到 SwipeBoard Dev 证书，改用临时签名"
+  codesign --force --sign - "$APP"
+fi
 echo "已生成 $APP"
 if [[ "${1:-}" == "--open" ]]; then open "$APP" --args --show; fi
