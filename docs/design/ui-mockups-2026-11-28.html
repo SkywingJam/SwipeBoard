@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>SwipeBoard 界面方案（2026-11-28）</title>
+<style>
+  :root { --page: #0e0f12; --ink: #e9e9ee; --muted: #9a9aa5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; }
+  header { max-width: 1240px; margin: 0 auto; padding: 40px 24px 8px; }
+  header h1 { font-size: 26px; margin: 0 0 8px; font-weight: 650; }
+  header p { color: var(--muted); margin: 4px 0; line-height: 1.6; font-size: 14px; }
+  nav { max-width: 1240px; margin: 0 auto; padding: 8px 24px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+  nav a { color: var(--ink); text-decoration: none; font-size: 13px; padding: 6px 12px; border-radius: 99px;
+          background: rgba(255,255,255,.07); }
+  section { max-width: 1240px; margin: 0 auto; padding: 36px 24px 8px; }
+  section h2 { font-size: 21px; margin: 0 0 4px; font-weight: 650; }
+  section .lead { color: var(--muted); margin: 0 0 16px; font-size: 14px; line-height: 1.6; }
+  .pair { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; font-size: 13.5px; line-height: 1.65; }
+  .notes div { background: rgba(255,255,255,.04); border-radius: 12px; padding: 12px 16px; }
+  .notes b { display: block; margin-bottom: 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .caption { font-size: 12.5px; color: var(--muted); margin: 6px 2px 0; }
+
+  /* ---------- 电视画面 ---------- */
+  .tv { container-type: inline-size; position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden;
+        background: radial-gradient(120% 90% at 20% 0%, #2a3350 0%, #121521 55%, #0a0b10 100%);
+        box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 20px 50px rgba(0,0,0,.5); }
+  .tv.day { background: radial-gradient(120% 90% at 20% 0%, #f4f1ea 0%, #e2e6ee 60%, #cfd5df 100%); }
+  .app { position: absolute; inset: 0; padding: 3.2% 4%; }
+  .app .bar { display: flex; align-items: center; gap: 2.2%; font-size: 1.35cqw; color: rgba(255,255,255,.75); }
+  .tv.day .app .bar { color: rgba(0,0,0,.6); }
+  .app .search { flex: 0 0 38%; height: 2.6em; white-space: nowrap; border-radius: 99px; background: rgba(255,255,255,.12);
+                 display: flex; align-items: center; padding: 0 1.1em; color: #fff; font-weight: 500; }
+  .tv.day .app .search { background: rgba(255,255,255,.9); color: #111; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .app .search .caret { display: inline-block; width: 2px; height: 1.2em; background: currentColor; margin-left: 2px;
+                        animation: blink 1s steps(1) infinite; vertical-align: middle; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .app .row { display: flex; gap: 1.4%; margin-top: 3%; }
+  .app .poster { flex: 1; aspect-ratio: 2 / 3; border-radius: 8px; opacity: .55; }
+  .app .label { font-size: 1.05cqw; color: rgba(255,255,255,.55); margin-top: 2.2%; }
+  .tv.day .app .label { color: rgba(0,0,0,.45); }
+
+  /* ---------- 键盘（尺寸用 --u：一个键宽） ---------- */
+  .kb { position: absolute; left: 50%; bottom: 2.2%; transform: translateX(-50%);
+        width: 62%; --u: calc(var(--w) / 10.3); }
+  .kb .panel { position: relative; width: 100%; padding: calc(var(--u) * .15); border-radius: calc(var(--u) * .3); }
+  .kb .handle { height: calc(var(--u) * .35); position: relative; }
+  .kb .pill { position: absolute; left: 50%; top: calc(var(--u) * .1); width: calc(var(--u) * 1.2); height: calc(var(--u) * .09);
+              transform: translateX(-50%); border-radius: 99px; }
+  .kb .grip { position: absolute; right: calc(var(--u) * .05); top: calc(var(--u) * .02); font-size: calc(var(--u) * .22); opacity: .5; }
+  .kb .cands { position: relative; height: calc(var(--u) * 1.15); }
+  .kb .main, .kb .sub { display: flex; align-items: center; }
+  .kb .main { height: calc(var(--u) * .75); }
+  .kb .sub { height: calc(var(--u) * .4); }
+  .kb .slot { flex: 1; text-align: center; font-size: calc(var(--u) * .42); position: relative; white-space: nowrap; }
+  .kb .slot + .slot::before { content: ""; position: absolute; left: 0; top: 20%; height: 60%; width: max(1px, calc(var(--u) * .02)); }
+  .kb .sys { display: flex; align-items: baseline; gap: calc(var(--u) * .35); padding-left: calc(var(--u) * .1); font-size: calc(var(--u) * .42); }
+  .kb .sys i { font-style: normal; font-size: .5em; margin-right: calc(var(--u) * .08); font-weight: 600; opacity: .5; }
+  .kb .subtext { flex: 1; text-align: center; font-size: calc(var(--u) * .24); }
+  .kb .keys { position: relative; height: calc(var(--u) * 4.8); }
+  .kb .key { position: absolute; display: flex; align-items: center; justify-content: center;
+             font-size: calc(var(--u) * .48); line-height: 1; }
+  .kb .key.small { font-size: calc(var(--u) * .3); font-weight: 500; }
+  .kb .key .globe { display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * .04); font-size: calc(var(--u) * .3); }
+  .kb .key .globe small { font-size: calc(var(--u) * .2); font-weight: 650; opacity: .8; }
+  .kb svg.trail { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+
+  /* A. macOS 深色毛玻璃 */
+  .mac-dark .panel { background: rgba(28,28,32,.58); backdrop-filter: blur(28px) saturate(170%); -webkit-backdrop-filter: blur(28px) saturate(170%);
+                     box-shadow: 0 0 0 .5px rgba(255,255,255,.18) inset, 0 18px 50px rgba(0,0,0,.45); }
+  .mac-dark .pill { background: rgba(255,255,255,.28); }
+  .mac-dark .key { border-radius: calc(var(--u) * .14); color: #fff; background: rgba(255,255,255,.13);
+                   box-shadow: 0 .5px 0 rgba(255,255,255,.18) inset, 0 1px 2px rgba(0,0,0,.25); font-weight: 400; }
+  .mac-dark .key.fn { background: rgba(255,255,255,.07); }
+  .mac-dark .key.hover { background: rgba(255,255,255,.26); box-shadow: 0 0 0 calc(var(--u)*.03) rgba(10,132,255,.9), 0 2px 8px rgba(0,0,0,.3); }
+  .mac-dark .slot { color: rgba(255,255,255,.85); }
+  .mac-dark .slot.top { color: #fff; font-weight: 600; }
+  .mac-dark .slot.top span { background: rgba(10,132,255,.9); padding: .08em .5em .12em; border-radius: .35em; }
+  .mac-dark .slot + .slot::before { background: rgba(255,255,255,.15); }
+  .mac-dark .sys b { color: #64b5ff; font-weight: 500; } .mac-dark .sys span { color: rgba(255,255,255,.9); }
+  .mac-dark .subtext { color: rgba(255,255,255,.55); }
+  .mac-dark .trail path { stroke: #0a84ff; stroke-opacity: .85; filter: drop-shadow(0 0 6px rgba(10,132,255,.6)); }
+
+  /* B. tvOS 焦点 */
+  .tv-focus .panel { background: rgba(20,20,24,.72); backdrop-filter: blur(40px); -webkit-backdrop-filter: blur(40px);
+                     border-radius: calc(var(--u) * .4); box-shadow: 0 24px 60px rgba(0,0,0,.55); }
+  .tv-focus .pill { background: rgba(255,255,255,.22); }
+  .tv-focus .key { border-radius: calc(var(--u) * .2); color: rgba(255,255,255,.92); background: rgba(255,255,255,.08); font-weight: 500;
+                   transition: transform .15s; }
+  .tv-focus .key.fn { color: rgba(255,255,255,.7); background: rgba(255,255,255,.05); }
+  .tv-focus .key.hover { background: #fff; color: #111; transform: scale(1.16); z-index: 2;
+                         box-shadow: 0 calc(var(--u)*.12) calc(var(--u)*.35) rgba(0,0,0,.55); font-weight: 650; }
+  .tv-focus .slot { color: rgba(255,255,255,.7); }
+  .tv-focus .slot + .slot::before { display: none; }
+  .tv-focus .slot span { padding: .1em .7em .14em; border-radius: 99px; background: rgba(255,255,255,.08); }
+  .tv-focus .slot.top span { background: #fff; color: #111; font-weight: 650; }
+  .tv-focus .sys b { color: #fff; background: rgba(255,255,255,.16); padding: .05em .45em .1em; border-radius: .4em; font-weight: 600; }
+  .tv-focus .sys span { color: rgba(255,255,255,.8); }
+  .tv-focus .subtext { color: rgba(255,255,255,.5); }
+  .tv-focus .trail path { stroke: #fff; stroke-opacity: .75; filter: drop-shadow(0 0 8px rgba(255,255,255,.55)); }
+
+  /* C. 高对比 */
+  .contrast .panel { background: #000; box-shadow: 0 0 0 2px #333, 0 18px 50px rgba(0,0,0,.6); }
+  .contrast .pill { background: #666; }
+  .contrast .key { border-radius: calc(var(--u) * .12); color: #fff; background: #000; box-shadow: 0 0 0 calc(var(--u)*.025) #6b6b6b inset;
+                   font-weight: 700; }
+  .contrast .key.fn { color: #c8c8c8; box-shadow: 0 0 0 calc(var(--u)*.025) #444 inset; }
+  .contrast .key.hover { background: #ffd60a; color: #000; box-shadow: none; }
+  .contrast .slot { color: #fff; font-weight: 600; }
+  .contrast .slot.top { color: #ffd60a; font-weight: 800; }
+  .contrast .slot + .slot::before { background: #555; }
+  .contrast .sys b { color: #ffd60a; font-weight: 800; } .contrast .sys span { color: #fff; font-weight: 600; }
+  .contrast .sys i { opacity: .8; }
+  .contrast .subtext { color: #bbb; }
+  .contrast .trail path { stroke: #ffd60a; stroke-opacity: .9; }
+
+  /* D. macOS 浅色 */
+  .mac-light .panel { background: rgba(236,236,240,.72); backdrop-filter: blur(28px) saturate(180%); -webkit-backdrop-filter: blur(28px) saturate(180%);
+                      box-shadow: 0 0 0 .5px rgba(0,0,0,.12), 0 18px 50px rgba(0,0,0,.18); }
+  .mac-light .pill { background: rgba(0,0,0,.2); }
+  .mac-light .key { border-radius: calc(var(--u) * .14); color: #1d1d1f; background: #fff; box-shadow: 0 1px 0 rgba(0,0,0,.18), 0 0 0 .5px rgba(0,0,0,.06); }
+  .mac-light .key.fn { background: #d3d4da; }
+  .mac-light .key.hover { background: #fff; box-shadow: 0 0 0 calc(var(--u)*.035) #0a84ff, 0 3px 10px rgba(0,0,0,.15); }
+  .mac-light .slot { color: #3a3a3c; }
+  .mac-light .slot.top { color: #0a6fd6; font-weight: 650; }
+  .mac-light .slot + .slot::before { background: rgba(0,0,0,.12); }
+  .mac-light .sys b { color: #0a6fd6; font-weight: 600; } .mac-light .sys span { color: #1d1d1f; }
+  .mac-light .subtext { color: rgba(0,0,0,.5); }
+  .mac-light .grip { color: #000; }
+  .mac-light .trail path { stroke: #0a84ff; stroke-opacity: .7; }
+
+  /* 现在的样子（对照） */
+  .current .panel { background: rgba(20,20,20,.94); }
+  .current .pill { background: rgba(255,255,255,.28); }
+  .current .key { border-radius: calc(var(--u) * .12); color: #fff; background: rgb(77,77,77); }
+  .current .key.fn { background: rgb(51,51,51); }
+  .current .slot { color: rgba(230,230,230,1); }
+  .current .slot.top { color: #5ac8d8; font-weight: 700; }
+  .current .slot + .slot::before { background: rgba(255,255,255,.15); }
+  .current .sys b { color: #5ac8d8; font-weight: 400; } .current .sys span { color: rgba(235,235,235,1); }
+  .current .subtext { color: rgba(230,230,230,.7); }
+  .current .trail path { stroke: #5ac8d8; stroke-opacity: .85; }
+
+  .live { position: absolute; transform: translate(-50%, calc(-100% - var(--u) * .62)); font-size: calc(var(--u) * .34); font-weight: 600;
+          padding: .15em .6em .2em; border-radius: .5em; white-space: nowrap; pointer-events: none; z-index: 3; }
+  .mac-dark .live { background: rgba(10,132,255,.95); color: #fff; }
+  .tv-focus .live { background: #fff; color: #111; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+  .contrast .live { background: #ffd60a; color: #000; font-weight: 800; }
+  .mac-light .live { background: #0a84ff; color: #fff; }
+  .current .live { display: none; }
+
+  .distance { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 10px; }
+  .distance .tv { border-radius: 6px; }
+  .distance p { font-size: 12px; color: var(--muted); margin: 4px 0 0; text-align: center; }
+  footer { max-width: 1240px; margin: 0 auto; padding: 36px 24px 60px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SwipeBoard 界面方案</h1>
+  <p>四种风格，加一个现在的样子做对照。每种画两个状态：上面是英文滑动中（光标停在 r 上，滑过 weather），下面是中文，滑出 wode 后键盘上显示系统候选。</p>
+  <p>新加进来的待办功能也一起画了：<b>光标所在键高亮</b>、<b>滑动时在轨迹旁实时显示首选</b>。键盘按默认大小（屏幕宽 62%）放在模拟的电视画面里；页面最后有一行缩小图，可以粗略感受坐在沙发上看的效果。</p>
+</header>
+<nav>
+  <a href="#a">A. macOS 深色毛玻璃</a><a href="#b">B. tvOS 焦点</a><a href="#c">C. 高对比</a><a href="#d">D. macOS 浅色</a><a href="#now">现在的样子</a><a href="#far">远看对比</a>
+</nav>
+
+<section id="a">
+  <h2>A. macOS 深色毛玻璃</h2>
+  <p class="lead">贴近 macOS 自己的面板（控制中心、聚焦搜索）：半透明毛玻璃，透出底下的画面；按键浅灰半透明，选中用系统蓝。</p>
+  <div class="pair" data-style="mac-dark"></div>
+  <div class="notes">
+    <div><b>优点</b>和系统最统一，在 Mac 桌面上用也自然；毛玻璃让键盘看起来没那么“挡”画面。</div>
+    <div><b>顾虑</b>底下画面很亮或很花时，半透明会降低字的对比度；毛玻璃要实时模糊，比纯色费一点 GPU（4K 下要实测）。</div>
+  </div>
+</section>
+
+<section id="b">
+  <h2>B. tvOS 焦点风格</h2>
+  <p class="lead">参考 Apple TV：光标所在的键“浮起来”变成白底黑字并放大，其他键保持低调。候选做成胶囊，首选是白色胶囊。</p>
+  <div class="pair" data-style="tv-focus"></div>
+  <div class="notes">
+    <div><b>优点</b>为电视设计：两三米外一眼就能看到光标在哪个键，正好对应“光标所在键高亮”的待办；风格和 Apple TV、电视上的流媒体 App 一致。</div>
+    <div><b>顾虑</b>在 Mac 桌面近看时，放大的键有点夸张，可以放进“大屏模式”里开关；快速滑动时浮起的键跟着跳，要控制动画时长。</div>
+  </div>
+</section>
+
+<section id="c">
+  <h2>C. 高对比</h2>
+  <p class="lead">纯黑底、描边键、粗体大字，强调色用黄色（类似系统“增强对比度”和无障碍风格）。</p>
+  <div class="pair" data-style="contrast"></div>
+  <div class="notes">
+    <div><b>优点</b>远看最清楚，不受底下画面影响；画起来最简单，重画最快。</div>
+    <div><b>顾虑</b>比较“工具感”，没那么好看；整块黑色在看视频时比较显眼。适合做成大屏模式里的一个“高对比”选项。</div>
+  </div>
+</section>
+
+<section id="d">
+  <h2>D. macOS 浅色</h2>
+  <p class="lead">白色按键、浅灰底，像 Mac 浅色模式和 iPad 键盘。底下换成白天、亮色的界面来看效果。</p>
+  <div class="pair" data-style="mac-light" data-day="1"></div>
+  <div class="notes">
+    <div><b>优点</b>在亮色网页、白天使用时最协调；按键的立体感接近实体键盘。</div>
+    <div><b>顾虑</b>晚上看视频时太亮、刺眼。更适合做成“跟随系统外观”，和 A 配成一对：系统深色用 A，浅色用 D。</div>
+  </div>
+</section>
+
+<section id="now">
+  <h2>现在的样子（对照）</h2>
+  <p class="lead">深灰底、灰色按键、青色轨迹。没有光标所在键高亮，也没有实时首选。</p>
+  <div class="pair" data-style="current"></div>
+</section>
+
+<section id="far">
+  <h2>远看对比</h2>
+  <p class="lead">同一个英文滑动状态缩小到约 1/4，粗略模拟坐在两三米外看 55 寸电视。主要看三点：光标在哪个键、首选是什么、轨迹清不清楚。</p>
+  <div class="distance" id="distance"></div>
+</section>
+
+<footer>
+  我的建议：以 <b>A（深色毛玻璃）</b>为默认风格，跟随系统外观时浅色用 <b>D</b>；把 <b>B 的“光标所在键浮起”</b>和<b>实时首选气泡</b>放进“大屏模式”默认打开；<b>C</b> 做成大屏模式里的“高对比”选项。这样桌面上看起来像 macOS 自己的东西，电视上又有足够的远看提示。<br>
+  这些都是静态示意，颜色和尺寸以实际实现为准；毛玻璃在 4K 下的重画开销要实测后再定。
+</footer>
+
+<script>
+// 键位（和 Sources/SwipeCore/KeyboardLayout.swift 一致，单位：键宽；数字行在 y = -0.8 到 0）
+const rows = [
+  ["1234567890", 0, -0.8, 0.8],
+  ["qwertyuiop", 0, 0, 1],
+  ["asdfghjkl", 0.5, 1, 1],
+];
+function keyList() {
+  const keys = [];
+  for (const [chars, x0, y, h] of rows) [...chars].forEach((c, i) => keys.push({ l: c, x: x0 + i, y, w: 1, h }));
+  keys.push({ l: "⇧", x: 0, y: 2, w: 1.5, h: 1, fn: 1 });
+  [..."zxcvbnm"].forEach((c, i) => keys.push({ l: c, x: 1.5 + i, y: 2, w: 1, h: 1 }));
+  keys.push({ l: "⌫", x: 8.5, y: 2, w: 1.5, h: 1, fn: 1 });
+  keys.push({ l: "123", x: 0, y: 3, w: 1.25, h: 1, fn: 1, small: 1 });
+  keys.push({ l: "globe", x: 1.25, y: 3, w: 1.25, h: 1, fn: 1 });
+  keys.push({ l: "space", x: 2.5, y: 3, w: 4.5, h: 1, small: 1 });
+  keys.push({ l: ".", x: 7, y: 3, w: 1, h: 1, fn: 1 });
+  keys.push({ l: "⏎", x: 8, y: 3, w: 2, h: 1, fn: 1 });
+  return keys;
+}
+const center = c => { const k = keyList().find(k => k.l === c); return [k.x + k.w / 2, k.y + k.h / 2]; };
+
+// 一条手画感的轨迹：经过各字母中心，加一点偏移，用平滑曲线连起来。
+function trailPath(word, jitter, toPx) {
+  const pts = [...word].map((c, i) => { const [x, y] = center(c); return [x + jitter[i % jitter.length][0], y + jitter[i % jitter.length][1]]; });
+  const p = pts.map(toPx);
+  let d = `M${p[0][0]},${p[0][1]}`;
+  for (let i = 0; i < p.length - 1; i++) {
+    const p0 = p[Math.max(0, i - 1)], p1 = p[i], p2 = p[i + 1], p3 = p[Math.min(p.length - 1, i + 2)];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    d += ` C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${p2[0]},${p2[1]}`;
+  }
+  return { d, end: p[p.length - 1] };
+}
+
+function backdrop(day) {
+  const hues = day ? [[200, 60, 80], [30, 70, 78], [340, 55, 80], [150, 45, 75], [260, 50, 82], [15, 65, 76]]
+                   : [[220, 50, 35], [350, 55, 38], [30, 60, 40], [180, 45, 30], [270, 45, 36], [10, 60, 34]];
+  const posters = hues.map(([h, s, l]) => `<div class="poster" style="background:linear-gradient(160deg,hsl(${h} ${s}% ${l + 12}%),hsl(${h + 30} ${s}% ${l - 10}%))"></div>`).join("");
+  return `<div class="app"><div class="bar"><b>首页</b><span>电影</span><span>剧集</span><div class="search">STATE<span class="caret"></span></div></div>
+    <div class="label">继续观看</div><div class="row">${posters}</div><div class="label">为你推荐</div><div class="row">${posters}</div></div>`;
+}
+
+function keyboard(style, state, widthPx) {
+  const u = widthPx * 0.62 / 10.3;
+  const keys = keyList();
+  const hover = state === "en" ? "r" : null;
+  const keyHtml = keys.map(k => {
+    let label = k.l;
+    if (k.l === "globe") label = `<span class="globe"><span>🌐︎</span><small>${state === "zh" ? "中" : "EN"}</small></span>`;
+    const cls = ["key", k.fn ? "fn" : "", k.small ? "small" : "", k.l === hover ? "hover" : ""].join(" ");
+    const pad = 0.06;
+    return `<div class="${cls}" style="left:calc(var(--u)*${k.x + pad});top:calc(var(--u)*${k.y + 0.8 + pad});width:calc(var(--u)*${k.w - 2 * pad});height:calc(var(--u)*${k.h - 2 * pad})">${label}</div>`;
+  }).join("");
+  let cands, trail = "", live = "";
+  if (state === "en") {
+    cands = `<div class="main"><div class="slot top"><span>weather</span></div><div class="slot"><span>whether</span></div><div class="slot"><span>wether</span></div></div><div class="sub"></div>`;
+    const t = trailPath("weather", [[0.05, 0.08], [-0.06, -0.05], [0.04, 0.1], [-0.08, 0.02], [0.06, -0.07], [-0.03, 0.06], [0.02, -0.04]],
+                        ([x, y]) => [x * u, (y + 0.8) * u]);
+    trail = `<svg class="trail"><path d="${t.d}" fill="none" stroke-width="${u * 0.14}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    live = `<div class="live" style="left:${t.end[0]}px;top:${t.end[1]}px">weather</div>`;
+  } else {
+    const sys = ["我的", "我们", "卧底", "握", "窝", "沃德"].map((w, i) => `<span><i>${i + 1}</i>${i === 0 ? `<b>${w}</b>` : w}</span>`).join("");
+    cands = `<div class="main sys">${sys}</div><div class="sub"><div class="subtext">wo de  我的</div><div class="subtext">wode</div><div class="subtext">wo  我</div></div>`;
+  }
+  return `<div class="kb ${style}" style="--w:${widthPx * 0.62}px"><div class="panel">
+      <div class="handle"><div class="pill"></div><div class="grip">⤡</div></div>
+      <div class="cands">${cands}</div>
+      <div class="keys">${keyHtml}${trail}${live}</div>
+    </div></div>`;
+}
+
+function tv(style, state, day, widthPx) {
+  const search = state === "en" ? "the weather" : "我的";
+  return `<div class="tv ${day ? "day" : ""}">${backdrop(day).replace("STATE", search)}${keyboard(style, state, widthPx)}</div>`;
+}
+
+function render() {
+  for (const el of document.querySelectorAll(".pair")) {
+    const w = el.clientWidth, day = el.dataset.day === "1";
+    el.innerHTML = tv(el.dataset.style, "en", day, w) + `<p class="caption">英文：滑过 w-e-a-t-h-e-r，光标停在 r 上</p>` +
+                   tv(el.dataset.style, "zh", day, w) + `<p class="caption">中文：滑出 wode，大字行是系统拼音的汉字候选（1–0 对应数字键），小字行是我们识别出的拼音</p>`;
+  }
+  const dist = document.getElementById("distance");
+  const w = (dist.clientWidth - 40) / 5;
+  dist.innerHTML = [["mac-dark", "A"], ["tv-focus", "B"], ["contrast", "C"], ["mac-light", "D", 1], ["current", "现在"]]
+    .map(([s, n, d]) => `<div>${tv(s, "en", d, w)}<p>${n}</p></div>`).join("");
+}
+render();
+addEventListener("resize", render);
+</script>
+</body>
+</html>

@@ -90,6 +90,8 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 ## App 的调试开关
 
+不需要屏幕的：编译、`swipecheck`、`perf-check.py`、`--bench-draw`、`--snapshot`（都是离屏）。需要屏幕的：下面的 `--probe-*` 和测试平台自检。用户开发时可能关掉显示器（保留 `caffeinate`）：这时截屏是黑的；`--probe-native-drag` 发真实鼠标事件会把显示器唤醒；锁屏后往别的 App 打字、读系统候选也做不了。所以需要屏幕的检查攒到一起做，做之前先告诉用户。
+
 | 开关 | 作用 |
 |---|---|
 | `--show` | 启动时显示键盘 |
