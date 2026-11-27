@@ -95,6 +95,11 @@ final class KeyboardView: NSView {
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         keysView.frame = bounds
         trailView.frame = bounds
+        redrawAll()
+    }
+
+    /// 整块重画：三层全部。
+    private func redrawAll() {
         drawnLook = nil
         super.setNeedsDisplay(bounds)
         keysView.needsDisplay = true
@@ -200,7 +205,11 @@ final class KeyboardView: NSView {
 
     // MARK: - 绘制
 
+    /// 调试（--probe-drag）：各层 draw 被调用的次数。
+    static var drawCount = 0
+
     override func draw(_ dirtyRect: NSRect) {
+        Self.drawCount += 1
         let u = unit
         NSColor(white: 0.08, alpha: 0.94).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: u * 0.3, yRadius: u * 0.3).fill()
@@ -557,6 +566,8 @@ final class KeyboardView: NSView {
 
     // 重画测速用（--bench-draw）：按键盘坐标逐步模拟一次滑动，不触发识别以外的副作用。
     private func unitToView(_ p: CGPoint) -> CGPoint { CGPoint(x: keysOrigin.x + p.x * unit, y: keysOrigin.y + p.y * unit) }
+    /// 调试（--probe-drag）：模拟拖动缩放的开始和结束（缩放手柄高亮）。
+    func setResizingForProbe(_ on: Bool) { windowDrag = on ? .resize : nil; needsDisplay = true }
     func beginForBench(units: [CGPoint]) { if let f = units.first { begin(at: unitToView(f)) } }
     func moveForBench(unit p: CGPoint) { move(to: unitToView(p)) }
     func endForBench(unit p: CGPoint) { end(at: unitToView(p)) }
@@ -586,7 +597,7 @@ final class PaintView: NSView {
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { paint(dirtyRect) }
+    override func draw(_ dirtyRect: NSRect) { KeyboardView.drawCount += 1; paint(dirtyRect) }
 
     override var needsDisplay: Bool {
         get { super.needsDisplay }

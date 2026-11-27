@@ -174,7 +174,11 @@ final class InputSourceGuard {
 
 /// 不抢焦点的浮动面板：点它时光标仍留在原来的 App。
 final class KeyboardPanel: NSPanel {
+    /// 键盘视图。放在一个透明容器里（容器是窗口的 contentView），拖动缩放时窗口先放大，只改键盘在容器里的大小。
+    let keyboardView: NSView
+
     init(view: NSView) {
+        keyboardView = view
         super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -185,7 +189,11 @@ final class KeyboardPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
-        contentView = view
+        let container = NSView()
+        container.wantsLayer = true
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        contentView = container
     }
 
     override var canBecomeKey: Bool { false }
@@ -275,11 +283,62 @@ final class KeyboardPanel: NSPanel {
         drag = (resize, mouse, frame)
         recent = [(mouse, ProcessInfo.processInfo.systemUptime)]
         flingCheck?.cancel()
+        if resize { beginLiveResize() }
+    }
+
+    // MARK: - 拖动缩放
+
+    /// 拖动缩放时键盘的目标位置和大小（屏幕坐标）。nil 表示没在缩放。
+    private var liveResizeFrame: CGRect?
+    /// 拖动缩放时显示的键盘快照。
+    private var resizeSnapshot: CALayer?
+
+    /// 每一步都改窗口尺寸、重画键盘的话，每步要 10 ms 以上（2026-11-28 测：系统每次给窗口换一块新尺寸的画布，
+    /// 4K 下还要整块重画约 47 ms）。所以开始缩放时：给键盘拍一张快照，窗口一次放大到整个可用区域（透明的，
+    /// 看不出来），键盘视图隐身（仍接收鼠标事件），拖动时只改快照图层的大小（显卡缩放图片）。
+    /// 松手时窗口一次设成最终大小，键盘按新尺寸重画。
+    private func beginLiveResize() {
+        guard let vf = screen?.visibleFrame, let container = contentView, let rootLayer = container.layer,
+              let rep = keyboardView.bitmapImageRepForCachingDisplay(in: keyboardView.bounds) else { return }
+        keyboardView.cacheDisplay(in: keyboardView.bounds, to: rep)
+        let f = frame
+        liveResizeFrame = f
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let snap = CALayer()
+        snap.contents = rep.cgImage
+        snap.contentsGravity = .resize
+        snap.contentsScale = backingScaleFactor
+        hasShadow = false
+        keyboardView.autoresizingMask = []
+        keyboardView.alphaValue = 0
+        setFrame(vf, display: false)
+        keyboardView.frame = f.offsetBy(dx: -vf.minX, dy: -vf.minY)
+        snap.frame = keyboardView.frame
+        rootLayer.addSublayer(snap)
+        CATransaction.commit()
+        resizeSnapshot = snap
+    }
+
+    private func endLiveResize() {
+        guard let f = liveResizeFrame else { return }
+        liveResizeFrame = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        resizeSnapshot?.removeFromSuperlayer()
+        resizeSnapshot = nil
+        setFrame(f.integral, display: false)
+        keyboardView.frame = contentView?.bounds ?? CGRect(origin: .zero, size: f.size)
+        keyboardView.autoresizingMask = [.width, .height]
+        keyboardView.alphaValue = 1
+        hasShadow = true
+        CATransaction.commit()
+        invalidateShadow()
     }
 
     /// 缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。（移动由系统拖动，见 nativeMove。）
     func dragUpdate(to mouse: CGPoint, time: TimeInterval) {
-        guard let d = drag, d.resize, let vf = screen?.visibleFrame else { return }
+        guard let d = drag, d.resize, liveResizeFrame != nil, let vf = screen?.visibleFrame else { return }
         let dx = mouse.x - d.mouse.x, dy = mouse.y - d.mouse.y
         let grow = 2 * dx + dy * (d.frame.width / d.frame.height)
         let w = min(max(d.frame.width + grow, Placement.minWidthPoints), vf.width)
@@ -287,7 +346,12 @@ final class KeyboardPanel: NSPanel {
         var f = CGRect(x: d.frame.midX - w / 2, y: d.frame.minY, width: w, height: h)
         f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
         f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
-        setFrame(f.integral, display: true)
+        f = f.integral
+        liveResizeFrame = f
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        resizeSnapshot?.frame = f.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        CATransaction.commit()
     }
 
     /// 最后一次移动前约 80 毫秒内的平均速度（pt/秒）。看的是“移动时”的速度，不是松手时的。
@@ -405,6 +469,7 @@ final class KeyboardPanel: NSPanel {
 
     func dragEnd(at mouse: CGPoint, time: TimeInterval) {
         flingCheck?.cancel()
+        endLiveResize()
         guard let d = drag else { return }   // 已经收起了
         if !d.resize, let edge = flingEdge(now: time) {
             dockNow(edge)

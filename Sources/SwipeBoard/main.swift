@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
         if CommandLine.arguments.contains("--probe-delete-preview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                (self?.panel.contentView as? KeyboardView)?.simulateBackspaceSlide(keys: 1.3, hold: 4)
+                (self?.panel.keyboardView as? KeyboardView)?.simulateBackspaceSlide(keys: 1.3, hold: 4)
             }
         }
         // 调试：--probe-drag <文件> 在真实窗口里模拟拖动缩放，记下每一步的耗时，结束后恢复大小。
@@ -141,21 +141,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self else { return }
                 let saved = self.panel.placement
+                // PROBE_WIDTH=0.9：先把键盘设成屏幕宽度的这个比例再测。
+                if let w = ProcessInfo.processInfo.environment["PROBE_WIDTH"].flatMap(Double.init) {
+                    var p = saved; p.width = w; p.centerX = 0.5; p.bottom = 0.02
+                    self.panel.setPlacement(p)
+                    self.panel.keyboardView.displayIfNeeded()
+                }
                 var log = "键盘 \(Int(self.panel.frame.width))×\(Int(self.panel.frame.height)) pt，缩放 \(self.panel.backingScaleFactor)\n"
                 func run(_ name: String, resize: Bool, steps: Int, dx: CGFloat, dy: CGFloat) {
                     let f = self.panel.frame
                     let start = resize ? CGPoint(x: f.maxX - 10, y: f.maxY - 10) : CGPoint(x: f.midX, y: f.maxY - 10)
+                    let view = self.panel.keyboardView as? KeyboardView
+                    if resize { view?.setResizingForProbe(true) }
                     self.panel.dragBegin(resize: resize, at: start)
                     var ms: [Double] = []
+                    var phases: [String: Double] = [:]
+                    KeyboardView.drawCount = 0
                     let t0 = ProcessInfo.processInfo.systemUptime
                     for k in 1...steps {
                         let s = CGFloat(k) / CGFloat(steps)
                         let t = Date()
                         self.panel.dragUpdate(to: CGPoint(x: start.x + dx * s, y: start.y + dy * s), time: t0 + Double(k) * 0.3)
+                        phases["setFrame", default: 0] += Date().timeIntervalSince(t) * 1000
+                        let t2 = Date()
                         CATransaction.flush()
+                        phases["flush", default: 0] += Date().timeIntervalSince(t2) * 1000
                         ms.append(Date().timeIntervalSince(t) * 1000)
                     }
                     self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y + dy), time: t0 + Double(steps) * 0.3 + 2)
+                    if resize {
+                        let t = Date()
+                        view?.setResizingForProbe(false)
+                        view?.displayIfNeeded()
+                        CATransaction.flush()
+                        log += String(format: "松手后整块重画：%.1f ms\n", Date().timeIntervalSince(t) * 1000)
+                    }
+                    log += "draw 调用 \(KeyboardView.drawCount) 次；累计耗时 \(phases.mapValues { Int($0) })\n"
                     ms.sort()
                     log += String(format: "%@：%d 步，中位数 %.1f ms，95%% %.1f ms，最长 %.1f ms\n", name, steps,
                                   ms[ms.count / 2], ms[Int(Double(ms.count) * 0.95)], ms.last!)
@@ -176,10 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
             func reset() { panel.setPlacement(saved); mode = .shown; apply() }
             /// 从横条中间按下，用 duration 秒平滑拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
-            func drag(dx: CGFloat, duration: Double, hold: Double, then: @escaping () -> Void) {
+            func drag(dx: CGFloat, duration: Double, hold: Double, grip: Bool = false, then: @escaping () -> Void) {
                 let f = panel.frame
                 let h = NSScreen.screens[0].frame.height
-                let start = CGPoint(x: f.midX, y: h - (f.maxY - 6))
+                let start = CGPoint(x: grip ? f.maxX - 12 : f.midX, y: h - (f.maxY - 6))
                 DispatchQueue.global().async {
                     func post(_ type: CGEventType, _ p: CGPoint) {
                         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -208,8 +229,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
                             log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
                             reset()
-                            try? log.write(toFile: out, atomically: true, encoding: .utf8)
-                            NSApp.terminate(nil)
+                            let w0 = panel.frame.width
+                            drag(dx: -100, duration: 1.0, hold: Double(ProcessInfo.processInfo.environment["PROBE_RESIZE_HOLD"] ?? "") ?? 2.5, grip: true) { [self] in
+                                let kv = panel.keyboardView
+                                log += "4. 拖右上角缩小（左移 100pt）：宽 \(Int(w0)) → \(Int(panel.frame.width))（应约少 200），"
+                                    + "键盘视图 \(kv.frame.size) 填满容器 \(kv.frame == panel.contentView!.bounds)，不透明度 \(kv.alphaValue)，"
+                                    + "图层数 \(panel.contentView!.layer!.sublayers?.count ?? 0)（应为 1，快照已移除），保存的宽度比例 \(String(format: "%.3f", panel.placement.width))\n"
+                                reset()
+                                try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                                NSApp.terminate(nil)
+                            }
                         }
                     }
                 }
@@ -220,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("--bench-selftest") {
             openTestBench()
-            let view = panel.contentView as? KeyboardView
+            let view = panel.keyboardView as? KeyboardView
             testBench?.runSelfTest(swipe: { view?.simulateSwipe(units: $0) }, done: { paths in
                 // 自检记录挪到 selftest 子文件夹，不和真人记录混在一起；清单写到固定位置，方便外部检查。
                 let dir = SessionRecorder.directory.appendingPathComponent("selftest", isDirectory: true)
