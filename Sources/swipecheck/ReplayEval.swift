@@ -211,10 +211,13 @@ func runReplay(paths: [String], reportPath: String?) throws {
     let recs = try Recognizers.load()
 
     var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []
+    var decodeMs: [String: [Double]] = [:]
     for s in strokes {
         // --context：把记录里的上一个词作为上下文（FUTO 数据有，测试平台的采样没有）。
         let ctx = CommandLine.arguments.contains("--context") ? s.context : nil
+        let t0 = Date()
         let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: ctx, times: s.times).map(\.text) ?? []
+        decodeMs[s.language, default: []].append(Date().timeIntervalSince(t0) * 1000)
         let oldR: [String] = recs.old[s.language].map { r in
             let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
             return c.map(\.text)
@@ -222,6 +225,12 @@ func runReplay(paths: [String], reportPath: String?) throws {
         rows.append((s, new, oldR))
     }
 
+    for (lang, ms) in decodeMs.sorted(by: { $0.key < $1.key }) where !ms.isEmpty {
+        let s = ms.sorted()
+        func q(_ p: Double) -> Double { s[min(s.count - 1, Int(Double(s.count) * p))] }
+        print(String(format: "[%@] 新解码器每笔耗时：中位数 %.0f ms，90%% %.0f ms，99%% %.0f ms，最长 %.0f ms（%d 笔）",
+                     lang, q(0.5), q(0.9), q(0.99), s.last!, s.count))
+    }
     for lang in ["EN", "中"] {
         let labeled = rows.filter { $0.stroke.language == lang && $0.stroke.label != nil }
         guard !labeled.isEmpty else { continue }
