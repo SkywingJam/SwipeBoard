@@ -87,12 +87,109 @@ struct Recognizers {
     }
 }
 
+/// `swipecheck --replay --tune`：用真实采样 + 带大幅冲过头的合成轨迹调解码器参数（坐标下降）。
+/// 真实数据少（几十笔），只用它容易过拟合：分数 = 真实 50% + 冲过头合成 25% + 规整合成 25%。
+func tuneOnReal(strokes: [RecordedStroke]) throws {
+    let labeled = strokes.filter { $0.label != nil }
+    var decoders: [String: PathDecoder] = [:]
+    var synth: [String: [(String, [CGPoint])]] = [:]
+    var cleanSynth: [String: [(String, [CGPoint])]] = [:]
+    var rng = SeededRandom(seed: 21)
+    for (lang, name, joiner) in [("EN", "words-en", " "), ("中", "pinyin-zh", "")] {
+        guard let url = Lexicon.url(named: name) else { continue }
+        let e = try Lexicon.loadEntries(from: url)
+        decoders[lang] = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: joiner)
+        let words = e.prefix(2000).map(\.word).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+        var cases: [(String, [CGPoint])] = []
+        for _ in 0..<60 {
+            let w = words[Int.random(in: 0..<words.count, using: &rng)]
+            cases.append((w, SwipeSynth.path(for: w, noise: 0.2, sloppy: true, rng: &rng)))
+        }
+        for _ in 0..<30 {
+            let a = words[Int.random(in: 0..<300, using: &rng)], b = words[Int.random(in: 0..<300, using: &rng)]
+            cases.append((a + joiner + b, SwipeSynth.path(for: a + b, noise: 0.2, sloppy: true, rng: &rng)))
+        }
+        synth[lang] = cases
+        // 规整的合成轨迹：防止只顾冲过头的情况、把干净轨迹调坏。
+        var clean: [(String, [CGPoint])] = []
+        for _ in 0..<50 {
+            let w = words[Int.random(in: 0..<words.count, using: &rng)]
+            clean.append((w, SwipeSynth.path(for: w, noise: 0.25, rng: &rng)))
+        }
+        for _ in 0..<50 {
+            let a = words[Int.random(in: 0..<300, using: &rng)], b = words[Int.random(in: 0..<300, using: &rng)]
+            clean.append((a + joiner + b, SwipeSynth.path(for: a + b, noise: 0.25, rng: &rng)))
+        }
+        cleanSynth[lang] = clean
+    }
+    func score(_ p: PathDecoder.Params) -> (Double, String) {
+        for d in decoders.values { d.params = p }
+        var real = 0, realN = 0, syn = 0, synN = 0
+        for s in labeled {
+            guard let d = decoders[s.language] else { continue }
+            realN += 1
+            if d.recognize(s.points, limit: 1).first?.text == s.label { real += 1 }
+        }
+        for (lang, cases) in synth {
+            for (want, pts) in cases {
+                synN += 1
+                if decoders[lang]?.recognize(pts, limit: 1).first?.text == want { syn += 1 }
+            }
+        }
+        var cl = 0, clN = 0
+        for (lang, cases) in cleanSynth {
+            for (want, pts) in cases {
+                clN += 1
+                if decoders[lang]?.recognize(pts, limit: 1).first?.text == want { cl += 1 }
+            }
+        }
+        let r = Double(real) / Double(max(realN, 1)), sy = Double(syn) / Double(max(synN, 1))
+        let c = Double(cl) / Double(max(clN, 1))
+        let total = 0.5 * r + 0.25 * sy + 0.25 * c
+        return (total, String(format: "%.3f（真实 %d/%d，冲过头合成 %d/%d，规整合成 %d/%d）", total, real, realN, syn, synN, cl, clN))
+    }
+    var p = PathDecoder.Params()
+    p.beamWidth = 300
+    let names = ["keyWeight", "lineWeight", "backWeight", "freqWeight", "wordPenalty"]
+    func get(_ q: PathDecoder.Params, _ i: Int) -> Double {
+        [q.keyWeight, q.lineWeight, q.backWeight, q.freqWeight, q.wordPenalty][i]
+    }
+    func set(_ q: inout PathDecoder.Params, _ i: Int, _ v: Double) {
+        switch i {
+        case 0: q.keyWeight = v
+        case 1: q.lineWeight = v
+        case 2: q.backWeight = v
+        case 3: q.freqWeight = v
+        default: q.wordPenalty = v
+        }
+    }
+    var best = score(p)
+    print("起点 \(best.1)")
+    for round in 1...3 {
+        var improved = false
+        for i in 0..<names.count {
+            for m in [0.25, 0.5, 2.0, 4.0] {
+                var q = p
+                set(&q, i, get(p, i) * m)
+                let r = score(q)
+                if r.0 > best.0 + 0.001 {
+                    p = q; best = r; improved = true
+                    print("第 \(round) 轮 \(names[i]) = \(get(p, i))  \(r.1)")
+                }
+            }
+        }
+        if !improved { break }
+    }
+    print("结果：" + names.indices.map { "\(names[$0]) \(get(p, $0))" }.joined(separator: ", "))
+}
+
 /// `swipecheck --replay <文件或目录>...`：用真实轨迹对比新旧算法。
 /// `swipecheck --report out.html <文件或目录>...`：另外生成一页 HTML 报告。
 func runReplay(paths: [String], reportPath: String?) throws {
     let (strokes, submits, files) = loadSessions(paths)
     print("读取 \(files.count) 个记录文件：\(strokes.count) 笔滑动，其中有正确答案的 \(strokes.filter { $0.label != nil }.count) 笔；\(submits.count) 条打字测试")
     guard !files.isEmpty else { return }
+    if CommandLine.arguments.contains("--tune") { try tuneOnReal(strokes: strokes); return }
     let recs = try Recognizers.load()
 
     var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []

@@ -30,15 +30,15 @@ public protocol StrokeRecognizer: AnyObject {
 public final class PathDecoder: StrokeRecognizer {
     public struct Params {
         /// 每个键对齐点的距离权重（单位：键宽²）。
-        public var keyWeight: Double = 2.0
+        public var keyWeight: Double = 1.0
         /// 轨迹偏离键间连线的权重（按点平均）。
-        public var lineWeight: Double = 4.0
+        public var lineWeight: Double = 2.0
         /// 轨迹在两键之间往回走的距离的权重。防止来回折返的轨迹被当成一条直线。
-        public var backWeight: Double = 32.0
+        public var backWeight: Double = 1.0
         /// 词频权重。
         public var freqWeight: Double = 0.35
         /// 每多一个词的代价。
-        public var wordPenalty: Double = 0.75
+        public var wordPenalty: Double = 0.1875
         /// 起点离第一个键超过这个距离就不考虑这个键。
         public var startRadius: CGFloat = 1.6
         public var beamWidth: Int = 600

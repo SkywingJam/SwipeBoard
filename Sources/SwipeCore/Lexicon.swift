@@ -88,7 +88,7 @@ public enum SwipeSynth {
         return out
     }
 
-    /// 在每个拐点沿来的方向多走 0.1–0.45 键宽再折回；起点前加一个小钩；终点再冲过一点。
+    /// 在每个拐点沿来的方向多走 0.2–1.2 键宽再折回；起点前加一个小钩；终点再冲过一点。
     static func overshoot(_ w: [CGPoint], rng: inout SeededRandom) -> [CGPoint] {
         guard w.count >= 2 else { return w }
         func unit(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
@@ -103,7 +103,8 @@ public enum SwipeSynth {
         for i in 1..<w.count {
             out.append(w[i])
             let u = unit(w[i - 1], w[i])
-            let over = CGFloat.random(in: 0.1...0.45, using: &rng)
+            // 真人记录（2026-11-27）里拐弯处常冲出 1 个键宽以上。
+            let over = CGFloat.random(in: 0.2...1.2, using: &rng)
             out.append(CGPoint(x: w[i].x + u.x * over, y: w[i].y + u.y * over))
         }
         return out
