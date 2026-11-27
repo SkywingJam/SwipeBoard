@@ -6,8 +6,9 @@ final class KeyboardView: NSView {
     let controller: InputController
 
     /// 本次滑动的轨迹（视图坐标），松手后保留到下次按下，便于看清刚才画了什么。
-    private var trail: [CGPoint] = []
-    private var trailFaded = false
+    /// 轨迹画在单独的一层上，变了只重画变化的那一小块（见 trailChanged）。
+    private var trail: [CGPoint] = [] { didSet { trailChanged(from: oldValue) } }
+    private var trailFaded = false { didSet { if trailFaded != oldValue { trailView.setNeedsDisplay(Self.bounds(of: trail, pad: trailPad)) } } }
     private var pressedKey: Key?
     private var isSwiping = false
     private var downUnit: CGPoint?
@@ -31,6 +32,93 @@ final class KeyboardView: NSView {
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
+        addSubview(keysView)
+        addSubview(trailView)
+    }
+
+    // MARK: - 分层重画
+    //
+    // 4K 电视上整块键盘重画一次要 50 ms 左右（2026-11-28 测），滑动时每动一下都整块重画会掉帧。
+    // 所以分成三层，各自只在自己的内容变了时重画：
+    // - 本视图：背景、顶部拖动条、候选栏。
+    // - keysView：所有按键。按下、松开只重画变了的那一两个键；切换大小写、符号层、语言时整层重画。
+    // - trailView：滑动轨迹。每动一下只重画新增的那一小段。
+
+    private lazy var keysView = PaintView { [unowned self] r in self.drawKeys(in: r) }
+    private lazy var trailView = PaintView { [unowned self] r in self.drawTrail(in: r) }
+    /// 按键层和轨迹层（测速用）。
+    var paintLayers: [NSView] { [keysView, trailView] }
+
+    /// 按键层整体的样子：变了就整层重画。
+    private struct KeysLook: Equatable {
+        var layer: Layer
+        var shift: ShiftState
+        var language: String
+    }
+    private var drawnLook: KeysLook?
+    /// 上次通知重画时，几个会单独变化的键的样子。
+    private var drawnPressed: Key?
+    private var drawnDelete: Int?
+    private var drawnCursor = false
+
+    /// 显示成“按下”的键（滑动中、滑动删词时不显示）。
+    private var highlightedKey: Key? {
+        guard let k = pressedKey, !isSwiping, !(deleteMode && k.action == .backspace) else { return nil }
+        return k
+    }
+
+    /// 比较按键层上次画的样子和现在的状态，只通知重画变了的部分。
+    private func syncKeys() {
+        let look = KeysLook(layer: controller.layer, shift: controller.shift, language: controller.currentLanguage)
+        let pressed = highlightedKey
+        let delete = deleteMode ? deleteCount : nil
+        defer { drawnLook = look; drawnPressed = pressed; drawnDelete = delete; drawnCursor = cursorMode }
+        guard look == drawnLook else { keysView.needsDisplay = true; return }
+        func dirty(_ k: Key?) { if let k { keysView.setNeedsDisplay(toView(k.frame).insetBy(dx: -2, dy: -2)) } }
+        if pressed != drawnPressed { dirty(drawnPressed); dirty(pressed) }
+        if delete != drawnDelete { dirty(KeyboardLayout.keys(for: look.layer).first { $0.action == .backspace }) }
+        if cursorMode != drawnCursor { dirty(KeyboardLayout.keys(for: look.layer).first { $0.action == .space }) }
+    }
+
+    /// 本视图自己只画按键区上方的部分（按键区的背景不会变），按键层另外同步。
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            guard newValue else { super.needsDisplay = false; return }
+            syncKeys()
+            let r = CGRect(x: 0, y: 0, width: bounds.width, height: keysOrigin.y - unit * KeyboardLayout.numberRowHeight)
+            super.setNeedsDisplay(r)
+            PaintView.record(self, r)
+        }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        keysView.frame = bounds
+        trailView.frame = bounds
+        drawnLook = nil
+        super.setNeedsDisplay(bounds)
+        keysView.needsDisplay = true
+        trailView.needsDisplay = true
+    }
+
+    private var trailWidth: CGFloat { unit * 0.14 }
+    private var trailPad: CGFloat { trailWidth + 2 }
+
+    private static func bounds(of pts: [CGPoint], pad: CGFloat) -> CGRect {
+        guard let f = pts.first else { return .null }
+        var r = CGRect(origin: f, size: .zero)
+        for p in pts.dropFirst() { r = r.union(CGRect(origin: p, size: .zero)) }
+        return r.insetBy(dx: -pad, dy: -pad)
+    }
+
+    /// 轨迹变了：只是末尾多了一个点，就只重画新的那一段；否则重画新旧轨迹覆盖的范围。
+    private func trailChanged(from old: [CGPoint]) {
+        if trail.count == old.count + 1, old.count >= 1, trail[old.count - 1] == old[old.count - 1] {
+            trailView.setNeedsDisplay(Self.bounds(of: Array(trail.suffix(2)), pad: trailPad))
+        } else {
+            let r = Self.bounds(of: old, pad: trailPad).union(Self.bounds(of: trail, pad: trailPad))
+            if !r.isNull { trailView.setNeedsDisplay(r) }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -119,11 +207,17 @@ final class KeyboardView: NSView {
 
         drawHandles(u)
         drawCandidates(u)
+    }
 
+    /// 按键层：只画和 dirtyRect 相交的键。
+    private func drawKeys(in dirtyRect: NSRect) {
+        let u = unit
         let layer = controller.layer
+        let highlighted = highlightedKey
         for key in KeyboardLayout.keys(for: layer) {
             let r = toView(key.frame).insetBy(dx: u * 0.06, dy: u * 0.06)
-            let isPressed = key == pressedKey && !isSwiping && !(deleteMode && key.action == .backspace)
+            guard r.intersects(dirtyRect) else { continue }
+            let isPressed = key == highlighted
             let isSpecial = !(key.isLetter || key.action == .space)
             let fill: NSColor
             if isPressed {
@@ -137,12 +231,15 @@ final class KeyboardView: NSView {
             NSBezierPath(roundedRect: r, xRadius: u * 0.12, yRadius: u * 0.12).fill()
             drawLabel(for: key, in: r, u: u)
         }
+    }
 
+    /// 轨迹层。
+    private func drawTrail(in dirtyRect: NSRect) {
         if trail.count > 1 {
             let path = NSBezierPath()
             path.move(to: trail[0])
             for p in trail.dropFirst() { path.line(to: p) }
-            path.lineWidth = u * 0.14
+            path.lineWidth = trailWidth
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
             NSColor.systemTeal.withAlphaComponent(trailFaded ? 0.3 : 0.85).setStroke()
@@ -370,8 +467,9 @@ final class KeyboardView: NSView {
                 // 实时预览：在目标文本框里扩大或缩小选区。
                 controller.previewDelete(n)
                 onDeleteSelectionChange?()
+                needsDisplay = true
             }
-            needsDisplay = true
+            syncKeys()
             return
         }
         // 按住空格左右滑：移动光标（仿 Gboard）。
@@ -383,13 +481,14 @@ final class KeyboardView: NSView {
                 cursorAnchorX += CGFloat(steps) * cursorStep
                 controller.moveCursor(by: steps)
             }
-            needsDisplay = true
+            syncKeys()
             return
         }
         if !isSwiping {
             pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         }
-        needsDisplay = true
+        // 滑动中候选栏不变，只同步按键层（按下的键可能换了），轨迹层由 trail 自己通知。
+        syncKeys()
     }
 
     func end(at p: CGPoint) {
@@ -459,5 +558,41 @@ final class KeyboardView: NSView {
         begin(at: first)
         for p in pts.dropFirst() { move(to: p) }
         end(at: pts.last!)
+    }
+}
+
+/// 键盘的一层（按键层、轨迹层）：铺满整个键盘，不接收鼠标，内容由 paint 画。
+/// 有自己的图层，所以别的层重画时它不用重画。
+final class PaintView: NSView {
+    private let paint: (NSRect) -> Void
+
+    init(paint: @escaping (NSRect) -> Void) {
+        self.paint = paint
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { paint(dirtyRect) }
+
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set { super.needsDisplay = newValue; if newValue { Self.record(self, bounds) } }
+    }
+
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        super.setNeedsDisplay(invalidRect)
+        Self.record(self, invalidRect)
+    }
+
+    // 重画测速（--bench-draw）用：记下每个视图被要求重画的范围，测速时按这些范围逐个画。
+    static var recording = false
+    static var pending: [(view: NSView, rect: CGRect)] = []
+    static func record(_ view: NSView, _ rect: CGRect) {
+        guard recording, !rect.isNull, !rect.isEmpty else { return }
+        pending.append((view, rect))
     }
 }

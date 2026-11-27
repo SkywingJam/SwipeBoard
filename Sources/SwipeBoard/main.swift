@@ -413,33 +413,158 @@ enum Snapshot {
     }
 }
 
-/// `SwipeBoard --bench-draw 输出.json`：离屏测键盘重画一帧的耗时（模拟一次滑动，每移动一步画一帧）。
+/// `SwipeBoard --bench-draw 输出.json`：离屏测键盘重画的耗时，并检查分层重画有没有漏画。
 /// 宽 2380 pt、1 倍缩放，像素数相当于 4K 电视上 62% 宽的键盘（1190 pt × 2 倍）。
+///
+/// 键盘分成几层，每层只重画被要求重画的范围（见 KeyboardView “分层重画”）。这里按窗口里的做法模拟：
+/// 每层留一张“屏幕上的图”，每个事件之后只把被要求重画的范围清空再画，计时。结果：
+/// - draw_frame：滑动时每移动一步的重画耗时（模拟滑 “weather”）。
+/// - draw_tap：点一个键，按下和松开各算一次。
+/// - draw_full：整块键盘重画一次（第一次显示、改大小时）。
+/// - draw_stale_px：每个事件之后，把每层“屏幕上的图”和整层重画的结果逐像素比较，最多有几个像素不同。
+///   不是 0 说明有该重画的地方没通知重画（比如旧轨迹没擦掉、按下的高亮没消失）。
 enum DrawBench {
     static func run(path: String) -> Int32 {
         let langs = AppDelegate.loadLanguages()
         guard !langs.isEmpty else { return 1 }
         let controller = InputController(sink: Snapshot.NullSink(), languages: langs)
         let view = KeyboardView(controller: controller)
+        controller.onChange = { [weak view] in view?.needsDisplay = true }
         let w = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_DRAW_WIDTH"] ?? "") ?? 2380)
-        view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
+        // 高度取整：位图按整像素分配，带小数的高度翻转后会让所有内容错开不到一个像素。
+        view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w).rounded())
+        let layers: [NSView] = [view] + view.paintLayers
+        let size = view.bounds.size
+
+        func bitmap() -> NSBitmapImageRep {
+            NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
+                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        }
+        /// 在 rep 上画 v 的 rects 范围（先清空）。视图是上下翻转的坐标，画之前把上下翻过来。
+        func paint(_ v: NSView, _ rects: [CGRect], into rep: NSBitmapImageRep) {
+            let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+            let flipped = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = flipped
+            flipped.cgContext.translateBy(x: 0, y: size.height)
+            flipped.cgContext.scaleBy(x: 1, y: -1)
+            for r in rects {
+                flipped.saveGraphicsState()
+                NSColor.clear.set()
+                r.fill(using: .copy)
+                NSBezierPath(rect: r).setClip()
+                v.draw(r)
+                flipped.restoreGraphicsState()
+            }
+            flipped.flushGraphics()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        /// 每层“屏幕上的图”。
+        let shown = layers.map { _ in bitmap() }
+
+        /// 把记下的重画范围按层合并后画到“屏幕上的图”上，返回耗时（毫秒）。
+        func flush() -> Double {
+            let pending = PaintView.pending
+            PaintView.pending = []
+            var total = 0.0
+            for (i, v) in layers.enumerated() {
+                let rects = pending.filter { $0.view === v }.map(\.rect)
+                guard let first = rects.first else { continue }
+                // 窗口里 AppKit 会把重画范围扩到整像素，这里同样处理（1 倍缩放，点即像素）。
+                let u = rects.dropFirst().reduce(first) { $0.union($1) }.integral
+                let t = Date()
+                paint(v, [u], into: shown[i])
+                total += Date().timeIntervalSince(t) * 1000
+            }
+            return total
+        }
+
+        var stale = 0
+        var staleAt = ""
+        /// 每层“屏幕上的图”和整层重画逐像素比较。
+        func check(_ step: String) {
+            for (i, v) in layers.enumerated() {
+                let fresh = bitmap()
+                paint(v, [v.bounds], into: fresh)
+                let a = shown[i].bitmapData!, b = fresh.bitmapData!
+                var diff = 0
+                for k in Swift.stride(from: 0, to: shown[i].bytesPerRow * shown[i].pixelsHigh, by: 4) {
+                    if abs(Int(a[k]) - Int(b[k])) > 8 || abs(Int(a[k + 1]) - Int(b[k + 1])) > 8
+                        || abs(Int(a[k + 2]) - Int(b[k + 2])) > 8 || abs(Int(a[k + 3]) - Int(b[k + 3])) > 8 { diff += 1 }
+                }
+                if diff > stale { stale = diff; staleAt = "\(step)（第 \(i) 层）" }
+            }
+        }
+
+        PaintView.recording = true
+        view.needsDisplay = true
+        for (i, v) in layers.enumerated() { paint(v, [v.bounds], into: shown[i]) }
+        PaintView.pending = []
+
         var rng = SeededRandom(seed: 9)
         let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
-        var ms: [Double] = []
+        var frame: [Double] = []
         for round in 0..<3 {
             view.beginForBench(units: units)
-            for p in units.dropFirst() {
+            _ = flush(); check("滑动按下")
+            for (k, p) in units.dropFirst().enumerated() {
                 view.moveForBench(unit: p)
-                let t = Date()
-                view.cacheDisplay(in: view.bounds, to: rep)
-                if round > 0 { ms.append(Date().timeIntervalSince(t) * 1000) }   // 第一轮预热
+                let ms = flush()
+                if round > 0 { frame.append(ms) }   // 第一轮预热
+                if round == 0, k % 5 == 0 { check("滑动中") }
             }
             view.endForBench(unit: units.last!)
+            _ = flush(); check("滑动松手")
         }
-        ms.sort()
-        let out: [String: Double] = ["draw_frame_p50_ms": ms[ms.count / 2], "draw_frame_p95_ms": ms[Int(Double(ms.count) * 0.95)]]
+
+        var tap: [Double] = []
+        for round in 0..<2 {
+            for c in "qwertyuiopasdfghjkl" {
+                guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
+                view.beginForBench(units: [k.center])
+                let down = flush()
+                if round == 0 { check("按下 \(c)") }
+                view.endForBench(unit: k.center)
+                let up = flush()
+                if round == 0 { check("松开 \(c)") }
+                if round > 0 { tap += [down, up] }
+            }
+        }
+
+        // 其他手势：Shift、退格左滑删词再滑回、空格滑动移动光标，只检查漏画。
+        func center(_ a: KeyAction) -> CGPoint { KeyboardLayout.keys(for: controller.layer).first { $0.action == a }!.center }
+        let shift = center(.shift)
+        view.beginForBench(units: [shift]); view.endForBench(unit: shift); _ = flush(); check("点 Shift")
+        let bs = center(.backspace)
+        view.beginForBench(units: [bs]); _ = flush()
+        for k in 1...20 { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)); _ = flush(); check("退格左滑") }
+        for k in (0...19).reversed() { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)); _ = flush(); check("退格滑回") }
+        view.endForBench(unit: bs); _ = flush(); check("退格松手")
+        let sp = center(.space)
+        view.beginForBench(units: [sp]); _ = flush()
+        for k in 1...10 { view.moveForBench(unit: CGPoint(x: sp.x + CGFloat(k) * 0.1, y: sp.y)); _ = flush(); check("空格滑动") }
+        view.endForBench(unit: CGPoint(x: sp.x + 1, y: sp.y)); _ = flush(); check("空格松手")
+        // 切换语言（整层重画）。
+        let globe = center(.globe)
+        view.beginForBench(units: [globe]); view.endForBench(unit: globe); _ = flush(); check("切换语言")
+
+        PaintView.recording = false
+        var full: [Double] = []
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
+        for _ in 0..<5 {
+            let t = Date()
+            view.cacheDisplay(in: view.bounds, to: rep)
+            full.append(Date().timeIntervalSince(t) * 1000)
+        }
+
+        func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
+        let out: [String: Double] = [
+            "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
+            "draw_tap_p95_ms": q(tap, 0.95), "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale),
+        ]
         print(out)
+        if stale > 0 { print("漏画最多的一步：\(staleAt)") }
         guard let data = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) else { return 1 }
         return (try? data.write(to: URL(fileURLWithPath: path))) != nil ? 0 : 1
     }

@@ -11,6 +11,9 @@
     "zh_decode_max_ms":  {"max": 250,  "baseline": 56,  "desc": "拼音每笔识别最长耗时（只设宽上限）"},
     "en_top1_pct":       {"min": 69.3, "baseline": 71.3, "desc": "英文固定合成集首选准确率（300 笔，含冲过头和一笔两词）"},
     "zh_top1_pct":       {"min": 58.0, "baseline": 60.0, "desc": "拼音固定合成集首选准确率（300 笔）"},
-    "draw_frame_p95_ms": {"max": 75,   "baseline": 51,  "desc": "滑动时重画一帧（4K 电视像素数）的 95% 分位；目标是 16 ms 以内，见 docs/status.md 待办"}
+    "draw_frame_p95_ms": {"max": 4,    "baseline": 0.05, "desc": "滑动时每移动一步的重画耗时（4K 电视像素数）95% 分位。2026-11-28 分层重画后从 51 降到 0.05；60 帧的上限是 16"},
+    "draw_tap_p95_ms":   {"max": 16,   "baseline": 3.4, "desc": "点一个键，按下和松开各一次重画的 95% 分位（4K 像素数）；16 ms 是 60 帧的上限"},
+    "draw_full_ms":      {"max": 75,   "baseline": 46,  "desc": "整块键盘重画一次（第一次显示、改大小时），只设宽上限"},
+    "draw_stale_px":     {"max": 0,    "baseline": 0,   "desc": "分层重画漏画的像素数：每个事件后每层和整层重画逐像素比较，必须为 0"}
   }
 }
