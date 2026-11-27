@@ -45,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-ime"), i + 1 < CommandLine.arguments.count {
+            IMEProbe.run(output: CommandLine.arguments[i + 1], inputSource: inputSource, sink: EventTextSink())
+        }
         if CommandLine.arguments.contains("--bench-selftest") {
             openTestBench()
             let view = panel.contentView as? KeyboardView
