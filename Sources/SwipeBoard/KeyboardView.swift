@@ -31,17 +31,30 @@ final class KeyboardView: NSView {
     // MARK: - 尺寸
 
     static let paddingUnits: CGFloat = 0.15
+    /// 顶部拖动条：中间拖动移动键盘，右上角拖动缩放。
+    static let handleUnits: CGFloat = 0.35
     static let candidateUnits: CGFloat = 0.9
 
     /// 给定宽度时视图应有的高度。
     static func height(forWidth w: CGFloat) -> CGFloat {
         let u = w / (KeyboardLayout.width + 2 * paddingUnits)
-        return u * (KeyboardLayout.rows + candidateUnits + 2 * paddingUnits)
+        return u * (KeyboardLayout.rows + candidateUnits + handleUnits + 2 * paddingUnits)
     }
 
     private var unit: CGFloat { bounds.width / (KeyboardLayout.width + 2 * Self.paddingUnits) }
     private var pad: CGFloat { unit * Self.paddingUnits }
-    private var keysOrigin: CGPoint { CGPoint(x: pad, y: pad + unit * Self.candidateUnits) }
+    private var candidateTop: CGFloat { pad + unit * Self.handleUnits }
+    private var keysOrigin: CGPoint { CGPoint(x: pad, y: candidateTop + unit * Self.candidateUnits) }
+
+    /// 顶部拖动条（视图坐标）。
+    private var handleStrip: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: candidateTop) }
+    /// 右上角缩放手柄。
+    private var resizeGrip: CGRect {
+        CGRect(x: bounds.width - unit * 0.9, y: 0, width: unit * 0.9, height: candidateTop + unit * 0.1)
+    }
+
+    private enum WindowDrag { case move, resize }
+    private var windowDrag: WindowDrag?
 
     private func toUnit(_ p: CGPoint) -> CGPoint {
         CGPoint(x: (p.x - keysOrigin.x) / unit, y: (p.y - keysOrigin.y) / unit)
@@ -53,7 +66,7 @@ final class KeyboardView: NSView {
     }
 
     private func candidateRect(_ i: Int) -> CGRect {
-        CGRect(x: pad + CGFloat(i) * 3 * unit, y: pad, width: 3 * unit, height: Self.candidateUnits * unit)
+        CGRect(x: pad + CGFloat(i) * 3 * unit, y: candidateTop, width: 3 * unit, height: Self.candidateUnits * unit)
     }
 
     // MARK: - 绘制
@@ -63,6 +76,7 @@ final class KeyboardView: NSView {
         NSColor(white: 0.08, alpha: 0.94).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: u * 0.3, yRadius: u * 0.3).fill()
 
+        drawHandles(u)
         drawCandidates(u)
 
         let layer = controller.layer
@@ -92,6 +106,23 @@ final class KeyboardView: NSView {
             path.lineJoinStyle = .round
             NSColor.systemTeal.withAlphaComponent(trailFaded ? 0.3 : 0.85).setStroke()
             path.stroke()
+        }
+    }
+
+    private func drawHandles(_ u: CGFloat) {
+        let active = windowDrag == .move
+        NSColor(white: 1, alpha: active ? 0.6 : 0.28).setFill()
+        let pill = CGRect(x: bounds.midX - u * 0.6, y: pad + u * 0.08, width: u * 1.2, height: u * 0.09)
+        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+
+        let grip = resizeGrip
+        if let img = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "缩放") {
+            let alpha: CGFloat = windowDrag == .resize ? 0.9 : 0.55
+            let cfg = NSImage.SymbolConfiguration(pointSize: u * 0.22, weight: .semibold)
+                .applying(.init(paletteColors: [NSColor(white: 1, alpha: alpha)]))
+            let sym = img.withSymbolConfiguration(cfg) ?? img
+            let sz = sym.size
+            sym.draw(in: CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height))
         }
     }
 
@@ -154,15 +185,39 @@ final class KeyboardView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        begin(at: p)
+        if resizeGrip.contains(p) {
+            beginWindowDrag(.resize, at: screenPoint(event))
+        } else if handleStrip.contains(p) {
+            beginWindowDrag(.move, at: screenPoint(event))
+        } else {
+            begin(at: p)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if windowDrag != nil { (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event)); return }
         move(to: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseUp(with event: NSEvent) {
+        if windowDrag != nil {
+            (window as? KeyboardPanel)?.dragEnd()
+            windowDrag = nil
+            needsDisplay = true
+            return
+        }
         end(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 事件在屏幕上的位置。用事件自带的坐标而不是 NSEvent.mouseLocation，合成的鼠标事件也能正确处理。
+    private func screenPoint(_ event: NSEvent) -> CGPoint {
+        window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+    }
+
+    private func beginWindowDrag(_ kind: WindowDrag, at p: CGPoint) {
+        windowDrag = kind
+        (window as? KeyboardPanel)?.dragBegin(resize: kind == .resize, at: p)
+        needsDisplay = true
     }
 
     func begin(at p: CGPoint) {

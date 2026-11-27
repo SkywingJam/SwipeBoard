@@ -64,6 +64,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputSource.restore()
     }
 
+    @objc func pickSize(_ sender: NSMenuItem) {
+        var p = panel.placement
+        p.width = KeyboardPanel.Placement.presets[sender.tag].1
+        panel.setPlacement(p)
+    }
+
+    @objc func resetPlacement() {
+        panel.setPlacement(KeyboardPanel.Placement())
+    }
+
     @objc func openAccessibilitySettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
@@ -77,6 +87,22 @@ extension AppDelegate: NSMenuDelegate {
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         toggleItem.target = self
         menu.addItem(toggleItem)
+
+        let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
+        let sizeMenu = NSMenu()
+        let current = panel.placement.width
+        for (i, preset) in KeyboardPanel.Placement.presets.enumerated() {
+            let item = NSMenuItem(title: "\(preset.0)（屏幕宽度 \(Int(preset.1 * 100))%）", action: #selector(pickSize(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.state = abs(current - preset.1) < 0.01 ? .on : .off
+            sizeMenu.addItem(item)
+        }
+        sizeItem.submenu = sizeMenu
+        menu.addItem(sizeItem)
+        let resetItem = NSMenuItem(title: "恢复默认大小和位置", action: #selector(resetPlacement), keyEquivalent: "")
+        resetItem.target = self
+        menu.addItem(resetItem)
         menu.addItem(.separator())
         if AXIsProcessTrusted() {
             menu.addItem(NSMenuItem(title: "辅助功能权限：已授权", action: nil, keyEquivalent: ""))
