@@ -395,13 +395,21 @@ final class KeyboardView: NSView {
         if resizeGrip.contains(p) {
             beginWindowDrag(.resize, at: screenPoint(event))
         } else if handleStrip.contains(p) {
-            beginWindowDrag(.move, at: screenPoint(event))
+            windowDrag = .move
+            needsDisplay = true
+            (window as? KeyboardPanel)?.nativeMove(with: event) { [weak self] in
+                self?.windowDrag = nil
+                self?.needsDisplay = true
+            }
         } else {
             begin(at: p)
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        // 移动由系统拖动（KeyboardPanel.nativeMove），这里只把光标位置交给它算速度、查边缘，不挪窗口，
+        // 否则两边会互相拉扯。
+        if windowDrag == .move { (window as? KeyboardPanel)?.nativeTrack(time: event.timestamp); return }
         if windowDrag != nil {
             (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event), time: event.timestamp)
             return
@@ -410,6 +418,8 @@ final class KeyboardView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        // 系统拖动的收尾由 nativeMove 检测到松手后处理。
+        if windowDrag == .move { return }
         if windowDrag != nil {
             (window as? KeyboardPanel)?.dragEnd(at: screenPoint(event), time: event.timestamp)
             windowDrag = nil

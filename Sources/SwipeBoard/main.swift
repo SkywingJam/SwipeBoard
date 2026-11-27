@@ -119,51 +119,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
-        // 调试：--probe-fling <文件> 用带时间戳的模拟拖动检查“甩出去收起”，结果写到文件。
-        // 结束后恢复原来保存的键盘位置。
-        if let i = CommandLine.arguments.firstIndex(of: "--probe-fling"), i + 1 < CommandLine.arguments.count {
-            let out = CommandLine.arguments[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                guard let self else { return }
-                let saved = self.panel.placement
-                var log = ""
-                func state() -> String { "状态 \(self.mode)，键盘可见 \(self.panel.isVisible)" }
-                func reset() { self.panel.setPlacement(saved); self.mode = .shown; self.apply() }
-                /// 从键盘横条处开始拖 dx，用 duration 秒、steps 步；release 为 nil 表示不松手。
-                func drive(dx: CGFloat, duration: TimeInterval, steps: Int, release: TimeInterval?) {
-                    let f = self.panel.frame
-                    let start = CGPoint(x: f.midX, y: f.maxY - 10)
-                    let t0 = ProcessInfo.processInfo.systemUptime
-                    self.panel.dragBegin(resize: false, at: start)
-                    for k in 1...steps {
-                        let s = CGFloat(k) / CGFloat(steps)
-                        self.panel.dragUpdate(to: CGPoint(x: start.x + dx * s, y: start.y), time: t0 + duration * Double(s))
-                    }
-                    if let hold = release {
-                        self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y), time: t0 + duration + hold)
-                    }
-                }
-                drive(dx: -300, duration: 1.0, steps: 60, release: 0.2)
-                log += "1. 慢拖 300pt（1 秒）停 0.2 秒松手：\(state())（应为 shown、可见）\n"
-                reset()
-                drive(dx: -200, duration: 0.1, steps: 8, release: 0.8)
-                log += "2. 快甩 200pt（0.1 秒），0.8 秒后才松手（三指拖移）：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，\(state())（应为 docked）\n"
-                reset()
-                drive(dx: 200, duration: 0.1, steps: 8, release: nil)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    log += "3. 快甩 200pt（0.1 秒）不松手，等 0.3 秒：\(state())（应为 docked，靠停下后的检查）\n"
-                    reset()
-                    let vf = self.panel.screen?.visibleFrame ?? .zero
-                    let need = self.panel.frame.minX - vf.minX + self.panel.frame.width / 4 + 20
-                    drive(dx: -need, duration: 3.0, steps: 120, release: nil)
-                    log += "4. 慢慢拖过左边缘（3 秒）不松手：\(state())（应为 docked，拖过线立刻收起）\n"
-                    self.panel.dragEnd(at: .zero, time: ProcessInfo.processInfo.systemUptime)
-                    reset()
-                    log += "恢复：键盘位置 \(self.panel.frame)，\(state())\n"
-                    try? log.write(toFile: out, atomically: true, encoding: .utf8)
-                }
-            }
-        }
         if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -176,6 +131,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--probe-delete-preview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 (self?.panel.contentView as? KeyboardView)?.simulateBackspaceSlide(keys: 1.3, hold: 4)
+            }
+        }
+        // 调试：--probe-drag <文件> 在真实窗口里模拟拖动缩放，记下每一步的耗时，结束后恢复大小。
+        // （移动由系统拖动，不经过我们的代码，见 --probe-native-drag。）
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-drag"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                let saved = self.panel.placement
+                var log = "键盘 \(Int(self.panel.frame.width))×\(Int(self.panel.frame.height)) pt，缩放 \(self.panel.backingScaleFactor)\n"
+                func run(_ name: String, resize: Bool, steps: Int, dx: CGFloat, dy: CGFloat) {
+                    let f = self.panel.frame
+                    let start = resize ? CGPoint(x: f.maxX - 10, y: f.maxY - 10) : CGPoint(x: f.midX, y: f.maxY - 10)
+                    self.panel.dragBegin(resize: resize, at: start)
+                    var ms: [Double] = []
+                    let t0 = ProcessInfo.processInfo.systemUptime
+                    for k in 1...steps {
+                        let s = CGFloat(k) / CGFloat(steps)
+                        let t = Date()
+                        self.panel.dragUpdate(to: CGPoint(x: start.x + dx * s, y: start.y + dy * s), time: t0 + Double(k) * 0.3)
+                        CATransaction.flush()
+                        ms.append(Date().timeIntervalSince(t) * 1000)
+                    }
+                    self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y + dy), time: t0 + Double(steps) * 0.3 + 2)
+                    ms.sort()
+                    log += String(format: "%@：%d 步，中位数 %.1f ms，95%% %.1f ms，最长 %.1f ms\n", name, steps,
+                                  ms[ms.count / 2], ms[Int(Double(ms.count) * 0.95)], ms.last!)
+                }
+                run("缩放", resize: true, steps: 30, dx: -60, dy: 0)
+                self.panel.setPlacement(saved)
+                try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+        }
+        // 调试：--probe-native-drag <文件> 发真实的鼠标事件拖动键盘顶部横条（慢拖、快甩、拖出边缘），
+        // 检查系统拖动下的收起和位置保存。会移动真实光标，结束后恢复键盘位置。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-native-drag"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            show()
+            let saved = panel.placement
+            var log = ""
+            func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
+            func reset() { panel.setPlacement(saved); mode = .shown; apply() }
+            /// 从横条中间按下，用 duration 秒平滑拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
+            func drag(dx: CGFloat, duration: Double, hold: Double, then: @escaping () -> Void) {
+                let f = panel.frame
+                let h = NSScreen.screens[0].frame.height
+                let start = CGPoint(x: f.midX, y: h - (f.maxY - 6))
+                DispatchQueue.global().async {
+                    func post(_ type: CGEventType, _ p: CGPoint) {
+                        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                    post(.mouseMoved, start); usleep(100_000)
+                    post(.leftMouseDown, start); usleep(50_000)
+                    let steps = max(2, Int(duration * 60))
+                    for k in 1...steps {
+                        post(.leftMouseDragged, CGPoint(x: start.x + dx * CGFloat(k) / CGFloat(steps), y: start.y))
+                        usleep(useconds_t(duration / Double(steps) * 1_000_000))
+                    }
+                    usleep(useconds_t(hold * 1_000_000))
+                    post(.leftMouseUp, CGPoint(x: start.x + dx, y: start.y))
+                    usleep(400_000)
+                    DispatchQueue.main.async(execute: then)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+                let x0 = Int(panel.frame.minX)
+                drag(dx: -150, duration: 1.0, hold: 0.3) { [self] in
+                    log += "1. 慢拖 150pt（1 秒）停 0.3 秒松手：原左边 \(x0)，\(state())（应为 shown、可见、左移约 150）\n"
+                    reset()
+                    drag(dx: -250, duration: 0.1, hold: 0.6) { [self] in
+                        log += "2. 快甩 250pt（0.1 秒），停 0.6 秒才松手：\(state())（应为 docked）\n"
+                        reset()
+                        drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
+                            log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
+                            reset()
+                            try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
             }
         }
         if let i = CommandLine.arguments.firstIndex(of: "--probe-ime"), i + 1 < CommandLine.arguments.count {

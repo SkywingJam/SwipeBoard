@@ -260,7 +260,7 @@ final class KeyboardPanel: NSPanel {
 
     /// 移动时最近的鼠标位置和时间（秒），用来算最后一次移动的速度，判断是不是“甩出去”。
     private var recent: [(p: CGPoint, t: TimeInterval)] = []
-    /// 最近一次判断甩出去时的速度和拖动距离（调试开关 --probe-fling 用）。
+    /// 最近一次判断甩出去时的速度和拖动距离（写进 SWIPEBOARD_DRAGLOG 调试日志）。
     private(set) var lastRelease: (v: CGVector, moved: CGFloat)?
     /// 甩出去的速度门槛（pt/秒）和最短拖动距离。
     static let flingSpeed: CGFloat = 1500
@@ -277,30 +277,14 @@ final class KeyboardPanel: NSPanel {
         flingCheck?.cancel()
     }
 
-    /// 移动：跟着鼠标走。缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。
-    /// 移动时拖过屏幕左右边缘（超出自身宽度的 1/4）立刻收起，不等松手，也不显示半透明（用户要求）。
+    /// 缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。（移动由系统拖动，见 nativeMove。）
     func dragUpdate(to mouse: CGPoint, time: TimeInterval) {
-        guard let d = drag, let vf = screen?.visibleFrame else { return }
-        recent.append((mouse, time))
-        if recent.count > 12 { recent.removeFirst(recent.count - 12) }
+        guard let d = drag, d.resize, let vf = screen?.visibleFrame else { return }
         let dx = mouse.x - d.mouse.x, dy = mouse.y - d.mouse.y
-        var f = d.frame
-        if d.resize {
-            let grow = 2 * dx + dy * (d.frame.width / d.frame.height)
-            let w = min(max(d.frame.width + grow, Placement.minWidthPoints), vf.width)
-            let h = KeyboardView.height(forWidth: w)
-            f = CGRect(x: d.frame.midX - w / 2, y: d.frame.minY, width: w, height: h)
-        } else {
-            f.origin.x += dx
-            f.origin.y += dy
-            if f.minX < vf.minX - f.width / 4 { dockNow(.left); return }
-            if f.maxX > vf.maxX + f.width / 4 { dockNow(.right); return }
-            // 停下 flingSettle 秒后看停下前那一下是不是快速横甩。
-            flingCheck?.cancel()
-            let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Self.flingSettle) }
-            flingCheck = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.flingSettle, execute: item)
-        }
+        let grow = 2 * dx + dy * (d.frame.width / d.frame.height)
+        let w = min(max(d.frame.width + grow, Placement.minWidthPoints), vf.width)
+        let h = KeyboardView.height(forWidth: w)
+        var f = CGRect(x: d.frame.midX - w / 2, y: d.frame.minY, width: w, height: h)
         f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
         f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
         setFrame(f.integral, display: true)
@@ -326,7 +310,7 @@ final class KeyboardPanel: NSPanel {
     }
 
     private func checkFling(now: TimeInterval) {
-        if let edge = flingEdge(now: now) { dockNow(edge) }
+        if let edge = flingEdge(now: now) { dragLog.append("甩出去，收起"); dockNow(edge) }
     }
 
     /// 收起：位置回到拖动前（展开时用），不保存这次拖动；之后的拖动事件和松手都忽略。
@@ -339,6 +323,86 @@ final class KeyboardPanel: NSPanel {
         onDock?(edge, y)
     }
 
+    // MARK: - 系统拖动（移动）
+
+    /// 正在由系统拖动窗口。
+    private var nativeMoving = false
+    /// 调试：环境变量 SWIPEBOARD_DRAGLOG 指定文件时，记下系统拖动过程中收到的通知。
+    private var dragLog: [String] = []
+
+    private var moveObserver: NSObjectProtocol?
+    private var releaseTimer: Timer?
+
+    /// 移动键盘：交给系统拖动窗口（和拖普通窗口的标题栏一样跟手，不会落后光标一拍）。
+    /// performDrag 调用后马上返回，系统在后台拖；我们监听窗口移动，检查是不是拖出了屏幕边缘、是不是甩出去，
+    /// 并每 30 毫秒看一次鼠标松开没有（系统拖动时本视图收不到 mouseUp）。松开后调用 done。
+    func nativeMove(with event: NSEvent, done: @escaping () -> Void) {
+        finishNativeMove()
+        dragBegin(resize: false, at: NSEvent.mouseLocation)
+        nativeMoving = true
+        dragLog = ["开始 \(ProcessInfo.processInfo.systemUptime)"]
+        moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: self, queue: .main) { [weak self] _ in
+            self?.nativeMoved()
+        }
+        performDrag(with: event)
+        releaseTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            self.dragLog.append("松开 \(ProcessInfo.processInfo.systemUptime)")
+            self.finishNativeMove()
+            self.dragLog.append("轨迹 \(self.recent.map { "(\(Int($0.p.x)),\(Int($0.p.y)) @\(String(format: "%.3f", $0.t)))" })")
+            if self.drag != nil { self.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) }
+            self.dragLog.append("结束时速度 \(String(describing: self.lastRelease))")
+            if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_DRAGLOG"] {
+                try? self.dragLog.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+            }
+            done()
+        }
+    }
+
+    /// 系统拖动时不把窗口限制在屏幕内：要能拖出左右边缘才能触发收起，否则窗口会在边缘来回跳。
+    /// 松手后由 dragEnd 挪回屏幕内。
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        nativeMoving ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    private func finishNativeMove() {
+        releaseTimer?.invalidate()
+        releaseTimer = nil
+        if let o = moveObserver { NotificationCenter.default.removeObserver(o) }
+        moveObserver = nil
+        nativeMoving = false
+    }
+
+    /// 系统拖动中窗口移动的通知（约每 100 毫秒一次，太稀，只用来兜底检查边缘）。
+    private func nativeMoved() {
+        guard nativeMoving, drag != nil else { return }
+        dragLog.append("窗口移动 \(ProcessInfo.processInfo.systemUptime) \(Int(frame.minX)),\(Int(frame.minY))")
+        checkEdge(frame)
+    }
+
+    /// 系统拖动中收到的每个鼠标拖动事件（约 60 Hz）：记下光标位置算速度，按光标推算窗口位置检查边缘，
+    /// 停下 flingSettle 秒后检查是不是甩出去。
+    func nativeTrack(time: TimeInterval) {
+        guard nativeMoving, let d = drag else { return }
+        let mouse = NSEvent.mouseLocation
+        recent.append((mouse, time))
+        if recent.count > 12 { recent.removeFirst(recent.count - 12) }
+        if checkEdge(d.frame.offsetBy(dx: mouse.x - d.mouse.x, dy: mouse.y - d.mouse.y)) { return }
+        flingCheck?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Self.flingSettle) }
+        flingCheck = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.flingSettle, execute: item)
+    }
+
+    /// 窗口超出屏幕左右边缘自身宽度的 1/4 就收起。返回是否收起了。
+    @discardableResult
+    private func checkEdge(_ f: CGRect) -> Bool {
+        guard let vf = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return false }
+        if f.minX < vf.minX - f.width / 4 { dragLog.append("拖出左边缘，收起"); dockNow(.left); return true }
+        if f.maxX > vf.maxX + f.width / 4 { dragLog.append("拖出右边缘，收起"); dockNow(.right); return true }
+        return false
+    }
+
     func dragEnd(at mouse: CGPoint, time: TimeInterval) {
         flingCheck?.cancel()
         guard let d = drag else { return }   // 已经收起了
@@ -347,7 +411,12 @@ final class KeyboardPanel: NSPanel {
             return
         }
         drag = nil
-        guard let vf = screen?.visibleFrame else { return }
+        guard let vf = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        // 系统拖动可能把键盘拖到屏幕外一部分（没到收起的程度）：挪回屏幕内。
+        var f = frame
+        f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
+        f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
+        if f != frame { setFrame(f, display: true) }
         placement = Self.placement(for: frame, in: vf)
         placement.save()
     }
