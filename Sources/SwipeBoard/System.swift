@@ -250,25 +250,30 @@ final class KeyboardPanel: NSPanel {
     }
 
     enum Edge { case left, right }
-    /// 拖到屏幕左右边缘外（超出自身宽度的 1/4）松手：收起成贴边小图标。参数是边和松手时的高度。
+    /// 收起成贴边小图标时调用。参数是边和当时键盘的高度（中心 y）。
     var onDock: ((Edge, CGFloat) -> Void)?
-    private var pendingDock: Edge?
 
-    /// 移动时最近的鼠标位置和时间（秒），用来算松手时的速度，判断是不是“甩出去”。
+    /// 移动时最近的鼠标位置和时间（秒），用来算最后一次移动的速度，判断是不是“甩出去”。
     private var recent: [(p: CGPoint, t: TimeInterval)] = []
-    /// 最近一次松手时的速度和拖动距离（调试开关 --probe-fling 用）。
+    /// 最近一次判断甩出去时的速度和拖动距离（调试开关 --probe-fling 用）。
     private(set) var lastRelease: (v: CGVector, moved: CGFloat)?
     /// 甩出去的速度门槛（pt/秒）和最短拖动距离。
     static let flingSpeed: CGFloat = 1500
     static let flingMinDistance: CGFloat = 40
+    /// 移动停下多久后检查是不是甩出去（不等松手：三指拖移抬手后系统要再等近 1 秒才算松手）。
+    static let flingSettle: TimeInterval = 0.08
+    /// 停下多久以内松手还算甩（更久就当成拖到这里停住了）。
+    static let flingMaxHold: TimeInterval = 1.2
+    private var flingCheck: DispatchWorkItem?
 
     func dragBegin(resize: Bool, at mouse: CGPoint) {
         drag = (resize, mouse, frame)
-        pendingDock = nil
         recent = [(mouse, ProcessInfo.processInfo.systemUptime)]
+        flingCheck?.cancel()
     }
 
     /// 移动：跟着鼠标走。缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。
+    /// 移动时拖过屏幕左右边缘（超出自身宽度的 1/4）立刻收起，不等松手，也不显示半透明（用户要求）。
     func dragUpdate(to mouse: CGPoint, time: TimeInterval) {
         guard let d = drag, let vf = screen?.visibleFrame else { return }
         recent.append((mouse, time))
@@ -283,57 +288,60 @@ final class KeyboardPanel: NSPanel {
         } else {
             f.origin.x += dx
             f.origin.y += dy
-            // 还没限制在屏幕内之前，看是不是要拖出边缘收起；是的话变半透明提示。
-            if f.minX < vf.minX - f.width / 4 {
-                pendingDock = .left
-            } else if f.maxX > vf.maxX + f.width / 4 {
-                pendingDock = .right
-            } else {
-                pendingDock = nil
-            }
-            alphaValue = pendingDock == nil ? 1 : 0.5
+            if f.minX < vf.minX - f.width / 4 { dockNow(.left); return }
+            if f.maxX > vf.maxX + f.width / 4 { dockNow(.right); return }
+            // 停下 flingSettle 秒后看停下前那一下是不是快速横甩。
+            flingCheck?.cancel()
+            let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Self.flingSettle) }
+            flingCheck = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.flingSettle, execute: item)
         }
         f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
         f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
         setFrame(f.integral, display: true)
     }
 
-    /// 松手前约 80 毫秒内的平均速度（pt/秒）。
-    private func releaseVelocity(at p: CGPoint, time: TimeInterval) -> CGVector {
-        let window = recent.filter { time - $0.t <= 0.08 }
-        guard let first = window.first ?? recent.last, time - first.t > 0.005 else { return .zero }
-        let dt = CGFloat(time - first.t)
-        return CGVector(dx: (p.x - first.p.x) / dt, dy: (p.y - first.p.y) / dt)
+    /// 最后一次移动前约 80 毫秒内的平均速度（pt/秒）。看的是“移动时”的速度，不是松手时的。
+    private func lastMoveVelocity() -> CGVector {
+        guard let last = recent.last else { return .zero }
+        let window = recent.filter { last.t - $0.t <= 0.08 }
+        guard let first = window.first, last.t - first.t > 0.005 else { return .zero }
+        let dt = CGFloat(last.t - first.t)
+        return CGVector(dx: (last.p.x - first.p.x) / dt, dy: (last.p.y - first.p.y) / dt)
+    }
+
+    /// 是不是甩出去：停下前那一下横向够快、主要是横向、整次拖得够远、停下没太久。是的话返回方向。
+    private func flingEdge(now: TimeInterval) -> Edge? {
+        guard let d = drag, !d.resize, let last = recent.last, now - last.t <= Self.flingMaxHold else { return nil }
+        let v = lastMoveVelocity()
+        let moved = hypot(last.p.x - d.mouse.x, last.p.y - d.mouse.y)
+        lastRelease = (v, moved)
+        guard abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance else { return nil }
+        return v.dx < 0 ? .left : .right
+    }
+
+    private func checkFling(now: TimeInterval) {
+        if let edge = flingEdge(now: now) { dockNow(edge) }
+    }
+
+    /// 收起：位置回到拖动前（展开时用），不保存这次拖动；之后的拖动事件和松手都忽略。
+    private func dockNow(_ edge: Edge) {
+        guard let start = drag?.frame else { return }
+        flingCheck?.cancel()
+        drag = nil
+        let y = frame.midY
+        setFrame(start, display: false)
+        onDock?(edge, y)
     }
 
     func dragEnd(at mouse: CGPoint, time: TimeInterval) {
-        let start = drag?.frame
-        let startMouse = drag?.mouse
-        let wasMove = drag?.resize == false
-        drag = nil
-        alphaValue = 1
-        // 甩出去：松手时横向速度够快、主要是横向，就直接收起到那一侧，不用真的拖过边缘。
-        if wasMove, pendingDock == nil, let start, let startMouse {
-            let v = releaseVelocity(at: mouse, time: time)
-            let moved = hypot(mouse.x - startMouse.x, mouse.y - startMouse.y)
-            lastRelease = (v, moved)
-            if abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance {
-                // 用户要求：不做滑出和半透明动画，松手直接变成小图标。
-                let edge: Edge = v.dx < 0 ? .left : .right
-                let y = frame.midY
-                setFrame(start, display: false)
-                onDock?(edge, y)
-                return
-            }
-        }
-        if let edge = pendingDock, let start {
-            // 收起：位置回到拖动前（展开时用），不保存这次拖动。
-            pendingDock = nil
-            let y = frame.midY
-            setFrame(start, display: false)
-            onDock?(edge, y)
+        flingCheck?.cancel()
+        guard let d = drag else { return }   // 已经收起了
+        if !d.resize, let edge = flingEdge(now: time) {
+            dockNow(edge)
             return
         }
+        drag = nil
         guard let vf = screen?.visibleFrame else { return }
         placement = Self.placement(for: frame, in: vf)
         placement.save()

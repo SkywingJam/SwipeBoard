@@ -97,14 +97,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
-        // 调试：--probe-fling <文件> 模拟两次拖动横条（带时间戳）：慢拖后停住再松手（不该收起），
-        // 快速往左甩（该收起到左边）。结果写到文件。
+        // 调试：--probe-fling <文件> 用带时间戳的模拟拖动检查“甩出去收起”，结果写到文件。
+        // 结束后恢复原来保存的键盘位置。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-fling"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 guard let self else { return }
+                let saved = self.panel.placement
                 var log = ""
-                func drive(dx: CGFloat, duration: TimeInterval, steps: Int, holdBeforeRelease: TimeInterval) {
+                func state() -> String { "状态 \(self.mode)，键盘可见 \(self.panel.isVisible)" }
+                func reset() { self.panel.setPlacement(saved); self.mode = .shown; self.apply() }
+                /// 从键盘横条处开始拖 dx，用 duration 秒、steps 步；release 为 nil 表示不松手。
+                func drive(dx: CGFloat, duration: TimeInterval, steps: Int, release: TimeInterval?) {
                     let f = self.panel.frame
                     let start = CGPoint(x: f.midX, y: f.maxY - 10)
                     let t0 = ProcessInfo.processInfo.systemUptime
@@ -113,16 +117,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         let s = CGFloat(k) / CGFloat(steps)
                         self.panel.dragUpdate(to: CGPoint(x: start.x + dx * s, y: start.y), time: t0 + duration * Double(s))
                     }
-                    self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y), time: t0 + duration + holdBeforeRelease)
+                    if let hold = release {
+                        self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y), time: t0 + duration + hold)
+                    }
                 }
-                drive(dx: -300, duration: 1.0, steps: 60, holdBeforeRelease: 0.2)
-                log += "慢拖 300pt（1 秒）后停 0.2 秒松手：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，状态 \(self.mode)，键盘可见 \(self.panel.isVisible)\n"
-                drive(dx: -200, duration: 0.1, steps: 8, holdBeforeRelease: 0.0)
-                log += "快甩 200pt（0.1 秒）立刻松手：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，状态 \(self.mode)，键盘可见 \(self.panel.isVisible)，小图标在 x=\(Int(self.dockIcon.frame.minX))\n"
-                try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                drive(dx: -300, duration: 1.0, steps: 60, release: 0.2)
+                log += "1. 慢拖 300pt（1 秒）停 0.2 秒松手：\(state())（应为 shown、可见）\n"
+                reset()
+                drive(dx: -200, duration: 0.1, steps: 8, release: 0.8)
+                log += "2. 快甩 200pt（0.1 秒），0.8 秒后才松手（三指拖移）：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，\(state())（应为 docked）\n"
+                reset()
+                drive(dx: 200, duration: 0.1, steps: 8, release: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    log += "3. 快甩 200pt（0.1 秒）不松手，等 0.3 秒：\(state())（应为 docked，靠停下后的检查）\n"
+                    reset()
+                    let vf = self.panel.screen?.visibleFrame ?? .zero
+                    let need = self.panel.frame.minX - vf.minX + self.panel.frame.width / 4 + 20
+                    drive(dx: -need, duration: 3.0, steps: 120, release: nil)
+                    log += "4. 慢慢拖过左边缘（3 秒）不松手：\(state())（应为 docked，拖过线立刻收起）\n"
+                    self.panel.dragEnd(at: .zero, time: ProcessInfo.processInfo.systemUptime)
+                    reset()
+                    log += "恢复：键盘位置 \(self.panel.frame)，\(state())\n"
+                    try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                }
             }
         }
-        // 调试：--probe-gesture <文件> 3 秒后写出触控板设备数和收到的触点帧数。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
