@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let inputSource = InputSourceGuard()
     private var mouseMonitor: Any?
     private var testBench: TestBenchWindow?
+    private let systemCandidates = SystemCandidates()
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let languages = Self.loadLanguages()
@@ -28,6 +29,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.switchInputSource(to: lang.kind)
         }
         panel = KeyboardPanel(view: view)
+
+        // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
+        systemCandidates.onChange = { [weak view] titles in view?.systemCandidates = titles }
+        view.afterInput = { [weak self] in
+            guard let self else { return }
+            if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
+        }
+        view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
 
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -114,8 +123,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 选中第 i 个系统候选：先对候选按钮执行“按下”，不行就发数字键（系统拼音用 1–9、0 选当前页的候选）。
+    private func pickSystemCandidate(_ i: Int) {
+        systemCandidates.pick(i) { [weak self] ok in
+            guard let self else { return }
+            if !ok, i < 10 {
+                EventTextSink().insert(i == 9 ? "0" : String(i + 1))
+            }
+            self.controller.breakContext()
+            self.systemCandidates.refreshSoon()
+        }
+    }
+
     func hide() {
         panel.orderOut(nil)
+        systemCandidates.clear()
         controller.reset()
         inputSource.restore()
     }
@@ -210,6 +232,10 @@ enum Snapshot {
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
         var rng = SeededRandom(seed: 3)
         view.simulateSwipe(units: SwipeSynth.path(for: word, noise: 0.2, rng: &rng))
+        // 截图用的假系统候选（TextEdit 里 nihao 的实测结果）。
+        if chinese, CommandLine.arguments.contains("--fake-system") {
+            view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
+        }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
         view.cacheDisplay(in: view.bounds, to: rep)

@@ -35,18 +35,24 @@ final class KeyboardView: NSView {
     static let paddingUnits: CGFloat = 0.15
     /// 顶部拖动条：中间拖动移动键盘，右上角拖动缩放。
     static let handleUnits: CGFloat = 0.35
-    static let candidateUnits: CGFloat = 0.9
+    /// 候选栏：上面一行大字（主候选），下面一行小字（次候选，中文模式下是我们识别出的拼音）。
+    static let mainCandidateUnits: CGFloat = 0.75
+    static let subCandidateUnits: CGFloat = 0.4
+    static var candidateUnits: CGFloat { mainCandidateUnits + subCandidateUnits }
 
     /// 给定宽度时视图应有的高度。
     static func height(forWidth w: CGFloat) -> CGFloat {
         let u = w / (KeyboardLayout.width + 2 * paddingUnits)
-        return u * (KeyboardLayout.rows + candidateUnits + handleUnits + 2 * paddingUnits)
+        return u * (KeyboardLayout.rows + KeyboardLayout.numberRowHeight + candidateUnits + handleUnits + 2 * paddingUnits)
     }
 
     private var unit: CGFloat { bounds.width / (KeyboardLayout.width + 2 * Self.paddingUnits) }
     private var pad: CGFloat { unit * Self.paddingUnits }
     private var candidateTop: CGFloat { pad + unit * Self.handleUnits }
-    private var keysOrigin: CGPoint { CGPoint(x: pad, y: candidateTop + unit * Self.candidateUnits) }
+    /// 键盘坐标原点（字母区左上角）在视图里的位置；数字行在它上方。
+    private var keysOrigin: CGPoint {
+        CGPoint(x: pad, y: candidateTop + unit * (Self.candidateUnits + KeyboardLayout.numberRowHeight))
+    }
 
     /// 顶部拖动条（视图坐标）。
     private var handleStrip: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: candidateTop) }
@@ -67,9 +73,27 @@ final class KeyboardView: NSView {
                width: r.width * unit, height: r.height * unit)
     }
 
-    private func candidateRect(_ i: Int) -> CGRect {
-        CGRect(x: pad + CGFloat(i) * 3 * unit, y: candidateTop, width: 3 * unit, height: Self.candidateUnits * unit)
+    /// 主候选行（大字）和次候选行（小字）。
+    private var mainRow: CGRect {
+        CGRect(x: pad, y: candidateTop, width: bounds.width - 2 * pad, height: Self.mainCandidateUnits * unit)
     }
+    private var subRow: CGRect {
+        CGRect(x: pad, y: mainRow.maxY, width: bounds.width - 2 * pad, height: Self.subCandidateUnits * unit)
+    }
+    private func slot(_ i: Int, in row: CGRect) -> CGRect {
+        CGRect(x: row.minX + CGFloat(i) * row.width / 3, y: row.minY, width: row.width / 3, height: row.height)
+    }
+
+    /// 系统输入法的候选（中文模式，由 App 读入）。非空时主候选行显示它们，我们的拼音候选挪到次候选行。
+    var systemCandidates: [String] = [] { didSet { needsDisplay = true } }
+    /// 点了第 i 个系统候选。
+    var onPickSystem: ((Int) -> Void)?
+    /// 每次点击、滑动、点候选之后调用（App 用它刷新系统候选）。
+    var afterInput: (() -> Void)?
+    /// 最近一次绘制时各系统候选的位置，用于点击判断。
+    private var systemRects: [CGRect] = []
+
+    private var showsSystem: Bool { controller.language.kind == .pinyin && !systemCandidates.isEmpty }
 
     // MARK: - 绘制
 
@@ -129,29 +153,65 @@ final class KeyboardView: NSView {
     }
 
     private func drawCandidates(_ u: CGFloat) {
+        systemRects = []
+        if showsSystem {
+            drawSystemCandidates(u)
+            drawOwnCandidates(u, in: subRow, small: true)
+        } else {
+            drawOwnCandidates(u, in: mainRow, small: false)
+        }
+    }
+
+    /// 系统候选：从左到右排，带编号（和数字键对应），放不下的不画。
+    private func drawSystemCandidates(_ u: CGFloat) {
+        let row = mainRow
+        var x = row.minX + u * 0.1
+        let font = NSFont.systemFont(ofSize: u * 0.42)
+        let numFont = NSFont.systemFont(ofSize: u * 0.22, weight: .semibold)
+        for (i, text) in systemCandidates.enumerated() {
+            let num = NSAttributedString(string: i < 9 ? "\(i + 1)" : (i == 9 ? "0" : ""), attributes: [
+                .font: numFont, .foregroundColor: NSColor(white: 1, alpha: 0.45)])
+            let word = NSAttributedString(string: text, attributes: [
+                .font: font, .foregroundColor: i == 0 ? NSColor.systemTeal : NSColor(white: 0.92, alpha: 1)])
+            let w = num.size().width + u * 0.08 + word.size().width + u * 0.35
+            guard x + w <= row.maxX, i < 10 else { break }
+            let r = CGRect(x: x, y: row.minY, width: w, height: row.height)
+            num.draw(at: CGPoint(x: x, y: row.midY - word.size().height / 2 + u * 0.04))
+            word.draw(at: CGPoint(x: x + num.size().width + u * 0.08, y: row.midY - word.size().height / 2))
+            systemRects.append(r)
+            x += w
+        }
+    }
+
+    /// 我们自己的候选（英文单词，或拼音）。small 为 true 时画成一行小字。
+    private func drawOwnCandidates(_ u: CGFloat, in row: CGRect, small: Bool) {
         let cands = controller.candidates
         for i in 0..<3 {
-            let r = candidateRect(i)
+            let r = slot(i, in: row)
             if i > 0 {
                 NSColor(white: 1, alpha: 0.15).setFill()
                 NSRect(x: r.minX, y: r.minY + r.height * 0.2, width: max(1, u * 0.02), height: r.height * 0.6).fill()
             }
             guard i < cands.count else { continue }
             let selected = i == controller.selectedCandidate
-            let color = selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: 1)
-            if let hint = controller.hint(at: i) {
-                // 拼音候选：上面是对应的常用汉字词，下面是拼音本身。
-                let top = r.divided(atDistance: r.height * 0.6, from: .minYEdge)
-                let big: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: u * 0.34, weight: selected ? .bold : .regular), .foregroundColor: color]
-                let small: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: u * 0.22, weight: .regular), .foregroundColor: color.withAlphaComponent(0.75)]
-                drawCentered(hint.replacingOccurrences(of: "/", with: " · "), attrs: big, in: top.slice.offsetBy(dx: 0, dy: u * 0.06))
-                drawCentered(controller.label(at: i), attrs: small, in: top.remainder.offsetBy(dx: 0, dy: -u * 0.04))
+            let color = selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: small ? 0.7 : 1)
+            if small {
+                // 次候选行：拼音 + 对应的常用字，一行小字。
+                let text = controller.label(at: i) + (controller.hint(at: i).map { "  " + ($0.split(separator: "/").first.map(String.init) ?? $0) } ?? "")
+                drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.24, weight: selected ? .semibold : .regular),
+                                           .foregroundColor: color], in: r)
+            } else if let hint = controller.hint(at: i) {
+                // 拼音候选（读不到系统候选时）：上面是常用汉字，下面是拼音。
+                let top = r.divided(atDistance: r.height * 0.62, from: .minYEdge)
+                drawCentered(hint.replacingOccurrences(of: "/", with: " · "), attrs: [
+                    .font: NSFont.systemFont(ofSize: u * 0.32, weight: selected ? .bold : .regular), .foregroundColor: color],
+                    in: top.slice.offsetBy(dx: 0, dy: u * 0.05))
+                drawCentered(controller.label(at: i), attrs: [
+                    .font: NSFont.systemFont(ofSize: u * 0.2), .foregroundColor: color.withAlphaComponent(0.75)],
+                    in: top.remainder.offsetBy(dx: 0, dy: -u * 0.03))
             } else {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular), .foregroundColor: color]
-                drawCentered(cands[i], attrs: attrs, in: r)
+                drawCentered(cands[i], attrs: [
+                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular), .foregroundColor: color], in: r)
             }
         }
     }
@@ -241,7 +301,7 @@ final class KeyboardView: NSView {
         swipeUnits = [up]
         downTime = Date()
         swipeTimes = [0]
-        pressedKey = up.y >= 0 ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+        pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         needsDisplay = true
     }
 
@@ -256,7 +316,7 @@ final class KeyboardView: NSView {
             isSwiping = true
         }
         if !isSwiping {
-            pressedKey = up.y >= 0 ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+            pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         }
         needsDisplay = true
     }
@@ -268,6 +328,7 @@ final class KeyboardView: NSView {
             isSwiping = false
             trailFaded = true
             needsDisplay = true
+            afterInput?()
         }
         guard downUnit != nil else { return }
         if isSwiping {
@@ -276,8 +337,13 @@ final class KeyboardView: NSView {
         }
         trail = []
         // 点击：候选栏或键。
-        if p.y < keysOrigin.y {
-            for i in 0..<3 where candidateRect(i).contains(p) { controller.pickCandidate(i) }
+        if p.y < keysOrigin.y + KeyboardLayout.top * unit {
+            if showsSystem {
+                if let i = systemRects.firstIndex(where: { $0.contains(p) }) { onPickSystem?(i); return }
+                for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }
+            } else {
+                for i in 0..<3 where slot(i, in: mainRow).contains(p) { controller.pickCandidate(i) }
+            }
             return
         }
         if let key = pressedKey { controller.tap(key, at: toUnit(p)) }

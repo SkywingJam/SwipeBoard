@@ -33,7 +33,13 @@ public struct Key: Equatable {
 /// 键盘几何。识别器和界面用同一份坐标，保证画出来的键和识别用的键心一致。
 public enum KeyboardLayout {
     public static let width: CGFloat = 10
+    /// 字母区和底行一共 4 行（y 从 0 到 4）。
     public static let rows: CGFloat = 4
+    /// 数字行在字母区上方，y 从 -numberRowHeight 到 0。放在负坐标上，字母键的坐标就和加数字行之前一样，
+    /// 以前录下的轨迹不用换算。
+    public static let numberRowHeight: CGFloat = 0.8
+    /// 整个键盘区的上边（含数字行）。
+    public static var top: CGFloat { -numberRowHeight }
 
     public static func keys(for layer: Layer) -> [Key] {
         switch layer {
@@ -55,18 +61,21 @@ public enum KeyboardLayout {
         let all = keys(for: layer)
         if let hit = all.first(where: { $0.frame.contains(p) }) { return hit }
         // 落在键盘边缘外一点点时，取最近的键。
-        guard p.x > -0.5, p.x < width + 0.5, p.y > -0.5, p.y < rows + 0.5 else { return nil }
+        guard p.x > -0.5, p.x < width + 0.5, p.y > top - 0.5, p.y < rows + 0.5 else { return nil }
         return all.min(by: { $0.center.distance(to: p) < $1.center.distance(to: p) })
     }
 
     // MARK: - 各层定义
 
-    private static func row(_ chars: String, y: CGFloat, startX: CGFloat) -> [Key] {
+    private static func row(_ chars: String, y: CGFloat, startX: CGFloat, height: CGFloat = 1) -> [Key] {
         chars.enumerated().map { i, c in
             Key(label: String(c), action: .char(c),
-                frame: CGRect(x: startX + CGFloat(i), y: y, width: 1, height: 1))
+                frame: CGRect(x: startX + CGFloat(i), y: y, width: 1, height: height))
         }
     }
+
+    /// 两层都有的数字行。中文输入时数字也用来选系统候选。
+    private static let numberRow = row("1234567890", y: -numberRowHeight, startX: 0, height: numberRowHeight)
 
     private static func bottomRow(toggleLabel: String) -> [Key] {
         [
@@ -79,7 +88,7 @@ public enum KeyboardLayout {
     }
 
     private static let lettersLayer: [Key] = {
-        var keys: [Key] = []
+        var keys: [Key] = numberRow
         keys += row("qwertyuiop", y: 0, startX: 0)
         keys += row("asdfghjkl", y: 1, startX: 0.5)
         keys.append(Key(label: "⇧", action: .shift, frame: CGRect(x: 0, y: 2, width: 1.5, height: 1)))
@@ -90,8 +99,9 @@ public enum KeyboardLayout {
     }()
 
     private static let symbolsLayer: [Key] = {
-        var keys: [Key] = []
-        keys += row("1234567890", y: 0, startX: 0)
+        var keys: [Key] = numberRow
+        // 数字已经在数字行里，这一排换成其他符号。
+        keys += row("[]{}^*=<>~", y: 0, startX: 0)
         keys += row("-/:;()$&@\"", y: 1, startX: 0)
         keys += row(",?!'_%#", y: 2, startX: 0)
         keys.append(Key(label: "+", action: .char("+"), frame: CGRect(x: 7, y: 2, width: 1, height: 1)))
