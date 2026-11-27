@@ -33,6 +33,25 @@ final class EventTextSink: TextSink {
         for _ in 0..<abs(steps) { post(keyCode: code, shift: false, unicode: nil) }
     }
 
+    /// 先用 ⌥⇧← 往回选中 count 个词，再删一次。这样整个删除是一步操作，⌘Z 一次就能全部恢复
+    /// （逐个按 ⌥⌫ 的话，TextEdit 里每个词是单独一步撤销，2026-11-28 实测）。
+    func deleteWords(_ count: Int) {
+        for _ in 0..<count { post(keyCode: CGKeyCode(kVK_LeftArrow), flags: [.maskAlternate, .maskShift]) }
+        post(keyCode: CGKeyCode(kVK_Delete), flags: [])
+    }
+
+    func undo() {
+        post(keyCode: CGKeyCode(kVK_ANSI_Z), flags: .maskCommand)
+    }
+
+    private func post(keyCode: CGKeyCode, flags: CGEventFlags) {
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }
+            e.flags = flags
+            e.post(tap: .cghidEventTap)
+        }
+    }
+
     private func post(keyCode: CGKeyCode, shift: Bool, unicode: [UniChar]?) {
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }

@@ -107,6 +107,10 @@ final class SessionRecorder {
             write(["type": "language", "language": l])
         case let .cursor(steps):
             write(["type": "cursor", "steps": steps])
+        case let .deleteWords(count):
+            write(["type": "deleteWords", "count": count])
+        case .undo:
+            write(["type": "undo"])
         }
     }
 

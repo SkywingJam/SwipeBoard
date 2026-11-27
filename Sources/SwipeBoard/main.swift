@@ -218,6 +218,8 @@ enum Snapshot {
         func deleteBackward(_ n: Int) { text.removeLast(min(n, text.count)) }
         func pressReturn() {}
         func moveCursor(by steps: Int) {}
+        func deleteWords(_ count: Int) {}
+        func undo() {}
     }
 
     static func run(path: String, word: String, chinese: Bool) -> Int32 {

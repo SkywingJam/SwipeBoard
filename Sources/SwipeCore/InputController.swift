@@ -8,6 +8,10 @@ public protocol TextSink: AnyObject {
     func pressReturn()
     /// 光标左移（负数）或右移（正数）若干字符。
     func moveCursor(by steps: Int)
+    /// 往前删掉 count 个词（作为一步操作，便于一次撤销）。
+    func deleteWords(_ count: Int)
+    /// 撤销（⌘Z）。
+    func undo()
 }
 
 public enum ShiftState: Equatable {
@@ -45,6 +49,10 @@ public enum InputEvent {
     case language(String)
     /// 在空格键上左右滑动移动光标。
     case cursor(steps: Int)
+    /// 按住退格往左滑，一次删掉几个词。
+    case deleteWords(count: Int)
+    /// 点了“撤销删除”。
+    case undo
 }
 
 /// 键盘的输入逻辑，不依赖界面。
@@ -177,6 +185,7 @@ public final class InputController {
         let found = info.map { english ? applyShift($0.text) : $0.text }
         onEvent?(.stroke(points: points, times: times, language: language.label, candidates: info, committed: found.first))
         guard let top = found.first else { return }
+        canUndoDelete = false
         if language.kind == .english, swipedWord != nil || lastWasWordChar { sink.insert(" ") }
         sink.insert(top)
         if english { consumeShift() }
@@ -212,6 +221,29 @@ public final class InputController {
         onChange?()
     }
 
+    /// 刚用退格滑动删过词，候选栏可以显示“撤销删除”。做了别的操作后清掉。
+    public private(set) var canUndoDelete = false
+
+    /// 按住退格往左滑：一次删掉 count 个词（仿 Gboard）。
+    public func deleteWords(_ count: Int) {
+        guard count > 0 else { return }
+        onEvent?(.deleteWords(count: count))
+        sink.deleteWords(count)
+        clearSwipe()
+        lastWasWordChar = false
+        canUndoDelete = true
+        onChange?()
+    }
+
+    /// 撤销刚才的滑动删词。
+    public func undoDelete() {
+        guard canUndoDelete else { return }
+        onEvent?(.undo)
+        sink.undo()
+        canUndoDelete = false
+        onChange?()
+    }
+
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
@@ -231,6 +263,7 @@ public final class InputController {
     }
 
     private func clearSwipe() {
+        canUndoDelete = false
         contextWord = nil
         swipedWord = nil
         candidates = []
@@ -260,4 +293,6 @@ final class NullSink: TextSink {
     func deleteBackward(_ count: Int) {}
     func pressReturn() {}
     func moveCursor(by steps: Int) {}
+    func deleteWords(_ count: Int) {}
+    func undo() {}
 }

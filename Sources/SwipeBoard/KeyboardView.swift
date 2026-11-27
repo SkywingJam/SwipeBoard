@@ -22,6 +22,10 @@ final class KeyboardView: NSView {
     /// 正在空格键上滑动移动光标；cursorAnchorX 是上次移动光标时的横坐标（键盘坐标）。
     private var cursorMode = false
     private var cursorAnchorX: CGFloat = 0
+    /// 按住退格往左滑：每 deleteStep 个键宽多删一个词；deleteCount 是松手时要删的词数。
+    private let deleteStep: CGFloat = 0.6
+    private var deleteMode = false
+    private var deleteCount = 0
 
     init(controller: InputController) {
         self.controller = controller
@@ -113,7 +117,7 @@ final class KeyboardView: NSView {
         let layer = controller.layer
         for key in KeyboardLayout.keys(for: layer) {
             let r = toView(key.frame).insetBy(dx: u * 0.06, dy: u * 0.06)
-            let isPressed = key == pressedKey && !isSwiping
+            let isPressed = key == pressedKey && !isSwiping && !(deleteMode && key.action == .backspace)
             let isSpecial = !(key.isLetter || key.action == .space)
             let fill: NSColor
             if isPressed {
@@ -123,7 +127,7 @@ final class KeyboardView: NSView {
             } else {
                 fill = NSColor(white: isSpecial ? 0.2 : 0.3, alpha: 1)
             }
-            fill.setFill()
+            (deleteMode && key.action == .backspace && deleteCount > 0 ? NSColor.systemRed : fill).setFill()
             NSBezierPath(roundedRect: r, xRadius: u * 0.12, yRadius: u * 0.12).fill()
             drawLabel(for: key, in: r, u: u)
         }
@@ -159,6 +163,11 @@ final class KeyboardView: NSView {
 
     private func drawCandidates(_ u: CGFloat) {
         systemRects = []
+        if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
+            drawCentered("↩︎  撤销删除", attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
+                                              .foregroundColor: NSColor.systemOrange], in: slot(0, in: mainRow))
+            return
+        }
         if showsSystem {
             drawSystemCandidates(u)
             drawOwnCandidates(u, in: subRow, small: true)
@@ -233,6 +242,8 @@ final class KeyboardView: NSView {
             drawCentered(controller.shift == .locked ? "⇪" : "⇧", attrs: big, in: r)
         case .space:
             drawCentered(cursorMode ? "◀  移动光标  ▶" : "space", attrs: small, in: r)
+        case .backspace where deleteMode:
+            drawCentered(deleteCount > 0 ? "删 \(deleteCount) 词" : "取消", attrs: small, in: r)
         case .globe:
             // 预留的语言键：地球图标 + 当前语言。
             let icon = r.divided(atDistance: r.height * 0.58, from: .minYEdge)
@@ -304,6 +315,8 @@ final class KeyboardView: NSView {
         let up = toUnit(p)
         downUnit = up
         cursorMode = false
+        deleteMode = false
+        deleteCount = 0
         cursorAnchorX = up.x
         swipeUnits = [up]
         downTime = Date()
@@ -321,6 +334,15 @@ final class KeyboardView: NSView {
         if !isSwiping, controller.layer == .letters, pressedKey?.isLetter == true,
            up.distance(to: start) > swipeThreshold {
             isSwiping = true
+        }
+        // 按住退格往左滑：选要删几个词，松手再删（仿 Gboard）。
+        if pressedKey?.action == .backspace || deleteMode {
+            trail = []
+            let n = max(0, Int((start.x - up.x) / deleteStep))
+            if n > 0 { deleteMode = true }
+            if deleteMode { deleteCount = n }
+            needsDisplay = true
+            return
         }
         // 按住空格左右滑：移动光标（仿 Gboard）。
         if pressedKey?.action == .space || cursorMode {
@@ -345,6 +367,9 @@ final class KeyboardView: NSView {
             downUnit = nil
             pressedKey = nil
             isSwiping = false
+            cursorMode = false
+            deleteMode = false
+            deleteCount = 0
             trailFaded = true
             needsDisplay = true
             afterInput?()
@@ -356,8 +381,16 @@ final class KeyboardView: NSView {
         }
         trail = []
         if cursorMode { return }
+        if deleteMode {
+            controller.deleteWords(deleteCount)
+            return
+        }
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
+            if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
+                if slot(0, in: mainRow).contains(p) { controller.undoDelete() }
+                return
+            }
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { onPickSystem?(i); return }
                 for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }

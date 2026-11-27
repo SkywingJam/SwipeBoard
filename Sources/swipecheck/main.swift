@@ -29,6 +29,28 @@ final class RecordingSink: TextSink {
     }
     func pressReturn() { insert("\n") }
     func moveCursor(by steps: Int) { cursor = max(0, min(text.count, cursor + steps)) }
+    /// 模拟系统的 ⌥⌫：先跳过光标前的空格，再删到词首。
+    private var undoStack: [(at: Int, text: String)] = []
+    func deleteWords(_ count: Int) {
+        var chars = Array(text)
+        var removed = ""
+        for _ in 0..<count {
+            var i = cursor
+            while i > 0, chars[i - 1] == " " { i -= 1 }
+            while i > 0, chars[i - 1] != " " { i -= 1 }
+            removed = String(chars[i..<cursor]) + removed
+            chars.removeSubrange(i..<cursor)
+            cursor = i
+        }
+        text = String(chars)
+        undoStack.append((cursor, removed))
+    }
+    /// 模拟 ⌘Z：把最近一次删词放回去。
+    func undo() {
+        guard let last = undoStack.popLast() else { return }
+        cursor = last.at
+        insert(last.text)
+    }
 }
 
 // --lexicon pinyin-zh：换成拼音词表，只跑准确率评测。
@@ -186,6 +208,20 @@ if !evalOnly {
         check(sink.text == "hellthe world", "移动光标后滑动不自动补空格：\(sink.text.debugDescription)")
         c.moveCursor(by: 100)
         check(sink.cursor == sink.text.count, "光标右移到末尾为止")
+    }
+    do {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        for w in ["what", "is", "the", "weather"] { c.swipe(idealPath(w)) }
+        check(sink.text == "what is the weather", "准备文字：\(sink.text.debugDescription)")
+        c.deleteWords(2)
+        check(sink.text == "what is ", "退格往左滑删 2 个词：\(sink.text.debugDescription)")
+        check(c.canUndoDelete, "删词后可以撤销")
+        c.undoDelete()
+        check(sink.text == "what is the weather" && !c.canUndoDelete, "撤销删除恢复原文：\(sink.text.debugDescription)")
+        c.deleteWords(1)
+        c.swipe(idealPath("news"))
+        check(!c.canUndoDelete, "删词后再输入，就不再显示撤销")
     }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()
