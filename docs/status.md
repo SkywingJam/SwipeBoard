@@ -8,7 +8,7 @@
   - `Sources/SwipeCore`：键盘几何、SHARK2 识别、输入逻辑，不依赖界面。
   - `Sources/SwipeBoard`：菜单栏 App、浮动面板、绘制和鼠标处理、模拟按键、全局快捷键。
   - `Sources/swipecheck`：自检和评测工具。
-- 词表 `Resources/words-en.txt`：2 万词。取 Norvig `count_1w.txt`（Google Web 语料）的词频，只保留也出现在 FrequencyWords `en_50k`（OpenSubtitles）里的纯字母词，用来去掉网页里的杂词。缺点是没有 youtube 这类新词，以后加用户词典。
+- 词表 `Resources/words-en.txt`：最初 2 万词（2026-11-28 扩到 5 万，见下文）。取 Norvig `count_1w.txt`（Google Web 语料）的词频，用 FrequencyWords（OpenSubtitles）过滤网页杂词。没有 youtube 这类新词，以后加用户词典。
 - 键盘功能
   - 字母层可以滑动输入，也可以点击；`123` 切到数字和符号层。
   - 3 个候选词，点一下替换刚滑出的词。
@@ -84,6 +84,15 @@
   - `--probe-ime`（打 nihao → 读候选 → 按第 1 个）：TextEdit、Safari、Helium（Chromium）三个都读到“你好 👋 你号 你 …”，按下后“你好”上屏。TextEdit 和 Safari 通过辅助功能读回了输入框内容；Helium 读不到输入框内容，截图确认上屏了。
   - 在 TextEdit 里用键盘实测：滑 `wo` 后键盘显示“1 我 2 窝 3 喔 …”；点第 5 个得到“沃”；输入 `wo d` 后候选更新为“我的 我得 我都 …”，按数字键 1 得到“我的”，候选栏随后清空。
   - Electron 应用（如 VS Code、T3 Code）没单独测；Helium 同为 Chromium，预计一样。
+
+## 已完成：英文词表扩到 5 万词（2026-11-28）
+
+- 原来的 2 万词：只留同时在网页语料（Norvig `count_1w`）和字幕前 5 万词（FrequencyWords `en_50k`）里的词。FUTO test 抽样 3000 笔里有 188 笔（6.3%）的词不在词表里，永远认不出来。
+- 新词表由 `scripts/make-words-en.py` 生成：网页词频，过滤条件改为在字幕全集（`en_full`）里出现至少 3 次，取前 5 万词。二元组表随之重新生成（246,608 对）。
+- 验证：
+  - FUTO test 3000 笔（带上下文）：词表外从 188 笔降到 94 笔；全部 3000 笔首选从约 2438 升到 2483（+1.5 个百分点）。词表内首选 86.7% → 85.4%：词多了，相近的词也多了。
+  - 用户 65 笔英文：55 → 53。多错的两笔都是 `good night` 被认成 `goodnight`（新词表里有这个词，算不上认错）。
+  - 速度：1000 笔回放耗时基本不变（31.3 秒 → 31.9 秒，含旧识别器）。
 
 ## 已完成：按轨迹长度自适应采样（2026-11-28）
 
