@@ -36,7 +36,17 @@ final class EventTextSink: TextSink {
     /// 先用 ⌥⇧← 往回选中 count 个词，再删一次。这样整个删除是一步操作，⌘Z 一次就能全部恢复
     /// （逐个按 ⌥⌫ 的话，TextEdit 里每个词是单独一步撤销，2026-11-28 实测）。
     func deleteWords(_ count: Int) {
-        for _ in 0..<count { post(keyCode: CGKeyCode(kVK_LeftArrow), flags: [.maskAlternate, .maskShift]) }
+        extendSelectionByWords(count)
+        deleteSelection()
+    }
+
+    /// ⌥⇧← 往回多选一个词，⌥⇧→ 少选一个词（选区的另一端固定在原来的光标处）。
+    func extendSelectionByWords(_ delta: Int) {
+        let code = CGKeyCode(delta > 0 ? kVK_LeftArrow : kVK_RightArrow)
+        for _ in 0..<abs(delta) { post(keyCode: code, flags: [.maskAlternate, .maskShift]) }
+    }
+
+    func deleteSelection() {
         post(keyCode: CGKeyCode(kVK_Delete), flags: [])
     }
 

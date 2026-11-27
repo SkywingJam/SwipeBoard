@@ -72,6 +72,29 @@ final class SystemCandidates {
         }
     }
 
+    /// 前台 App 焦点输入框里选中的文字（读不到返回 nil，如 Chromium 默认不开放）。
+    static func selectedText(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let el = focused else { return nil }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSelectedTextAttribute as CFString, &v) == .success else {
+            return nil
+        }
+        return v as? String
+    }
+
+    /// 读选中的文字（后台读，结果回到主线程）。
+    func readSelectedText(completion: @escaping (String?) -> Void) {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { completion(nil); return }
+        queue.async {
+            let s = Self.selectedText(pid: pid)
+            DispatchQueue.main.async { completion(s) }
+        }
+    }
+
     /// 在 pid 进程的窗口里找候选列表。
     static func read(pid: pid_t) -> Snapshot? {
         let app = AXUIElementCreateApplication(pid)

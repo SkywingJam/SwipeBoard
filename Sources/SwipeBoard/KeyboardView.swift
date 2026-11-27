@@ -99,6 +99,10 @@ final class KeyboardView: NSView {
     var onPickSystem: ((Int) -> Void)?
     /// 每次点击、滑动、点候选之后调用（App 用它刷新系统候选）。
     var afterInput: (() -> Void)?
+    /// 滑动删词时选区变了（App 用它去读选中的文字）。
+    var onDeleteSelectionChange: (() -> Void)?
+    /// 滑动删词时要删掉的文字（从目标文本框读到的选区），显示在候选栏。
+    var deletePreview: String? { didSet { needsDisplay = true } }
     /// 最近一次绘制时各系统候选的位置，用于点击判断。
     private var systemRects: [CGRect] = []
 
@@ -163,6 +167,22 @@ final class KeyboardView: NSView {
 
     private func drawCandidates(_ u: CGFloat) {
         systemRects = []
+        if deleteMode {
+            // 滑动删词中：显示将要删掉的文字（读不到时只显示词数）。
+            let text: String
+            if deleteCount == 0 {
+                text = "松手取消"
+            } else if let p = deletePreview, !p.isEmpty {
+                let shown = p.count > 40 ? "…" + String(p.suffix(40)) : p
+                text = "将删除：" + shown.trimmingCharacters(in: .newlines)
+            } else {
+                text = "将删除 \(deleteCount) 个词"
+            }
+            drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
+                                       .foregroundColor: deleteCount == 0 ? NSColor(white: 0.7, alpha: 1) : NSColor.systemRed],
+                         in: mainRow)
+            return
+        }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
             drawCentered("↩︎  撤销删除", attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
                                               .foregroundColor: NSColor.systemOrange], in: slot(0, in: mainRow))
@@ -340,7 +360,12 @@ final class KeyboardView: NSView {
             trail = []
             let n = max(0, Int((start.x - up.x) / deleteStep))
             if n > 0 { deleteMode = true }
-            if deleteMode { deleteCount = n }
+            if deleteMode, n != deleteCount {
+                deleteCount = n
+                // 实时预览：在目标文本框里扩大或缩小选区。
+                controller.previewDelete(n)
+                onDeleteSelectionChange?()
+            }
             needsDisplay = true
             return
         }
@@ -382,7 +407,8 @@ final class KeyboardView: NSView {
         trail = []
         if cursorMode { return }
         if deleteMode {
-            controller.deleteWords(deleteCount)
+            controller.commitDelete()
+            deletePreview = nil
             return
         }
         // 点击：候选栏或键。
@@ -400,6 +426,19 @@ final class KeyboardView: NSView {
             return
         }
         if let key = pressedKey { controller.tap(key, at: toUnit(p)) }
+    }
+
+    /// 调试用：按住退格往左滑 keys 个键宽，停住 hold 秒后松手（用来检查滑动删词的实时预览）。
+    func simulateBackspaceSlide(keys: CGFloat, hold: Double) {
+        guard let bs = KeyboardLayout.keys(for: controller.layer).first(where: { $0.action == .backspace }) else { return }
+        let c = bs.center
+        let toView = { (p: CGPoint) in CGPoint(x: self.keysOrigin.x + p.x * self.unit, y: self.keysOrigin.y + p.y * self.unit) }
+        begin(at: toView(c))
+        var x: CGFloat = 0
+        while x < keys { x = min(keys, x + 0.1); move(to: toView(CGPoint(x: c.x - x, y: c.y))) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
+            self.end(at: toView(CGPoint(x: c.x - keys, y: c.y)))
+        }
     }
 
     /// 截图用：用一串键盘坐标模拟一次滑动。

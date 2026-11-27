@@ -10,6 +10,10 @@ public protocol TextSink: AnyObject {
     func moveCursor(by steps: Int)
     /// 往前删掉 count 个词（作为一步操作，便于一次撤销）。
     func deleteWords(_ count: Int)
+    /// 选区按词扩大（正数，往回多选几个词）或缩小（负数）。用于滑动删词时实时预览。
+    func extendSelectionByWords(_ delta: Int)
+    /// 删除当前选区。
+    func deleteSelection()
     /// 撤销（⌘Z）。
     func undo()
 }
@@ -224,7 +228,33 @@ public final class InputController {
     /// 刚用退格滑动删过词，候选栏可以显示“撤销删除”。做了别的操作后清掉。
     public private(set) var canUndoDelete = false
 
-    /// 按住退格往左滑：一次删掉 count 个词（仿 Gboard）。
+    /// 正在滑动删词：已经在目标文本框里选中了几个词（实时预览）。
+    public private(set) var pendingDeleteCount = 0
+
+    /// 滑动删词过程中，选中的词数变成 count：在目标文本框里扩大或缩小选区，用户能直接看到要删哪些词。
+    public func previewDelete(_ count: Int) {
+        let n = max(0, count)
+        guard n != pendingDeleteCount else { return }
+        if pendingDeleteCount == 0 { clearSwipe(); lastWasWordChar = false }
+        sink.extendSelectionByWords(n - pendingDeleteCount)
+        pendingDeleteCount = n
+        onChange?()
+    }
+
+    /// 滑动删词松手：选区里有词就删掉（一步操作，可撤销）；滑回 0 就什么都不做。
+    public func commitDelete() {
+        let n = pendingDeleteCount
+        pendingDeleteCount = 0
+        guard n > 0 else { onChange?(); return }
+        onEvent?(.deleteWords(count: n))
+        sink.deleteSelection()
+        clearSwipe()
+        lastWasWordChar = false
+        canUndoDelete = true
+        onChange?()
+    }
+
+    /// 按住退格往左滑：一次删掉 count 个词（仿 Gboard）。不需要预览时直接用这个。
     public func deleteWords(_ count: Int) {
         guard count > 0 else { return }
         onEvent?(.deleteWords(count: count))
@@ -294,5 +324,7 @@ final class NullSink: TextSink {
     func pressReturn() {}
     func moveCursor(by steps: Int) {}
     func deleteWords(_ count: Int) {}
+    func extendSelectionByWords(_ delta: Int) {}
+    func deleteSelection() {}
     func undo() {}
 }

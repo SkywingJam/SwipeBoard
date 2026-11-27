@@ -37,6 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
         }
         view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
+        // 滑动删词的预览：选区变了就读一下选中的文字（等目标 App 处理完按键）。
+        view.onDeleteSelectionChange = { [weak self, weak view] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                self?.systemCandidates.readSelectedText { text in view?.deletePreview = text }
+            }
+        }
 
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -54,6 +60,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
+        // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
+        if CommandLine.arguments.contains("--probe-delete-preview") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                (self?.panel.contentView as? KeyboardView)?.simulateBackspaceSlide(keys: 1.3, hold: 4)
+            }
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--probe-ime"), i + 1 < CommandLine.arguments.count {
             IMEProbe.run(output: CommandLine.arguments[i + 1], inputSource: inputSource, sink: EventTextSink())
         }
@@ -219,6 +231,8 @@ enum Snapshot {
         func pressReturn() {}
         func moveCursor(by steps: Int) {}
         func deleteWords(_ count: Int) {}
+        func extendSelectionByWords(_ delta: Int) {}
+        func deleteSelection() {}
         func undo() {}
     }
 

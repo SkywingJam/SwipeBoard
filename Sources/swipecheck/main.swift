@@ -29,6 +29,39 @@ final class RecordingSink: TextSink {
     }
     func pressReturn() { insert("\n") }
     func moveCursor(by steps: Int) { cursor = max(0, min(text.count, cursor + steps)) }
+    /// 选区起点（nil 表示没有选区；选区是 selStart..<cursor）。
+    var selStart: Int?
+    /// 模拟 ⌥⇧←/⌥⇧→：从选区起点往回（或往前）按词移动，另一端固定在光标。
+    func extendSelectionByWords(_ delta: Int) {
+        let chars = Array(text)
+        var i = selStart ?? cursor
+        if delta > 0 {
+            for _ in 0..<delta {
+                while i > 0, chars[i - 1] == " " { i -= 1 }
+                while i > 0, chars[i - 1] != " " { i -= 1 }
+            }
+        } else {
+            for _ in 0..<(-delta) {
+                while i < cursor, chars[i] != " " { i += 1 }
+                while i < cursor, chars[i] == " " { i += 1 }
+            }
+        }
+        selStart = i == cursor ? nil : i
+    }
+    var selectedText: String {
+        guard let s = selStart else { return "" }
+        return String(Array(text)[s..<cursor])
+    }
+    func deleteSelection() {
+        guard let s = selStart else { deleteBackward(1); return }
+        let removed = selectedText
+        var chars = Array(text)
+        chars.removeSubrange(s..<cursor)
+        text = String(chars)
+        cursor = s
+        selStart = nil
+        undoStack.append((s, removed))
+    }
     /// 模拟系统的 ⌥⌫：先跳过光标前的空格，再删到词首。
     private var undoStack: [(at: Int, text: String)] = []
     func deleteWords(_ count: Int) {
@@ -222,6 +255,26 @@ if !evalOnly {
         c.deleteWords(1)
         c.swipe(idealPath("news"))
         check(!c.canUndoDelete, "删词后再输入，就不再显示撤销")
+    }
+    do {
+        // 滑动删词的实时预览：边滑边选中，往回滑缩小，松手才删。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        for w in ["what", "is", "the", "weather"] { c.swipe(idealPath(w)) }
+        c.previewDelete(1)
+        check(sink.selectedText == "weather" && sink.text == "what is the weather", "滑到 1 个词：选中 weather，还没删")
+        c.previewDelete(3)
+        check(sink.selectedText == "is the weather", "滑到 3 个词：选中 “is the weather”：\(sink.selectedText.debugDescription)")
+        c.previewDelete(2)
+        check(sink.selectedText == "the weather", "往回滑到 2 个词：选区缩小为 “the weather”：\(sink.selectedText.debugDescription)")
+        c.commitDelete()
+        check(sink.text == "what is " && c.canUndoDelete, "松手删掉选中的 2 个词：\(sink.text.debugDescription)")
+        c.undoDelete()
+        check(sink.text == "what is the weather", "撤销恢复：\(sink.text.debugDescription)")
+        c.previewDelete(2)
+        c.previewDelete(0)
+        c.commitDelete()
+        check(sink.text == "what is the weather" && sink.selStart == nil && !c.canUndoDelete, "滑回 0 再松手：什么都不删")
     }
     if let zhURL = Lexicon.url(named: "pinyin-zh"), let zh = try? Lexicon.loadEntries(from: zhURL) {
         let sink = RecordingSink()
