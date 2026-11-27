@@ -1,0 +1,16 @@
+{
+  "_说明": "性能检测阈值（scripts/perf-check.py）。max：超过算超标；min：低于算超标。基线是 2026-11-28 在 MacBook Pro（Apple 芯片）上测的值；耗时类留约 1.5 倍余量，准确率留 2 个百分点。改阈值要在提交说明里写理由。",
+  "metrics": {
+    "load_ms":           {"max": 1000, "baseline": 560, "desc": "加载中英文词表和识别器"},
+    "footprint_mb":      {"max": 90,   "baseline": 47,  "desc": "加载后的内存占用"},
+    "en_decode_p50_ms":  {"max": 50,   "baseline": 33,  "desc": "英文每笔识别耗时中位数"},
+    "en_decode_p95_ms":  {"max": 70,   "baseline": 45,  "desc": "英文每笔识别耗时 95% 分位"},
+    "en_decode_max_ms":  {"max": 250,  "baseline": 109, "desc": "英文每笔识别最长耗时（受机器负载影响大，只设宽上限）"},
+    "zh_decode_p50_ms":  {"max": 45,   "baseline": 29,  "desc": "拼音每笔识别耗时中位数"},
+    "zh_decode_p95_ms":  {"max": 60,   "baseline": 38,  "desc": "拼音每笔识别耗时 95% 分位"},
+    "zh_decode_max_ms":  {"max": 250,  "baseline": 56,  "desc": "拼音每笔识别最长耗时（只设宽上限）"},
+    "en_top1_pct":       {"min": 69.3, "baseline": 71.3, "desc": "英文固定合成集首选准确率（300 笔，含冲过头和一笔两词）"},
+    "zh_top1_pct":       {"min": 58.0, "baseline": 60.0, "desc": "拼音固定合成集首选准确率（300 笔）"},
+    "draw_frame_p95_ms": {"max": 75,   "baseline": 51,  "desc": "滑动时重画一帧（4K 电视像素数）的 95% 分位；目标是 16 ms 以内，见 docs/status.md 待办"}
+  }
+}

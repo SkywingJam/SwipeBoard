@@ -94,6 +94,13 @@ let lexiconName: String = {
     return "words-en"
 }()
 let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "words-en"
+// --perf [--json 输出文件]：性能和准确率快速检测（scripts/perf-check.py 调用）。
+if CommandLine.arguments.contains("--perf") {
+    let args = CommandLine.arguments
+    let json = args.firstIndex(of: "--json").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    try runPerf(jsonPath: json)
+    exit(0)
+}
 // --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
 // 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
 if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {

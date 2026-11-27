@@ -444,6 +444,12 @@ final class KeyboardView: NSView {
         }
     }
 
+    // 重画测速用（--bench-draw）：按键盘坐标逐步模拟一次滑动，不触发识别以外的副作用。
+    private func unitToView(_ p: CGPoint) -> CGPoint { CGPoint(x: keysOrigin.x + p.x * unit, y: keysOrigin.y + p.y * unit) }
+    func beginForBench(units: [CGPoint]) { if let f = units.first { begin(at: unitToView(f)) } }
+    func moveForBench(unit p: CGPoint) { move(to: unitToView(p)) }
+    func endForBench(unit p: CGPoint) { end(at: unitToView(p)) }
+
     /// 截图用：用一串键盘坐标模拟一次滑动。
     func simulateSwipe(units: [CGPoint]) {
         let pts = units.map { CGPoint(x: keysOrigin.x + $0.x * unit, y: keysOrigin.y + $0.y * unit) }

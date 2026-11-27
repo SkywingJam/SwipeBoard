@@ -390,7 +390,43 @@ enum Snapshot {
     }
 }
 
+/// `SwipeBoard --bench-draw 输出.json`：离屏测键盘重画一帧的耗时（模拟一次滑动，每移动一步画一帧）。
+/// 宽 2380 pt、1 倍缩放，像素数相当于 4K 电视上 62% 宽的键盘（1190 pt × 2 倍）。
+enum DrawBench {
+    static func run(path: String) -> Int32 {
+        let langs = AppDelegate.loadLanguages()
+        guard !langs.isEmpty else { return 1 }
+        let controller = InputController(sink: Snapshot.NullSink(), languages: langs)
+        let view = KeyboardView(controller: controller)
+        let w = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_DRAW_WIDTH"] ?? "") ?? 2380)
+        view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
+        var rng = SeededRandom(seed: 9)
+        let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
+        var ms: [Double] = []
+        for round in 0..<3 {
+            view.beginForBench(units: units)
+            for p in units.dropFirst() {
+                view.moveForBench(unit: p)
+                let t = Date()
+                view.cacheDisplay(in: view.bounds, to: rep)
+                if round > 0 { ms.append(Date().timeIntervalSince(t) * 1000) }   // 第一轮预热
+            }
+            view.endForBench(unit: units.last!)
+        }
+        ms.sort()
+        let out: [String: Double] = ["draw_frame_p50_ms": ms[ms.count / 2], "draw_frame_p95_ms": ms[Int(Double(ms.count) * 0.95)]]
+        print(out)
+        guard let data = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) else { return 1 }
+        return (try? data.write(to: URL(fileURLWithPath: path))) != nil ? 0 : 1
+    }
+}
+
 let args = CommandLine.arguments
+if let i = args.firstIndex(of: "--bench-draw"), i + 1 < args.count {
+    _ = NSApplication.shared
+    exit(DrawBench.run(path: args[i + 1]))
+}
 if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     _ = NSApplication.shared
     exit(Snapshot.run(path: args[i + 1], word: i + 2 < args.count ? args[i + 2] : "hello",

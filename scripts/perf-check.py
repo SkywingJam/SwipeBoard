@@ -1,0 +1,92 @@
+"""性能检测：输入逻辑 + 启动 / 内存 / 识别耗时 / 准确率 / 重画耗时，和 perf/thresholds.json 的阈值比较。
+
+用法：python3 scripts/perf-check.py [--record]
+- 不带参数：检测并打印，超标且没有有效放行记录时退出码为 1。
+- --record：把这次结果追加到 perf/history.jsonl（提交新功能前用，和功能一起提交）。
+
+放行（perf/waivers.json）：超标但有正当理由时，加一条
+  {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
+理由为空、已过期、或实测值超过 allow，都不算放行。
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(ROOT)
+
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout[-3000:], r.stderr[-3000:])
+        sys.exit(f"命令失败：{' '.join(cmd)}")
+    return r.stdout
+
+
+print("编译……")
+run(["swift", "build", "-c", "release"])
+
+print("输入逻辑检查……")
+out = run([".build/release/swipecheck"])
+fails = [l for l in out.splitlines() if "FAIL" in l]
+oks = sum(1 for l in out.splitlines() if l.startswith("  ok"))
+if fails:
+    print("\n".join(fails))
+    sys.exit(f"输入逻辑检查有 {len(fails)} 项失败")
+print(f"  {oks} 项全部通过")
+
+metrics = {"logic_checks": oks}
+with tempfile.TemporaryDirectory() as tmp:
+    print("识别性能和准确率……")
+    run([".build/release/swipecheck", "--perf", "--json", f"{tmp}/perf.json"])
+    metrics.update(json.load(open(f"{tmp}/perf.json")))
+    print("重画耗时……")
+    run([".build/release/SwipeBoard", "--bench-draw", f"{tmp}/draw.json"])
+    metrics.update(json.load(open(f"{tmp}/draw.json")))
+
+thresholds = json.load(open("perf/thresholds.json"))["metrics"]
+waivers = json.load(open("perf/waivers.json"))
+today = datetime.date.today().isoformat()
+history = [json.loads(l) for l in open("perf/history.jsonl") if l.strip()]
+last = history[-1]["metrics"] if history else {}
+
+failed = []
+print(f"\n{'指标':<20}{'本次':>9}{'阈值':>12}{'上次':>9}  结果")
+for name, t in thresholds.items():
+    v = metrics.get(name)
+    if v is None:
+        failed.append(name)
+        print(f"{name:<20}{'缺失':>9}")
+        continue
+    bound = f"≤{t['max']}" if "max" in t else f"≥{t['min']}"
+    bad = v > t["max"] if "max" in t else v < t["min"]
+    status = "OK"
+    if bad:
+        w = next((w for w in waivers if w.get("metric") == name and w.get("reason", "").strip()
+                  and w.get("expires", "") >= today
+                  and (v <= w["allow"] if "max" in t else v >= w["allow"])), None)
+        if w:
+            status = f"放行（{w['reason']}，到 {w['expires']}）"
+        else:
+            status = "超标"
+            failed.append(name)
+    prev = last.get(name)
+    prev_s = f"{prev:.1f}" if isinstance(prev, (int, float)) else "-"
+    print(f"{name:<20}{v:>9.1f}{bound:>12}{prev_s:>9}  {status}")
+
+commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
+if "--record" in sys.argv:
+    entry = {"date": datetime.datetime.now().isoformat(timespec="seconds"), "base_commit": commit,
+             "uncommitted_changes": dirty, "passed": not failed, "metrics": metrics}
+    with open("perf/history.jsonl", "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    print("\n已追加到 perf/history.jsonl")
+
+if failed:
+    sys.exit(f"\n未通过：{', '.join(failed)}。修好，或在 perf/waivers.json 写明放行理由和到期日。")
+print("\n全部通过")
