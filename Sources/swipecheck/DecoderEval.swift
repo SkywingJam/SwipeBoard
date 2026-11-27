@@ -32,8 +32,11 @@ func makeEvalSets(entries: [(String, Double)], joiner: String, seed: UInt64, per
     ]
 }
 
+/// `--sloppy`：用带“冲过头、起笔小钩、手抖”的轨迹评测，更接近真人。
+let sloppyPaths = CommandLine.arguments.contains("--sloppy")
+
 func synthPath(_ c: EvalCase, noise: Double, rng: inout SeededRandom) -> [CGPoint] {
-    SwipeSynth.path(for: c.units.joined(), noise: noise, rng: &rng)
+    SwipeSynth.path(for: c.units.joined(), noise: noise, sloppy: sloppyPaths, rng: &rng)
 }
 
 func evaluate(_ rec: StrokeRecognizer, sets: [(String, [EvalCase])], noise: Double, seed: UInt64,

@@ -53,12 +53,22 @@ public struct SeededRandom: RandomNumberGenerator {
 /// 生成“像人画的”滑动轨迹：经过每个字母键附近，段与段之间是弯曲的。
 /// 用于自动评测和截图，不代表真实用户的轨迹分布。
 public enum SwipeSynth {
-    public static func path(for word: String, noise: Double, rng: inout SeededRandom) -> [CGPoint] {
+    /// - Parameter sloppy: 模拟真人习惯：拐弯处冲过头再折回、起笔带小钩、手抖更明显。
+    public static func path(for word: String, noise: Double, sloppy: Bool = false,
+                            rng: inout SeededRandom) -> [CGPoint] {
         let keys = SwipeRecognizer.keyPath(for: word)
         guard !keys.isEmpty else { return [] }
-        let waypoints = keys.map {
+        var waypoints = keys.map {
             CGPoint(x: $0.x + noise * rng.gaussian(), y: $0.y + noise * rng.gaussian())
         }
+        if sloppy { waypoints = overshoot(waypoints, rng: &rng) }
+        // 调试用：SWIPE_SHRINK=0.75 表示整条轨迹朝重心缩小到 75%（模拟偷懒抄近路、画得偏小）。
+        if let f = ProcessInfo.processInfo.environment["SWIPE_SHRINK"].flatMap(Double.init), f > 0 {
+            let cx = waypoints.map(\.x).reduce(0, +) / CGFloat(waypoints.count)
+            let cy = waypoints.map(\.y).reduce(0, +) / CGFloat(waypoints.count)
+            waypoints = waypoints.map { CGPoint(x: cx + ($0.x - cx) * f, y: cy + ($0.y - cy) * f) }
+        }
+        let jitter = sloppy ? 0.05 : 0.02
         var out = [waypoints[0]]
         for i in 1..<max(waypoints.count, 1) {
             let a = waypoints[i - 1], b = waypoints[i]
@@ -72,8 +82,29 @@ public enum SwipeSynth {
                 let t = CGFloat(s) / CGFloat(steps)
                 let x = (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * ctrl.x + t * t * b.x
                 let y = (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * ctrl.y + t * t * b.y
-                out.append(CGPoint(x: x + 0.02 * rng.gaussian(), y: y + 0.02 * rng.gaussian()))
+                out.append(CGPoint(x: x + jitter * rng.gaussian(), y: y + jitter * rng.gaussian()))
             }
+        }
+        return out
+    }
+
+    /// 在每个拐点沿来的方向多走 0.1–0.45 键宽再折回；起点前加一个小钩；终点再冲过一点。
+    static func overshoot(_ w: [CGPoint], rng: inout SeededRandom) -> [CGPoint] {
+        guard w.count >= 2 else { return w }
+        func unit(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+            let d = max(a.distance(to: b), 0.001)
+            return CGPoint(x: (b.x - a.x) / d, y: (b.y - a.y) / d)
+        }
+        var out: [CGPoint] = []
+        let u0 = unit(w[0], w[1])
+        let hook = CGFloat.random(in: 0.1...0.3, using: &rng)
+        out.append(CGPoint(x: w[0].x - u0.y * hook, y: w[0].y + u0.x * hook))
+        out.append(w[0])
+        for i in 1..<w.count {
+            out.append(w[i])
+            let u = unit(w[i - 1], w[i])
+            let over = CGFloat.random(in: 0.1...0.45, using: &rng)
+            out.append(CGPoint(x: w[i].x + u.x * over, y: w[i].y + u.y * over))
         }
         return out
     }
