@@ -28,7 +28,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 
 ```sh
 swift build -c release
-.build/release/swipecheck                       # 输入逻辑检查（52 项）+ 旧识别器在合成轨迹上的准确率
+.build/release/swipecheck                       # 输入逻辑检查（60 项）+ 旧识别器在合成轨迹上的准确率
 .build/release/swipecheck --decoder             # 新解码器在合成轨迹上的评测（英文）
 .build/release/swipecheck --decoder --lexicon pinyin-zh   # 拼音
 .build/release/swipecheck --replay              # 用测试平台的真实记录评测新旧识别器
@@ -48,6 +48,16 @@ swift build -c release
 
 `--replay` 不给路径时读 `~/Library/Application Support/SwipeBoard/sessions/`，不含子文件夹。
 
+## 评测数据（仓库外）
+
+真实轨迹不进代码仓库（仓库以后公开），放在私有仓库 [SkywingJam/SwipeBoard-data](https://github.com/SkywingJam/SwipeBoard-data)，本机克隆在 `~/Working Bench/SwipeBoard-data`；放在别处时设环境变量 `SWIPEBOARD_EVAL_DIR`。内容和加新记录的步骤见那个仓库的 README。
+
+- `user/train`、`futo/futo-dev-1000.jsonl`：调参用。`user/test`、`futo/futo-test-3000.jsonl`：只用来评分（门禁里的真实数据指标），不要拿来调参。
+- 调参：`.build/release/swipecheck --replay --tune "$D/user/train" "$D/futo/futo-dev-1000.jsonl"`（`D` 是评测数据文件夹）。
+- 评分：`.build/release/swipecheck --replay "$D/user/test"`；FUTO 加 `--context`。`--json 文件` 把首选、前 3 准确率写成 JSON（这时不跑旧识别器）。
+- 新录的采样记录用 `python3 scripts/split-sessions.py` 分进 train / test（按笔画哈希固定划分），评测集变了要同时更新 `perf/thresholds.json` 里 `real_*` 的基线。
+- 2026-11-28 之前的参数是用全部 105 笔真实记录调的，所以现在的 `user/test` 对它们不完全是“没见过”的数据；之后的调参只用 train。
+
 调试用的环境变量（只在评测工具里生效）：`SWIPE_SAMPLES_PER_KEY`、`SWIPE_BACK_WEIGHT`、`SWIPE_PAUSE_WEIGHT` 覆盖对应参数；`SWIPE_SHRINK=0.75` 让合成轨迹整体缩小。
 
 ## 性能检测（新功能推送前跑）
@@ -57,7 +67,8 @@ python3 scripts/perf-check.py            # 检测，超标且没有有效放行�
 python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/history.jsonl（和功能一起提交）
 ```
 
-- 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；4K 电视像素数下的重画耗时（滑动每步、点键、整块重画），以及分层重画有没有漏画（每个事件后每层和整层重画逐像素比较）。约半分钟，不需要权限，也不启动键盘界面。
+- 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；4K 电视像素数下的重画耗时（滑动每步、点键、整块重画），以及分层重画有没有漏画（每个事件后每层和整层重画逐像素比较）；真实数据首选准确率（用户评测集英文、中文，FUTO test 3000 笔，需要评测数据，找不到时标成“未测”）。约 2 分钟（FUTO 占 1 分多钟），不需要权限，也不启动键盘界面。
+- 用户评测集很小（英文 37 笔、中文 20 笔），只能发现明显退步；2026-11-28 把词频权重调坏做反向验证时，FUTO 和合成集都报了超标，用户评测集各少对 1 笔、刚好没超。中文没有 FUTO 那样的大数据集，多录中文最有用。
 - 阈值在 `perf/thresholds.json`：耗时类约为基线的 1.5 倍，准确率比基线低 2 个百分点。最长耗时受机器负载影响大（同一台机器连跑 50–109 ms），只设宽上限。改阈值要在提交说明里写理由。
 - 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
@@ -107,5 +118,7 @@ curl -L -o test.jsonl https://huggingface.co/datasets/futo-org/swipe.futo.org/re
 python3 scripts/futo-to-sessions.py test.jsonl futo-test-3000.jsonl 3000 1
 .build/release/swipecheck --replay --context futo-test-3000.jsonl
 ```
+
+转换好的 dev 1000 笔、test 3000 笔已放在评测数据仓库的 `futo/` 里，不用重新下载。
 
 转换：FUTO 的坐标按三行字母区归一化，x × 10、y × 3 就是我们的键盘坐标；同一句里的上一个词作为上下文。调参用 dev 集，报告用 test 集，不要混用。

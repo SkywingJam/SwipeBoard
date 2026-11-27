@@ -203,7 +203,7 @@ func tuneOnReal(strokes: [RecordedStroke]) throws {
 
 /// `swipecheck --replay <文件或目录>...`：用真实轨迹对比新旧算法。
 /// `swipecheck --report out.html <文件或目录>...`：另外生成一页 HTML 报告。
-func runReplay(paths: [String], reportPath: String?) throws {
+func runReplay(paths: [String], reportPath: String?, jsonPath: String? = nil) throws {
     let (strokes, submits, files) = loadSessions(paths)
     print("读取 \(files.count) 个记录文件：\(strokes.count) 笔滑动，其中有正确答案的 \(strokes.filter { $0.label != nil }.count) 笔；\(submits.count) 条打字测试")
     guard !files.isEmpty else { return }
@@ -218,7 +218,7 @@ func runReplay(paths: [String], reportPath: String?) throws {
         let t0 = Date()
         let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: ctx, times: s.times).map(\.text) ?? []
         decodeMs[s.language, default: []].append(Date().timeIntervalSince(t0) * 1000)
-        let oldR: [String] = recs.old[s.language].map { r in
+        let oldR: [String] = jsonPath != nil ? [] : recs.old[s.language].map { r in
             let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
             return c.map(\.text)
         } ?? []
@@ -231,16 +231,21 @@ func runReplay(paths: [String], reportPath: String?) throws {
         print(String(format: "[%@] 新解码器每笔耗时：中位数 %.0f ms，90%% %.0f ms，99%% %.0f ms，最长 %.0f ms（%d 笔）",
                      lang, q(0.5), q(0.9), q(0.99), s.last!, s.count))
     }
+    var metrics: [String: Double] = [:]
     for lang in ["EN", "中"] {
         let labeled = rows.filter { $0.stroke.language == lang && $0.stroke.label != nil }
         guard !labeled.isEmpty else { continue }
         let n1 = labeled.filter { $0.new.first == $0.stroke.label }.count
         let n3 = labeled.filter { $0.new.contains($0.stroke.label!) }.count
+        let key = lang == "EN" ? "en" : "zh"
+        metrics["\(key)_top1_pct"] = Double(n1) * 100 / Double(labeled.count)
+        metrics["\(key)_top3_pct"] = Double(n3) * 100 / Double(labeled.count)
+        metrics["\(key)_strokes"] = Double(labeled.count)
         let o1 = labeled.filter { $0.old.first == $0.stroke.label }.count
         let o3 = labeled.filter { $0.old.contains($0.stroke.label!) }.count
         print("\n[\(lang)] 共 \(labeled.count) 笔有答案")
         print("  新解码器：首选 \(n1)，前 3 \(n3)")
-        print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）")
+        if jsonPath == nil { print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）") }
         // 答案里有词表外的词时，另算“词表内”的准确率（词表外的词不可能认对）。
         if let vocab = recs.vocab[lang] {
             // 英文答案按空格分词；拼音答案是连写的（womende），能切成词表里的单元就算词表内。
@@ -260,6 +265,11 @@ func runReplay(paths: [String], reportPath: String?) throws {
         for r in labeled.filter({ $0.new.first != $0.stroke.label }).prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) {
             print("  ✗ \(r.stroke.label!) → 新 \(r.new)  旧 \(r.old)")
         }
+    }
+
+    if let jsonPath {
+        let data = try JSONSerialization.data(withJSONObject: metrics, options: [.sortedKeys, .prettyPrinted])
+        try data.write(to: URL(fileURLWithPath: jsonPath))
     }
 
     if !submits.isEmpty {

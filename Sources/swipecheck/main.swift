@@ -108,14 +108,18 @@ if CommandLine.arguments.contains("--perf") {
 // --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
 // 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
 if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {
-    var rest = Array(CommandLine.arguments[(i + 1)...]).filter { !$0.hasPrefix("--") }
+    var args = Array(CommandLine.arguments[(i + 1)...])
+    // --json 输出文件：把首选、前 3 准确率写成 JSON（perf-check.py 用），这时不跑旧识别器。
+    var jsonPath: String?
+    if let j = args.firstIndex(of: "--json"), j + 1 < args.count { jsonPath = args[j + 1]; args.remove(at: j + 1) }
+    var rest = args.filter { !$0.hasPrefix("--") }
     var report: String?
     if CommandLine.arguments[i] == "--report", !rest.isEmpty { report = rest.removeFirst() }
     if rest.isEmpty {
         rest = [FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SwipeBoard/sessions").path]
     }
-    try runReplay(paths: rest, reportPath: report)
+    try runReplay(paths: rest, reportPath: report, jsonPath: jsonPath)
     exit(0)
 }
 if CommandLine.arguments.contains("--decoder") {

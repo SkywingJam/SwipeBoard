@@ -4,6 +4,10 @@
 - 不带参数：检测并打印，超标且没有有效放行记录时退出码为 1。
 - --record：把这次结果追加到 perf/history.jsonl（提交新功能前用，和功能一起提交）。
 
+真实数据准确率（阈值里标了 "requires": "eval_data" 的指标）用仓库外的评测数据文件夹：
+$SWIPEBOARD_EVAL_DIR，没设时 ~/Working Bench/SwipeBoard-data（见 docs/development.md“评测数据”）。
+找不到时这几项标成“未测”，不算超标，但最后一行会写明哪些没测。约需 1.5 分钟（FUTO 3000 笔）。
+
 放行（perf/waivers.json）：超标但有正当理由时，加一条
   {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
 理由为空、到期日不是合法日期或已过期、或实测值超过 allow，都不算放行。
@@ -49,6 +53,20 @@ with tempfile.TemporaryDirectory() as tmp:
     print("重画耗时……")
     run([".build/release/SwipeBoard", "--bench-draw", f"{tmp}/draw.json"])
     metrics.update(json.load(open(f"{tmp}/draw.json")))
+    eval_dir = os.environ.get("SWIPEBOARD_EVAL_DIR", os.path.expanduser("~/Working Bench/SwipeBoard-data"))
+    user_test = os.path.join(eval_dir, "user", "test")
+    futo_test = os.path.join(eval_dir, "futo", "futo-test-3000.jsonl")
+    have_data = os.path.isdir(user_test) and os.path.isfile(futo_test)
+    if have_data:
+        print(f"真实数据准确率（{eval_dir}）……")
+        run([".build/release/swipecheck", "--replay", user_test, "--json", f"{tmp}/user.json"])
+        u = json.load(open(f"{tmp}/user.json"))
+        metrics["real_en_top1_pct"] = u.get("en_top1_pct")
+        metrics["real_zh_top1_pct"] = u.get("zh_top1_pct")
+        run([".build/release/swipecheck", "--replay", "--context", futo_test, "--json", f"{tmp}/futo.json"])
+        metrics["futo_top1_pct"] = json.load(open(f"{tmp}/futo.json")).get("en_top1_pct")
+    else:
+        print(f"真实数据准确率：找不到评测数据（{eval_dir}），跳过")
 
 thresholds = json.load(open("perf/thresholds.json"))["metrics"]
 waivers = json.load(open("perf/waivers.json"))
@@ -69,9 +87,14 @@ history = [json.loads(l) for l in open("perf/history.jsonl") if l.strip()]
 last = history[-1]["metrics"] if history else {}
 
 failed = []
+skipped = []
 print(f"\n{'指标':<20}{'本次':>9}{'阈值':>12}{'上次':>9}  结果")
 for name, t in thresholds.items():
     v = metrics.get(name)
+    if t.get("requires") == "eval_data" and not have_data:
+        skipped.append(name)
+        print(f"{name:<20}{'未测':>9}  （没有评测数据）")
+        continue
     # 缺失、不是数、或负数（测量失败时 swipecheck 输出 -1）都算没测到，不能当成达标。
     if not isinstance(v, (int, float)) or v != v or v < 0:
         failed.append(name)
@@ -96,11 +119,14 @@ commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=
 dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
 if "--record" in sys.argv:
     entry = {"date": datetime.datetime.now().isoformat(timespec="seconds"), "base_commit": commit,
-             "uncommitted_changes": dirty, "passed": not failed, "metrics": metrics}
+             "uncommitted_changes": dirty, "passed": not failed, "skipped": skipped, "metrics": metrics}
     with open("perf/history.jsonl", "a") as f:
         f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
     print("\n已追加到 perf/history.jsonl")
 
 if failed:
     sys.exit(f"\n未通过：{', '.join(failed)}。修好，或在 perf/waivers.json 写明放行理由和到期日。")
-print("\n全部通过")
+if skipped:
+    print(f"\n通过，但 {len(skipped)} 项没测：{', '.join(skipped)}（没有评测数据）")
+else:
+    print("\n全部通过")
