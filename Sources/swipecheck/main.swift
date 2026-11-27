@@ -26,6 +26,19 @@ let lexiconName: String = {
     return "words-en"
 }()
 let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "words-en"
+// --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
+// 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
+if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {
+    var rest = Array(CommandLine.arguments[(i + 1)...])
+    var report: String?
+    if CommandLine.arguments[i] == "--report", !rest.isEmpty { report = rest.removeFirst() }
+    if rest.isEmpty {
+        rest = [FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SwipeBoard/sessions").path]
+    }
+    try runReplay(paths: rest, reportPath: report)
+    exit(0)
+}
 if CommandLine.arguments.contains("--decoder") {
     try runDecoderEval(lexiconName: lexiconName)
     exit(0)

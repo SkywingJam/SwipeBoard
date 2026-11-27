@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let inputSource = InputSourceGuard()
     private var mouseMonitor: Any?
+    private var testBench: TestBenchWindow?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let languages = Self.loadLanguages()
@@ -43,6 +44,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = AXIsProcessTrustedWithOptions(opts)
 
         if CommandLine.arguments.contains("--show") { show() }
+        if CommandLine.arguments.contains("--test-bench") { openTestBench() }
+        if CommandLine.arguments.contains("--bench-selftest") {
+            openTestBench()
+            let view = panel.contentView as? KeyboardView
+            testBench?.runSelfTest(swipe: { view?.simulateSwipe(units: $0) }, done: { paths in
+                // 自检记录挪到 selftest 子文件夹，不和真人记录混在一起；清单写到固定位置，方便外部检查。
+                let dir = SessionRecorder.directory.appendingPathComponent("selftest", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let moved = paths.map { p -> String in
+                    let dest = dir.appendingPathComponent((p as NSString).lastPathComponent)
+                    try? FileManager.default.moveItem(at: URL(fileURLWithPath: p), to: dest)
+                    return dest.path
+                }
+                let out = dir.appendingPathComponent("selftest-done.txt")
+                try? moved.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
+            })
+        }
     }
 
     /// 英文必有；系统启用了“拼音 - 简体”且有拼音词表时，再加中文。
@@ -105,6 +123,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setPlacement(p)
     }
 
+    @objc func openTestBench() {
+        if testBench == nil {
+            testBench = TestBenchWindow(controller: controller,
+                                        showKeyboard: { [weak self] in
+                                            guard let self, !self.panel.isVisible else { return }
+                                            self.show()
+                                        },
+                                        panelSize: { [weak self] in self?.panel.frame.size ?? .zero })
+        }
+        testBench?.open()
+    }
+
     @objc func resetPlacement() {
         panel.setPlacement(KeyboardPanel.Placement())
     }
@@ -138,6 +168,9 @@ extension AppDelegate: NSMenuDelegate {
         let resetItem = NSMenuItem(title: "恢复默认大小和位置", action: #selector(resetPlacement), keyEquivalent: "")
         resetItem.target = self
         menu.addItem(resetItem)
+        let benchItem = NSMenuItem(title: "测试平台…", action: #selector(openTestBench), keyEquivalent: "")
+        benchItem.target = self
+        menu.addItem(benchItem)
         menu.addItem(.separator())
         if AXIsProcessTrusted() {
             menu.addItem(NSMenuItem(title: "辅助功能权限：已授权", action: nil, keyEquivalent: ""))

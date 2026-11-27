@@ -32,6 +32,17 @@ public struct Language {
     }
 }
 
+/// 输入过程中的事件，给测试平台记录用。
+public enum InputEvent {
+    /// 一次滑动：键盘坐标（键宽 = 1）、每个点距按下的毫秒数、识别出的候选、实际输出的文字。
+    case stroke(points: [CGPoint], times: [Double], language: String, candidates: [SwipeCandidate], committed: String?)
+    /// 点了一个键（point 是键盘坐标，可能为空）。
+    case tap(key: String, point: CGPoint?, language: String)
+    /// 点了第 index 个候选。
+    case pick(index: Int, text: String)
+    case language(String)
+}
+
 /// 键盘的输入逻辑，不依赖界面。
 ///
 /// 只知道自己打过的字，不读目标文本框的内容，所以“自动补空格”只根据自己的历史判断。
@@ -50,8 +61,13 @@ public final class InputController {
     public var onChange: (() -> Void)?
     /// 语言切换后调用，App 用它切换系统输入法。
     public var onLanguageChange: ((Language) -> Void)?
+    /// 每个输入事件都会调用，测试平台用它记录完整的输入过程。
+    public var onEvent: ((InputEvent) -> Void)?
+    /// 为 true 时只识别、不往外发字（采样模式用）。
+    public var suppressOutput = false
 
-    private let sink: TextSink
+    private let realSink: TextSink
+    private var sink: TextSink { suppressOutput ? NullSink.shared : realSink }
     /// 最近一次滑动插入的词（不含前面的空格）；之后打了别的字就清空。
     private var swipedWord: String?
     /// 上一个打出的字符不是空格，下一次滑动前要补空格。
@@ -60,7 +76,7 @@ public final class InputController {
 
     public init(sink: TextSink, languages: [Language]) {
         precondition(!languages.isEmpty)
-        self.sink = sink
+        self.realSink = sink
         self.languages = languages
     }
 
@@ -80,7 +96,19 @@ public final class InputController {
         return candidates[i]
     }
 
-    public func tap(_ key: Key, now: Date = Date()) {
+    /// 直接切到第 index 种语言（测试平台按题目切换）。
+    public func selectLanguage(_ index: Int) {
+        guard index < languages.count, index != languageIndex else { return }
+        languageIndex = index
+        clearSwipe()
+        lastWasWordChar = false
+        onLanguageChange?(language)
+        onEvent?(.language(language.label))
+        onChange?()
+    }
+
+    public func tap(_ key: Key, at point: CGPoint? = nil, now: Date = Date()) {
+        onEvent?(.tap(key: key.label, point: point, language: language.label))
         switch key.action {
         case .char(let c):
             let s = applyShift(String(c))
@@ -124,17 +152,19 @@ public final class InputController {
                 clearSwipe()
                 lastWasWordChar = false
                 onLanguageChange?(language)
+                onEvent?(.language(language.label))
             }
         }
         onChange?()
     }
 
-    /// 一次滑动结束。points 是键盘坐标（键宽 = 1）。
-    public func swipe(_ points: [CGPoint]) {
+    /// 一次滑动结束。points 是键盘坐标（键宽 = 1），times 是每个点距按下的毫秒数（可省略）。
+    public func swipe(_ points: [CGPoint], times: [Double] = []) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
         let info = language.recognizer.recognize(points, limit: 3)
         let found = info.map { english ? applyShift($0.text) : $0.text }
+        onEvent?(.stroke(points: points, times: times, language: language.label, candidates: info, committed: found.first))
         guard let top = found.first else { return }
         if language.kind == .english, swipedWord != nil || lastWasWordChar { sink.insert(" ") }
         sink.insert(top)
@@ -151,6 +181,7 @@ public final class InputController {
     public func pickCandidate(_ index: Int) {
         guard index < candidates.count, let current = swipedWord, index != selectedCandidate else { return }
         let word = candidates[index]
+        onEvent?(.pick(index: index, text: word))
         sink.deleteBackward(current.count)
         sink.insert(word)
         swipedWord = word
@@ -196,4 +227,12 @@ public final class InputController {
     private func consumeShift() {
         if shift == .once { shift = .off }
     }
+}
+
+/// 什么都不做的输出，采样模式用。
+final class NullSink: TextSink {
+    static let shared = NullSink()
+    func insert(_ text: String) {}
+    func deleteBackward(_ count: Int) {}
+    func pressReturn() {}
 }

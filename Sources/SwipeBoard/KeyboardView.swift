@@ -12,6 +12,8 @@ final class KeyboardView: NSView {
     private var isSwiping = false
     private var downUnit: CGPoint?
     private var swipeUnits: [CGPoint] = []
+    private var swipeTimes: [Double] = []
+    private var downTime = Date()
 
     /// 滑过多远（键宽）算滑动而不是点击。
     private let swipeThreshold: CGFloat = 0.6
@@ -237,6 +239,8 @@ final class KeyboardView: NSView {
         let up = toUnit(p)
         downUnit = up
         swipeUnits = [up]
+        downTime = Date()
+        swipeTimes = [0]
         pressedKey = up.y >= 0 ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         needsDisplay = true
     }
@@ -245,6 +249,7 @@ final class KeyboardView: NSView {
         guard let start = downUnit else { return }
         let up = toUnit(p)
         swipeUnits.append(up)
+        swipeTimes.append(Date().timeIntervalSince(downTime) * 1000)
         trail.append(p)
         if !isSwiping, controller.layer == .letters, pressedKey?.isLetter == true,
            up.distance(to: start) > swipeThreshold {
@@ -266,7 +271,7 @@ final class KeyboardView: NSView {
         }
         guard downUnit != nil else { return }
         if isSwiping {
-            controller.swipe(swipeUnits)
+            controller.swipe(swipeUnits, times: swipeTimes)
             return
         }
         trail = []
@@ -275,7 +280,7 @@ final class KeyboardView: NSView {
             for i in 0..<3 where candidateRect(i).contains(p) { controller.pickCandidate(i) }
             return
         }
-        if let key = pressedKey { controller.tap(key) }
+        if let key = pressedKey { controller.tap(key, at: toUnit(p)) }
     }
 
     /// 截图用：用一串键盘坐标模拟一次滑动。

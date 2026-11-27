@@ -1,0 +1,225 @@
+import Foundation
+import CoreGraphics
+import SwipeCore
+
+/// 测试平台记录下来的一笔。
+struct RecordedStroke {
+    let file: String
+    let language: String
+    let points: [CGPoint]
+    let times: [Double]
+    /// 采样模式下的正确答案；打字测试里为空。
+    let label: String?
+    /// 记录时识别出的候选（当时的算法）。
+    let recorded: [String]
+}
+
+struct RecordedSubmit {
+    let language: String
+    let target: String
+    let typed: String
+    let seconds: Double
+    let editDistance: Int
+}
+
+/// 读一个或多个 .jsonl 文件（或目录下的全部 .jsonl）。
+func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [RecordedSubmit], files: [String]) {
+    var files: [String] = []
+    for p in paths {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+        if isDir.boolValue {
+            let items = (try? FileManager.default.contentsOfDirectory(atPath: p)) ?? []
+            files += items.filter { $0.hasSuffix(".jsonl") }.sorted().map { (p as NSString).appendingPathComponent($0) }
+        } else {
+            files.append(p)
+        }
+    }
+    var strokes: [RecordedStroke] = []
+    var submits: [RecordedSubmit] = []
+    for f in files {
+        guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
+        var sessionLang = "EN"
+        for line in text.split(separator: "\n") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let type = obj["type"] as? String else { continue }
+            switch type {
+            case "session":
+                sessionLang = obj["language"] as? String ?? sessionLang
+            case "stroke":
+                let raw = obj["points"] as? [[Double]] ?? []
+                let cands = (obj["candidates"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+                strokes.append(RecordedStroke(
+                    file: (f as NSString).lastPathComponent,
+                    language: obj["language"] as? String ?? sessionLang,
+                    points: raw.map { CGPoint(x: $0[0], y: $0[1]) },
+                    times: raw.map { $0.count > 2 ? $0[2] : 0 },
+                    label: obj["label"] as? String,
+                    recorded: cands))
+            case "submit":
+                submits.append(RecordedSubmit(
+                    language: sessionLang,
+                    target: obj["target"] as? String ?? "",
+                    typed: obj["typed"] as? String ?? "",
+                    seconds: obj["seconds"] as? Double ?? 0,
+                    editDistance: obj["editDistance"] as? Int ?? 0))
+            default: break
+            }
+        }
+    }
+    return (strokes, submits, files)
+}
+
+/// 识别器：每种语言新旧各一个。
+struct Recognizers {
+    let decoder: [String: PathDecoder]
+    let old: [String: SwipeRecognizer]
+
+    static func load() throws -> Recognizers {
+        var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:]
+        for (lang, name, joiner) in [("EN", "words-en", " "), ("中", "pinyin-zh", "")] {
+            guard let url = Lexicon.url(named: name) else { continue }
+            let e = try Lexicon.loadEntries(from: url)
+            d[lang] = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: joiner)
+            o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
+        }
+        return Recognizers(decoder: d, old: o)
+    }
+}
+
+/// `swipecheck --replay <文件或目录>...`：用真实轨迹对比新旧算法。
+/// `swipecheck --report out.html <文件或目录>...`：另外生成一页 HTML 报告。
+func runReplay(paths: [String], reportPath: String?) throws {
+    let (strokes, submits, files) = loadSessions(paths)
+    print("读取 \(files.count) 个记录文件：\(strokes.count) 笔滑动，其中有正确答案的 \(strokes.filter { $0.label != nil }.count) 笔；\(submits.count) 条打字测试")
+    guard !files.isEmpty else { return }
+    let recs = try Recognizers.load()
+
+    var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []
+    for s in strokes {
+        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3).map(\.text) ?? []
+        let oldR: [String] = recs.old[s.language].map { r in
+            let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
+            return c.map(\.text)
+        } ?? []
+        rows.append((s, new, oldR))
+    }
+
+    for lang in ["EN", "中"] {
+        let labeled = rows.filter { $0.stroke.language == lang && $0.stroke.label != nil }
+        guard !labeled.isEmpty else { continue }
+        let n1 = labeled.filter { $0.new.first == $0.stroke.label }.count
+        let n3 = labeled.filter { $0.new.contains($0.stroke.label!) }.count
+        let o1 = labeled.filter { $0.old.first == $0.stroke.label }.count
+        let o3 = labeled.filter { $0.old.contains($0.stroke.label!) }.count
+        print("\n[\(lang)] 共 \(labeled.count) 笔有答案")
+        print("  新解码器：首选 \(n1)，前 3 \(n3)")
+        print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）")
+        for r in labeled where r.new.first != r.stroke.label {
+            print("  ✗ \(r.stroke.label!) → 新 \(r.new)  旧 \(r.old)")
+        }
+    }
+
+    if !submits.isEmpty {
+        print("\n[打字测试]")
+        for lang in ["EN", "中"] {
+            let s = submits.filter { $0.language == lang }
+            guard !s.isEmpty else { continue }
+            let chars = s.reduce(0) { $0 + $1.target.count }
+            let secs = s.reduce(0) { $0 + $1.seconds }
+            let errs = s.reduce(0) { $0 + $1.editDistance }
+            let perMin = Double(chars) / max(secs, 0.1) * 60
+            let speed = lang == "EN" ? String(format: "%.1f 词/分钟", perMin / 5) : String(format: "%.1f 字/分钟", perMin)
+            print("  \(lang)：\(s.count) 条，\(speed)，准确率 \(String(format: "%.0f%%", max(0, 1 - Double(errs) / Double(max(chars, 1))) * 100))")
+        }
+    }
+
+    if let out = reportPath {
+        try writeReport(rows: rows, submits: submits, files: files, to: out)
+        print("\n报告：\(out)")
+    }
+}
+
+// MARK: - HTML 报告
+
+private func esc(_ s: String) -> String {
+    s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+}
+
+/// 一笔的 SVG：键盘、用户轨迹（蓝）、正确答案的理想路线（橙虚线）。
+private func strokeSVG(_ s: RecordedStroke) -> String {
+    let u = 26.0
+    let w = KeyboardLayout.width * u, h = KeyboardLayout.rows * u
+    var svg = "<svg viewBox=\"-6 -6 \(w + 12) \(h + 12)\" width=\"\(Int(w + 12))\" height=\"\(Int(h + 12))\">"
+    for k in KeyboardLayout.keys(for: .letters) {
+        let r = k.frame
+        svg += "<rect x=\"\(r.minX * u + 1)\" y=\"\(r.minY * u + 1)\" width=\"\(r.width * u - 2)\" height=\"\(r.height * u - 2)\" rx=\"3\" class=\"key\"/>"
+        if k.isLetter {
+            svg += "<text x=\"\(r.midX * u)\" y=\"\(r.midY * u + 4)\" class=\"kl\">\(esc(k.label))</text>"
+        }
+    }
+    if let label = s.label {
+        let ideal = SwipeRecognizer.keyPath(for: label.replacingOccurrences(of: " ", with: ""))
+        if ideal.count > 1 {
+            svg += "<polyline class=\"ideal\" points=\"" + ideal.map { "\($0.x * u),\($0.y * u)" }.joined(separator: " ") + "\"/>"
+        }
+    }
+    if s.points.count > 1 {
+        svg += "<polyline class=\"path\" points=\"" + s.points.map { "\($0.x * u),\($0.y * u)" }.joined(separator: " ") + "\"/>"
+        let p0 = s.points[0]
+        svg += "<circle cx=\"\(p0.x * u)\" cy=\"\(p0.y * u)\" r=\"4\" class=\"start\"/>"
+    }
+    return svg + "</svg>"
+}
+
+private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [String])],
+                         submits: [RecordedSubmit], files: [String], to out: String) throws {
+    var html = """
+    <!doctype html><html lang="zh"><meta charset="utf-8"><title>SwipeBoard 测试报告</title>
+    <style>
+    body{font:15px -apple-system,"PingFang SC",sans-serif;margin:24px;background:#fafafa;color:#222}
+    h1{font-size:22px} h2{font-size:18px;margin-top:28px}
+    .grid{display:flex;flex-wrap:wrap;gap:14px}
+    .card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;width:290px}
+    .card.bad{border-color:#d33}
+    .key{fill:#eee;stroke:#ccc}.kl{font-size:11px;fill:#888;text-anchor:middle}
+    .path{fill:none;stroke:#1a73e8;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+    .ideal{fill:none;stroke:#f29900;stroke-width:1.5;stroke-dasharray:4 3}
+    .start{fill:#1a73e8}
+    .ok{color:#188038}.no{color:#d33}.dim{color:#777;font-size:13px}
+    table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:4px 8px;text-align:left}
+    </style>
+    <h1>SwipeBoard 测试报告</h1>
+    <p class="dim">来源：\(files.map { esc(($0 as NSString).lastPathComponent) }.joined(separator: "，"))<br>
+    蓝线：你的轨迹（圆点是起点）；橙色虚线：正确答案经过各键心的理想路线。“新”“旧”是用现在的算法重新识别的结果，“当时”是记录时显示的候选。</p>
+    """
+    if !submits.isEmpty {
+        html += "<h2>打字测试</h2><table><tr><th>题目</th><th>打出</th><th>用时</th><th>错</th></tr>"
+        for s in submits {
+            html += "<tr><td>\(esc(s.target))</td><td>\(esc(s.typed))</td><td>\(s.seconds) 秒</td><td>\(s.editDistance)</td></tr>"
+        }
+        html += "</table>"
+    }
+    for lang in ["EN", "中"] {
+        let rs = rows.filter { $0.stroke.language == lang }
+        guard !rs.isEmpty else { continue }
+        html += "<h2>\(lang == "EN" ? "英文" : "中文")滑动（\(rs.count) 笔）</h2><div class=\"grid\">"
+        for r in rs {
+            let ok = r.stroke.label.map { r.new.first == $0 }
+            let dur = r.stroke.times.last.map { String(format: "%.0f ms", $0) } ?? ""
+            html += "<div class=\"card\(ok == false ? " bad" : "")\">"
+            if let l = r.stroke.label {
+                html += "<div><b>\(esc(l))</b> <span class=\"\(ok == true ? "ok" : "no")\">\(ok == true ? "✓" : "✗")</span> <span class=\"dim\">\(dur)</span></div>"
+            } else {
+                html += "<div class=\"dim\">打字测试中的一笔 · \(dur)</div>"
+            }
+            html += strokeSVG(r.stroke)
+            html += "<div>新：\(esc(r.new.joined(separator: " / ")))</div>"
+            html += "<div class=\"dim\">旧：\(esc(r.old.joined(separator: " / ")))</div>"
+            html += "<div class=\"dim\">当时：\(esc(r.stroke.recorded.joined(separator: " / ")))</div></div>"
+        }
+        html += "</div>"
+    }
+    try html.write(toFile: out, atomically: true, encoding: .utf8)
+}
