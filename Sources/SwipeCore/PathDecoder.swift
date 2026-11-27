@@ -46,7 +46,7 @@ public final class PathDecoder: StrokeRecognizer {
         /// 轨迹偏离键间连线的权重（按点平均）。
         public var lineWeight: Double = 2.0
         /// 轨迹在两键之间往回走的距离的权重。防止来回折返的轨迹被当成一条直线。
-        public var backWeight: Double = 1.0
+        public var backWeight: Double = 2.0
         /// 词频权重。
         public var freqWeight: Double = 0.35
         /// 每多一个词的代价。

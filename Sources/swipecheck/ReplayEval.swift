@@ -88,6 +88,7 @@ struct Recognizers {
             // 调试：SWIPE_PAUSE_WEIGHT=0 关掉停顿判断，或试别的权重。
             if let w = ProcessInfo.processInfo.environment["SWIPE_PAUSE_WEIGHT"].flatMap(Double.init) { d[lang]?.params.pauseWeight = w }
             if let v = ProcessInfo.processInfo.environment["SWIPE_SAMPLES_PER_KEY"].flatMap(Double.init) { d[lang]?.params.samplesPerKey = v }
+            if let v = ProcessInfo.processInfo.environment["SWIPE_BACK_WEIGHT"].flatMap(Double.init) { d[lang]?.params.backWeight = v }
             o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
             v[lang] = Set(e.map(\.word))
         }
