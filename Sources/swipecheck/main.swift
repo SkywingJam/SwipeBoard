@@ -1,0 +1,163 @@
+import Foundation
+import CoreGraphics
+import SwipeCore
+
+// 用法：swift run -c release swipecheck [--eval-only]
+// 1. 输入逻辑的场景检查（失败则退出码 1）
+// 2. 识别器在合成轨迹上的准确率
+
+var failures = 0
+func check(_ cond: Bool, _ msg: String) {
+    if cond { print("  ok   \(msg)") } else { print("  FAIL \(msg)"); failures += 1 }
+}
+
+final class RecordingSink: TextSink {
+    var text = ""
+    func insert(_ s: String) { text += s }
+    func deleteBackward(_ n: Int) { text.removeLast(min(n, text.count)) }
+    func pressReturn() { text += "\n" }
+}
+
+guard let url = Lexicon.defaultURL() else { print("找不到 Resources/words-en.txt"); exit(1) }
+let lexicon = try Lexicon.load(from: url)
+let t0 = Date()
+let recognizer = SwipeRecognizer(lexicon: lexicon)
+print("词表 \(lexicon.count) 词，可滑动模板 \(recognizer.wordCount) 个，建模板 \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+
+func key(_ c: Character, _ layer: Layer = .letters) -> Key {
+    KeyboardLayout.keys(for: layer).first { $0.action == .char(c) }!
+}
+func special(_ a: KeyAction, _ layer: Layer = .letters) -> Key {
+    KeyboardLayout.keys(for: layer).first { $0.action == a }!
+}
+func idealPath(_ w: String) -> [CGPoint] { SwipeRecognizer.keyPath(for: w) }
+
+if CommandLine.arguments.contains("--tune") {
+    // 调参用另一组随机种子，评测（种子 42）不参与调参。
+    var trng = SeededRandom(seed: 7)
+    let ranked = lexicon.map(\.0).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+    let groups: [(Double, Range<Int>)] = [(0.5, 0..<1000), (0.3, 1000..<5000), (0.2, 5000..<ranked.count)]
+    var cases: [(weight: Double, word: String, feats: [SwipeRecognizer.Features])] = []
+    for (w, range) in groups {
+        for i in 0..<200 {
+            let word = ranked[Int.random(in: range, using: &trng)]
+            let noise = i % 2 == 0 ? 0.25 : 0.35
+            cases.append((w / 200, word, recognizer.features(SwipeSynth.path(for: word, noise: noise, rng: &trng))))
+        }
+    }
+    var results: [(Double, Double, String)] = []
+    for sl in [0.25, 0.35, 0.5, 0.7] {
+        for ss in [0.08, 0.12, 0.2] {
+            for fw in [0.4, 0.6, 0.9, 1.3] {
+                for ew in [3.0, 6.0, 10.0, 16.0] {
+                    for mw in [6.0, 15.0] {
+                        var p = SwipeRecognizer.Params()
+                        p.sigmaLocation = sl; p.sigmaShape = ss; p.freqWeight = fw; p.endWeight = ew; p.missWeight = mw
+                        recognizer.params = p
+                        var t1 = 0.0, t3 = 0.0
+                        for c in cases {
+                            let top = c.feats.map { ($0.word, recognizer.score($0)) }.sorted { $0.1 > $1.1 }.prefix(3).map(\.0)
+                            if top.first == c.word { t1 += c.weight }
+                            if top.contains(c.word) { t3 += c.weight }
+                        }
+                        results.append((t1, t3, "sigmaLocation \(sl) sigmaShape \(ss) freqWeight \(fw) endWeight \(ew) missWeight \(mw)"))
+                    }
+                }
+            }
+        }
+    }
+    for r in results.sorted(by: { $0.0 + 0.3 * $0.1 > $1.0 + 0.3 * $1.1 }).prefix(8) {
+        print(String(format: "top1 %.3f top3 %.3f  ", r.0, r.1) + r.2)
+    }
+    exit(0)
+}
+
+if !CommandLine.arguments.contains("--eval-only") {
+    print("\n[输入逻辑]")
+    do {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: recognizer)
+        c.swipe(idealPath("hello"))
+        check(sink.text == "hello", "第一次滑动不补空格：\(sink.text.debugDescription)")
+        c.swipe(idealPath("world"))
+        check(sink.text == "hello world", "连续滑动自动补空格：\(sink.text.debugDescription)")
+        let cands = c.candidates
+        check(cands.count >= 2, "有多个候选：\(cands)")
+        if cands.count >= 2 {
+            c.pickCandidate(1)
+            check(sink.text == "hello " + cands[1], "点候选词替换刚滑的词：\(sink.text.debugDescription)")
+        }
+        c.tap(special(.backspace))
+        check(sink.text == "hello ", "退格删掉整个滑出的词：\(sink.text.debugDescription)")
+        c.tap(special(.backspace))
+        check(sink.text == "hello", "之后退格只删一个字：\(sink.text.debugDescription)")
+        c.tap(key("s"))
+        c.swipe(idealPath("the"))
+        check(sink.text == "hellos the", "点了字母后滑动也补空格：\(sink.text.debugDescription)")
+        c.tap(special(.space))
+        c.swipe(idealPath("new"))
+        check(sink.text == "hellos the new", "空格后滑动不重复补空格：\(sink.text.debugDescription)")
+        c.tap(key("."))
+        check(sink.text == "hellos the new.", "滑完点标点直接贴在词后：\(sink.text.debugDescription)")
+    }
+    do {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: recognizer)
+        let t = Date()
+        c.tap(special(.shift), now: t)
+        c.swipe(idealPath("hello"))
+        check(sink.text == "Hello", "Shift 一次让滑出的词首字母大写：\(sink.text.debugDescription)")
+        c.tap(key("a"))
+        check(sink.text == "Hello a", "Shift 用过就恢复小写：\(sink.text.debugDescription)")
+        c.tap(special(.shift), now: t.addingTimeInterval(10))
+        c.tap(special(.shift), now: t.addingTimeInterval(10.2))
+        check(c.shift == .locked, "快速按两次 Shift 锁定大写")
+        c.tap(special(.space))
+        c.swipe(idealPath("world"))
+        check(sink.text.hasSuffix(" WORLD"), "锁定时整词大写：\(sink.text.debugDescription)")
+        c.tap(special(.toggleLayer))
+        check(c.layer == .symbols, "123 切到符号层")
+        c.tap(key("1", .symbols))
+        check(sink.text.hasSuffix("1"), "符号层输入数字")
+        c.tap(special(.enter, .symbols))
+        check(sink.text.hasSuffix("\n"), "回车")
+        c.tap(special(.globe, .symbols))
+        check(c.currentLanguage == "EN", "语言键在只有英文时保持 EN")
+    }
+    do {
+        // 坐标落在键之间或边缘时的命中。
+        check(KeyboardLayout.key(at: CGPoint(x: 0.5, y: 0.5), layer: .letters)?.label == "q", "命中 q")
+        check(KeyboardLayout.key(at: CGPoint(x: 9.9, y: 2.5), layer: .letters)?.action == .backspace, "命中退格")
+        check(KeyboardLayout.key(at: CGPoint(x: 0.2, y: 1.5), layer: .letters)?.label == "a", "a 行左侧空隙归到 a")
+    }
+}
+
+print("\n[识别准确率：合成轨迹]")
+print("说明：轨迹由程序生成（键心加噪声、段间弯曲），比真人轨迹规整，只能作为回归基准。")
+let ranked = lexicon.map(\.0).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+var rng = SeededRandom(seed: 42)
+let sets: [(String, [String])] = [
+    ("前 1000 常用词", (0..<300).map { _ in ranked[Int.random(in: 0..<1000, using: &rng)] }),
+    ("1000–5000 名", (0..<300).map { _ in ranked[Int.random(in: 1000..<5000, using: &rng)] }),
+    ("5000–20000 名", (0..<300).map { _ in ranked[Int.random(in: 5000..<ranked.count, using: &rng)] }),
+]
+for noise in [0.15, 0.25, 0.35] {
+    for (name, words) in sets {
+        var top1 = 0, top3 = 0
+        var misses: [String] = []
+        let start = Date()
+        for w in words {
+            let path = SwipeSynth.path(for: w, noise: noise, rng: &rng)
+            let r = recognizer.recognize(path).map(\.word)
+            if r.first == w { top1 += 1 } else if misses.count < 4 { misses.append("\(w)→\(r.first ?? "-")") }
+            if r.contains(w) { top3 += 1 }
+        }
+        let ms = Date().timeIntervalSince(start) * 1000 / Double(words.count)
+        print(String(format: "  噪声 %.2f  %@  top1 %3d%%  top3 %3d%%  每次 %.1f ms  例：%@",
+                     noise, name.padding(toLength: 14, withPad: " ", startingAt: 0),
+                     top1 * 100 / words.count, top3 * 100 / words.count, ms, misses.joined(separator: " ")))
+    }
+}
+
+print(failures == 0 ? "\n输入逻辑检查全部通过" : "\n输入逻辑检查失败 \(failures) 项")
+exit(failures == 0 ? 0 : 1)
