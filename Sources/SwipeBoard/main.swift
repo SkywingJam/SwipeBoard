@@ -97,6 +97,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
+        // 调试：--probe-fling <文件> 模拟两次拖动横条（带时间戳）：慢拖后停住再松手（不该收起），
+        // 快速往左甩（该收起到左边）。结果写到文件。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-fling"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                var log = ""
+                func drive(dx: CGFloat, duration: TimeInterval, steps: Int, holdBeforeRelease: TimeInterval) {
+                    let f = self.panel.frame
+                    let start = CGPoint(x: f.midX, y: f.maxY - 10)
+                    let t0 = ProcessInfo.processInfo.systemUptime
+                    self.panel.dragBegin(resize: false, at: start)
+                    for k in 1...steps {
+                        let s = CGFloat(k) / CGFloat(steps)
+                        self.panel.dragUpdate(to: CGPoint(x: start.x + dx * s, y: start.y), time: t0 + duration * Double(s))
+                    }
+                    self.panel.dragEnd(at: CGPoint(x: start.x + dx, y: start.y), time: t0 + duration + holdBeforeRelease)
+                }
+                drive(dx: -300, duration: 1.0, steps: 60, holdBeforeRelease: 0.2)
+                log += "慢拖 300pt（1 秒）后停 0.2 秒松手：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，状态 \(self.mode)，键盘可见 \(self.panel.isVisible)\n"
+                drive(dx: -200, duration: 0.1, steps: 8, holdBeforeRelease: 0.0)
+                log += "快甩 200pt（0.1 秒）立刻松手：速度 \(Int(self.panel.lastRelease?.v.dx ?? 0)) pt/s，状态 \(self.mode)，键盘可见 \(self.panel.isVisible)，小图标在 x=\(Int(self.dockIcon.frame.minX))\n"
+                try? log.write(toFile: out, atomically: true, encoding: .utf8)
+            }
+        }
         // 调试：--probe-gesture <文件> 3 秒后写出触控板设备数和收到的触点帧数。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]

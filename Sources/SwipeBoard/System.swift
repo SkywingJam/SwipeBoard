@@ -254,14 +254,25 @@ final class KeyboardPanel: NSPanel {
     var onDock: ((Edge, CGFloat) -> Void)?
     private var pendingDock: Edge?
 
+    /// 移动时最近的鼠标位置和时间（秒），用来算松手时的速度，判断是不是“甩出去”。
+    private var recent: [(p: CGPoint, t: TimeInterval)] = []
+    /// 最近一次松手时的速度和拖动距离（调试开关 --probe-fling 用）。
+    private(set) var lastRelease: (v: CGVector, moved: CGFloat)?
+    /// 甩出去的速度门槛（pt/秒）和最短拖动距离。
+    static let flingSpeed: CGFloat = 1500
+    static let flingMinDistance: CGFloat = 40
+
     func dragBegin(resize: Bool, at mouse: CGPoint) {
         drag = (resize, mouse, frame)
         pendingDock = nil
+        recent = [(mouse, ProcessInfo.processInfo.systemUptime)]
     }
 
     /// 移动：跟着鼠标走。缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。
-    func dragUpdate(to mouse: CGPoint) {
+    func dragUpdate(to mouse: CGPoint, time: TimeInterval) {
         guard let d = drag, let vf = screen?.visibleFrame else { return }
+        recent.append((mouse, time))
+        if recent.count > 12 { recent.removeFirst(recent.count - 12) }
         let dx = mouse.x - d.mouse.x, dy = mouse.y - d.mouse.y
         var f = d.frame
         if d.resize {
@@ -287,10 +298,34 @@ final class KeyboardPanel: NSPanel {
         setFrame(f.integral, display: true)
     }
 
-    func dragEnd() {
+    /// 松手前约 80 毫秒内的平均速度（pt/秒）。
+    private func releaseVelocity(at p: CGPoint, time: TimeInterval) -> CGVector {
+        let window = recent.filter { time - $0.t <= 0.08 }
+        guard let first = window.first ?? recent.last, time - first.t > 0.005 else { return .zero }
+        let dt = CGFloat(time - first.t)
+        return CGVector(dx: (p.x - first.p.x) / dt, dy: (p.y - first.p.y) / dt)
+    }
+
+    func dragEnd(at mouse: CGPoint, time: TimeInterval) {
         let start = drag?.frame
+        let startMouse = drag?.mouse
+        let wasMove = drag?.resize == false
         drag = nil
         alphaValue = 1
+        // 甩出去：松手时横向速度够快、主要是横向，就直接收起到那一侧，不用真的拖过边缘。
+        if wasMove, pendingDock == nil, let start, let startMouse {
+            let v = releaseVelocity(at: mouse, time: time)
+            let moved = hypot(mouse.x - startMouse.x, mouse.y - startMouse.y)
+            lastRelease = (v, moved)
+            if abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance {
+                // 用户要求：不做滑出和半透明动画，松手直接变成小图标。
+                let edge: Edge = v.dx < 0 ? .left : .right
+                let y = frame.midY
+                setFrame(start, display: false)
+                onDock?(edge, y)
+                return
+            }
+        }
         if let edge = pendingDock, let start {
             // 收起：位置回到拖动前（展开时用），不保存这次拖动。
             pendingDock = nil

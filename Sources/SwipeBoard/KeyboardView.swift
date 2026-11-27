@@ -303,13 +303,16 @@ final class KeyboardView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if windowDrag != nil { (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event)); return }
+        if windowDrag != nil {
+            (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event), time: event.timestamp)
+            return
+        }
         move(to: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseUp(with event: NSEvent) {
         if windowDrag != nil {
-            (window as? KeyboardPanel)?.dragEnd()
+            (window as? KeyboardPanel)?.dragEnd(at: screenPoint(event), time: event.timestamp)
             windowDrag = nil
             needsDisplay = true
             return
