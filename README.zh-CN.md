@@ -2,13 +2,13 @@
 
 [English](README.md) · **简体中文**
 
-**macOS 上的滑动输入键盘：Mac 接电视，坐在沙发上只用触控板打字。**
-
 <p align="center">
-  <img src="docs/images/keyboard-dark.png" width="720" alt="深色外观的 SwipeBoard，滑动 keyboard 的轨迹和候选">
+  <img src="docs/images/banner-zh.png" width="820" alt="SwipeBoard：Mac 接电视，坐在沙发上滑动打字">
 </p>
 
-屏幕上浮着一个大键盘。一笔滑过一个词的字母（按住拖动，或三指拖移），SwipeBoard 就把它打进最前面的 App。也可以直接点键。英文直接出单词；中文滑出拼音，交给 macOS 自带的拼音输入法转成汉字。
+**macOS 上的滑动输入键盘：Mac 接电视，坐在沙发上用触控板或鼠标打字。**
+
+屏幕上浮着一个大键盘。一笔滑过一个词的字母（用鼠标或触控板按住拖动，或三指拖移），SwipeBoard 就把它打进最前面的 App。也可以直接点键。英文直接出单词；中文滑出拼音，交给 macOS 自带的拼音输入法转成汉字。
 
 ## 亮点
 

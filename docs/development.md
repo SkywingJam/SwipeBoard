@@ -32,6 +32,10 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 发版：先跑 `perf-check`，再用 `gh release create v版本 dist/*.zip dist/*.sha256 --prerelease` 上传。
 - 打包标识 `local.swipeboard` 还是开发时起的名字；改名会让已有用户的设置（UserDefaults 按标识存）和辅助功能授权都失效，要改得在第一个正式版之前。
 
+## 更新配图
+
+`scripts/update-images.sh` 一键重新生成 `docs/images/` 的全部配图：横幅（中英）、浅色、中文、高对比几张离屏画，不需要屏幕和权限。加 `--with-screen` 再截一张“跟着输入框”的真实屏幕：会用 Brave 或 Chrome 打开一个演示页、临时启动键盘（`-followFocus YES` 只对这次运行生效），按 `SWIPEBOARD_FOCUSLOG` 记下的输入框和键盘位置算截图范围，只截这一块；要屏幕亮着、终端有屏幕录制权限。界面改了样子之后跑一遍再提交。
+
 ## 检查和评测（swipecheck）
 
 ```sh
@@ -150,6 +154,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | 环境变量 `SNAP_HOVER=hide\|grip\|undo\|mic`（配 `--snapshot`） | 截图里画指针停在这个按钮上的悬浮效果 |
 | 环境变量 `SNAP_BIGSCREEN=1`、`SNAP_HC=1`（配 `--snapshot`） | 截图用大屏模式（字号“大”），加 `SNAP_HC` 再开高对比；`SNAP_LIVE_TRAIL=1` 轨迹按滑动中的样子画（不变淡）。README 的配图（`docs/images/`）就是这样生成的 |
+| `--render-banner 文件 [--zh]` | 画横幅（1280×640，2 倍像素）：README 顶部用，也可以在仓库 Settings → Social preview 上传成社交预览图（只能网页上传）。键盘按方案 A 合成毛玻璃（背景虚化 28 pt、饱和度 ×1.7、再盖主题底色） |
 | `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |
 | 环境变量 `SWIPEBOARD_LANG=zh` / `en` | 强制界面语言（默认跟随系统首选语言：zh 开头用中文，其他用英文） |
 | 环境变量 `SWIPEBOARD_FAKE_UNTRUSTED=1` | 设置窗口按“未授权”显示，并像第一次运行一样自动打开（检查授权引导的样子） |

@@ -2,13 +2,13 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**A swipe keyboard for macOS, made for typing on a TV from the sofa with just a trackpad.**
-
 <p align="center">
-  <img src="docs/images/keyboard-dark.png" width="720" alt="SwipeBoard in dark mode, with the swipe trail for “keyboard” and its suggestions">
+  <img src="docs/images/banner.png" width="820" alt="SwipeBoard: swipe typing for a Mac on the TV, from the sofa">
 </p>
 
-A large keyboard floats on screen. Swipe across the letters of a word in one stroke (press and drag, or three-finger drag) and SwipeBoard types it into the app in front. You can also tap keys. English comes out as words; for Chinese you swipe Pinyin and macOS's own Pinyin input source turns it into characters.
+**A swipe keyboard for macOS, made for typing on a TV from the sofa, with a trackpad or a mouse.**
+
+A large keyboard floats on screen. Swipe across the letters of a word in one stroke (press and drag with a mouse or trackpad, or three-finger drag) and SwipeBoard types it into the app in front. You can also tap keys. English comes out as words; for Chinese you swipe Pinyin and macOS's own Pinyin input source turns it into characters.
 
 ## Highlights
 

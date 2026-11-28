@@ -36,10 +36,9 @@ struct KeyboardTheme: Equatable {
     let grip: NSColor
     let candidateText: NSColor
     let separator: NSColor
-    /// 选中的候选：文字颜色；有底色时文字放在一个圆角底色上（A）。
+    /// 选中的英文候选的文字颜色（不加底色，和中文的系统候选、拼音候选一样用强调色文字）。
     let selectedText: NSColor
-    let selectedPill: NSColor?
-    /// 选中的候选没有底色时（拼音候选、系统候选）用的强调色。
+    /// 系统候选、拼音候选里首选 / 选中的强调色。
     let accentText: NSColor
     let systemText: NSColor
     let systemNumber: NSColor
@@ -75,7 +74,7 @@ struct KeyboardTheme: Equatable {
         shiftOnFill: NSColor(white: 0.92, alpha: 1), shiftOnText: NSColor(white: 0.1, alpha: 1),
         pill: NSColor(white: 1, alpha: 0.28), grip: NSColor(white: 1, alpha: 0.5),
         candidateText: NSColor(white: 1, alpha: 0.85), separator: NSColor(white: 1, alpha: 0.15),
-        selectedText: .white, selectedPill: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
+        selectedText: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         accentText: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         systemText: NSColor(white: 1, alpha: 0.9), systemNumber: NSColor(white: 1, alpha: 0.45),
         subtext: NSColor(white: 1, alpha: 0.55),
@@ -100,7 +99,7 @@ struct KeyboardTheme: Equatable {
         shiftOnFill: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), shiftOnText: .white,
         pill: NSColor(white: 0, alpha: 0.2), grip: NSColor(white: 0, alpha: 0.5),
         candidateText: NSColor(srgbRed: 58 / 255, green: 58 / 255, blue: 60 / 255, alpha: 1), separator: NSColor(white: 0, alpha: 0.12),
-        selectedText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1), selectedPill: nil,
+        selectedText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         accentText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         systemText: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), systemNumber: NSColor(white: 0, alpha: 0.4),
         subtext: NSColor(white: 0, alpha: 0.5),
@@ -118,7 +117,7 @@ struct KeyboardTheme: Equatable {
             shiftOnFill: .white, shiftOnText: .black,
             pill: NSColor(white: 0.4, alpha: 1), grip: NSColor(white: 0.6, alpha: 1),
             candidateText: .white, separator: NSColor(white: 0.33, alpha: 1),
-            selectedText: yellow, selectedPill: nil, accentText: yellow,
+            selectedText: yellow, accentText: yellow,
             systemText: .white, systemNumber: NSColor(white: 1, alpha: 0.8), subtext: NSColor(white: 0.73, alpha: 1),
             trail: yellow.withAlphaComponent(0.9))
         t.opaquePanel = true

@@ -1086,12 +1086,22 @@ enum Snapshot {
     }
 
     static func run(path: String, word: String, chinese: Bool) -> Int32 {
+        guard let rep = keyboardImage(word: word, chinese: chinese) else { return 1 }
+        guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
+        do { try png.write(to: URL(fileURLWithPath: path)) } catch { print(error); return 1 }
+        print("已写入 \(path)")
+        return 0
+    }
+
+    /// 离屏画一张键盘（含一次模拟滑动），宽 width pt、2 倍像素。环境变量 SNAP_* 见下面。
+    static func keyboardImage(word: String, chinese: Bool, width w: CGFloat = 1200, background: Bool = true,
+                              style: ((NSColor, NSColor, CGFloat, CGFloat)) -> Void = { _ in }) -> NSBitmapImageRep? {
         let langs = AppDelegate.loadLanguages()
-        guard !langs.isEmpty else { return 1 }
+        guard !langs.isEmpty else { return nil }
         let sink = NullSink()
         let controller = InputController(sink: sink, languages: langs)
         if chinese {
-            guard langs.count > 1 else { print("没有中文（系统拼音未启用或缺词表）"); return 1 }
+            guard langs.count > 1 else { print("没有中文（系统拼音未启用或缺词表）"); return nil }
             controller.tap(KeyboardLayout.keys(for: .letters).first { $0.action == .globe }!)
         }
         let view = KeyboardView(controller: controller)
@@ -1103,7 +1113,6 @@ enum Snapshot {
             o.highContrast = env["SNAP_HC"] != nil
             view.bigScreen = o
         }
-        let w: CGFloat = 1200
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
         var rng = SeededRandom(seed: 3)
         view.simulateSwipe(units: SwipeSynth.path(for: word, noise: 0.2, rng: &rng))
@@ -1118,11 +1127,9 @@ enum Snapshot {
         // SNAP_HOVER=hide|grip|undo|mic：画指针停在这个按钮上的悬浮效果。
         if let h = ProcessInfo.processInfo.environment["SNAP_HOVER"] { view.setHoverForSnapshot(h) }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
-        guard let rep = view.snapshot() else { return 1 }
-        guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
-        do { try png.write(to: URL(fileURLWithPath: path)) } catch { print(error); return 1 }
-        print("已写入 \(path)")
-        return 0
+        let g = view.glassStyle
+        style((g.tint, g.border, g.borderWidth, g.radiusUnits))
+        return view.snapshot(background: background)
     }
 }
 
@@ -1447,6 +1454,11 @@ let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--bench-draw"), i + 1 < args.count {
     _ = NSApplication.shared
     exit(DrawBench.run(path: args[i + 1]))
+}
+// `SwipeBoard --render-banner out.png [--zh]`：画 README 顶部和 GitHub 社交预览用的横幅（1280×640，2 倍像素）。
+if let i = args.firstIndex(of: "--render-banner"), i + 1 < args.count {
+    _ = NSApplication.shared
+    exit(Banner.render(path: args[i + 1], chinese: args.contains("--zh")))
 }
 if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
     _ = NSApplication.shared

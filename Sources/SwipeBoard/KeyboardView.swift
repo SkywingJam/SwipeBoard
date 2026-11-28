@@ -424,11 +424,19 @@ final class KeyboardView: NSView {
     // 截图（cacheDisplay）不带毛玻璃和图层属性，截图时才自己填一个不透明的近似色。
     private var drawsBackground = false
 
-    /// 整块键盘的截图（带背景）：缩放时的快照、--snapshot 用。
-    func snapshot() -> NSBitmapImageRep? {
+    /// 整块键盘的截图：缩放时的快照、--snapshot 用。background 为 false 时不填底色（按键是半透明的，
+    /// 横幅自己在下面合成毛玻璃）。
+    func snapshot(background: Bool = true) -> NSBitmapImageRep? {
         guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
-        drawsBackground = true
-        defer { drawsBackground = false }
+        drawsBackground = background
+        // 不要底色时，窗口自己的毛玻璃层和底色层也藏起来（截图时它们会画成一整块不透明的灰）。
+        let layers = [glass, tintView]
+        let hidden = layers.map(\.isHidden)
+        if !background { layers.forEach { $0.isHidden = true } }
+        defer {
+            drawsBackground = false
+            zip(layers, hidden).forEach { $0.isHidden = $1 }
+        }
         cacheDisplay(in: bounds, to: rep)
         return rep
     }
@@ -657,6 +665,11 @@ final class KeyboardView: NSView {
     /// 累计画图耗时（秒），帧率探针用来区分卡顿是不是画图造成的。
     static var drawSeconds: CFTimeInterval = 0
     /// 其中顶层（拖动条、候选栏）的部分。
+    /// 横幅合成毛玻璃用：主题的底色、描边和圆角（键宽为单位）。
+    var glassStyle: (tint: NSColor, border: NSColor, borderWidth: CGFloat, radiusUnits: CGFloat) {
+        (theme.panelTint, theme.panelBorder, theme.panelBorderWidth, Self.windowRadiusUnits)
+    }
+
     static var topDrawSeconds: CFTimeInterval = 0
     /// 累计处理鼠标事件的耗时（秒，不含画图），帧率探针用。
     static var handlerSeconds: CFTimeInterval = 0
@@ -1140,17 +1153,8 @@ final class KeyboardView: NSView {
                 drawCentered(controller.label(at: i), attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.2), .foregroundColor: color.withAlphaComponent(0.75)],
                     in: top.remainder.offsetBy(dx: 0, dy: -u * 0.03))
-            } else if selected, let pillColor = theme.selectedPill {
-                // 选中的英文候选：白字放在蓝色圆角底上（方案 A）。
-                let str = NSAttributedString(string: cands[i], attributes: [
-                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: .semibold), .foregroundColor: theme.selectedText])
-                let sz = str.size()
-                let bg = CGRect(x: r.midX - sz.width / 2 - u * 0.2, y: r.midY - sz.height / 2 - u * 0.02,
-                                width: sz.width + u * 0.4, height: sz.height + u * 0.04)
-                pillColor.setFill()
-                NSBezierPath(roundedRect: bg, xRadius: u * 0.14, yRadius: u * 0.14).fill()
-                str.draw(at: CGPoint(x: r.midX - sz.width / 2, y: r.midY - sz.height / 2))
             } else {
+                // 选中的候选：系统蓝的文字（中英文一样，2026-11-28 用户定），不加底色。
                 drawCentered(cands[i], attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .semibold : .regular),
                     .foregroundColor: selected ? theme.selectedText : theme.candidateText], in: r)
