@@ -6,8 +6,12 @@ import ApplicationServices
 final class FocusFollower {
     /// 焦点换到了新的可输入元素。参数是它的位置信息。在主线程调用。
     var onFocus: ((FocusReader.Focus) -> Void)?
+    /// 焦点离开了可输入的元素（换到不能输入的元素、切到没有焦点元素的 App）。只在之前是可输入元素时通知一次。主线程。
+    var onBlur: (() -> Void)?
     /// 最近一次可输入元素的位置信息（显示键盘时用来直接放到附近）。
     private(set) var current: FocusReader.Focus?
+    /// 焦点现在是不是在可输入的元素上（换 App 时保留，用来判断“离开了输入框”）。
+    private(set) var editableFocus = false
 
     private var observer: AXObserver?
     private var observedPID: pid_t?
@@ -38,6 +42,7 @@ final class FocusFollower {
         activation = nil
         detach()
         current = nil
+        editableFocus = false
     }
 
     private func detach() {
@@ -63,20 +68,40 @@ final class FocusFollower {
             guard let refcon else { return }
             Unmanaged<FocusFollower>.fromOpaque(refcon).takeUnretainedValue().focusChanged(element)
         }
-        guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return }
+        guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { blurred(); return }
         let appEl = AXUIElementCreateApplication(pid)
         AXObserverAddNotification(obs, appEl, kAXFocusedUIElementChangedNotification as CFString, Unmanaged.passUnretained(self).toOpaque())
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
         observer = obs
         observedPID = pid
         // 切到这个 App 时它已经有焦点了（如切回正在写的文档）：当成一次焦点变化。
+        readFocused(appEl, pid: pid, attempt: 0)
+    }
+
+    /// 读 App 现在获得焦点的元素。刚启动的 App 窗口还没出来时读不到，窗口出来时系统也不一定发焦点通知，
+    /// 所以读不到时隔 0.3 秒再读，最多 3 次；都读不到算离开了输入框（如 Finder 桌面）。
+    private func readFocused(_ appEl: AXUIElement, pid: pid_t, attempt: Int) {
         queue.async { [weak self] in
             var v: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &v) == .success,
-                  let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
-            let el = v as! AXUIElement
-            DispatchQueue.main.async { self?.focusChanged(el) }
+            let ok = AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &v) == .success
+            let el = ok && v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID() ? (v as! AXUIElement) : nil
+            DispatchQueue.main.async {
+                guard let self, self.observedPID == pid else { return }
+                if let el { self.focusChanged(el); return }
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.readFocused(appEl, pid: pid, attempt: attempt + 1) }
+                } else {
+                    self.blurred()
+                }
+            }
         }
+    }
+
+    private func blurred() {
+        current = nil
+        guard editableFocus else { return }
+        editableFocus = false
+        onBlur?()
     }
 
     /// 焦点变了：在后台读元素的信息（辅助功能调用可能要等目标 App 几十毫秒，不能卡住键盘），读完回主线程。
@@ -90,7 +115,8 @@ final class FocusFollower {
             let info = FocusReader.info(of: element)
             DispatchQueue.main.async {
                 guard let self, mine == self.seq, pid == self.observedPID else { return }
-                guard info.editable else { self.current = nil; return }
+                guard info.editable else { self.blurred(); return }
+                self.editableFocus = true
                 self.current = info
                 self.onFocus?(info)
             }

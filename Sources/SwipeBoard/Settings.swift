@@ -125,8 +125,8 @@ struct SettingsView: View {
                 Toggle(tr("前台 App 全屏时自动隐藏", "Hide while the front app is full screen"), isOn: $model.autoHide)
                 Toggle(isOn: $model.followFocus) {
                     Text(tr("跟着输入框", "Follow the text field"))
-                    Text(tr("点进文本框时自动弹出键盘，放在它旁边（不盖住它）。关掉时键盘固定在设好的位置。Chrome 和 Electron 应用（如 VS Code）会因此打开辅助功能支持，VS Code 可能提示“检测到屏幕阅读器”。",
-                            "Show the keyboard when you click into a text field and place it next to the field without covering it. When off, the keyboard stays where you put it. Chrome and Electron apps (such as VS Code) turn on their accessibility support for this; VS Code may say it detected a screen reader."))
+                    Text(tr("点进文本框时自动弹出键盘，放在它旁边（不盖住它），离开输入框后自动隐藏。关掉时键盘固定在设好的位置。Chrome 和 Electron 应用（如 VS Code）会因此打开辅助功能支持，VS Code 可能提示“检测到屏幕阅读器”。",
+                            "Show the keyboard when you click into a text field, place it next to the field without covering it, and hide it when you leave the field. When off, the keyboard stays where you put it. Chrome and Electron apps (such as VS Code) turn on their accessibility support for this; VS Code may say it detected a screen reader."))
                 }
                 Picker(tr("语音输入（候选栏的 🎤）", "Voice input (🎤 in the candidate bar)"), selection: $model.dictationEngine) {
                     ForEach(Dictation.Engine.allCases, id: \.self) { e in

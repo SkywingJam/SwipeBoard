@@ -168,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         fullscreen.start()
         focusFollower.onFocus = { [weak self] _ in self?.focusMoved() }
+        focusFollower.onBlur = { [weak self] in self?.focusLeft() }
         focusFollower.enabled = followFocus
         setUpStatusItem()
 
@@ -710,9 +711,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         apply()
     }
 
+    /// 跟着输入框：焦点离开输入框 0.4 秒后还没回到输入框，就隐藏键盘（焦点在地址栏和下拉建议之间这类一闪而过的不算）。
+    /// 只在之前焦点在输入框里时才会触发：手动呼出键盘、当时不在输入框里的，不会被藏。收起成小图标、全屏藏起来时不动。
+    private var blurWork: DispatchWorkItem?
+    private func focusLeft() {
+        blurWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.followFocus, self.mode == .shown, !self.focusFollower.editableFocus else { return }
+            // 正按着鼠标（滑动、拖动键盘中）：等松开再说。
+            if NSEvent.pressedMouseButtons != 0 { self.focusLeft(); return }
+            self.focusLog("离开输入框，隐藏")
+            self.hide()
+        }
+        blurWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    private func focusLog(_ line: String) {
+        guard let path = ProcessInfo.processInfo.environment["SWIPEBOARD_FOCUSLOG"] else { return }
+        let text = line + "\n"
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+        else { try? text.write(toFile: path, atomically: true, encoding: .utf8) }
+    }
+
     /// 跟着输入框：焦点换到新的输入框。键盘隐藏着就弹出来，显示着就挪过去；收起成小图标、全屏藏起来时不动。
     private func focusMoved() {
         // 读不到该躲开的位置（如 Chrome 报的整个网页区域）：不弹出也不挪，免得键盘跳回平常的位置再跳回来。
+        blurWork?.cancel()
         guard followFocus, !suppressedByFullscreen, let f = focusFollower.current,
               f.target(in: (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero) != nil else { return }
         controller.breakContext()
@@ -733,11 +758,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         // 调试：SWIPEBOARD_FOCUSLOG=文件 记下每次焦点变化后键盘的位置，和有没有盖住光标 / 输入框。
         if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_FOCUSLOG"], let f = focusFollower.current {
             let t = f.target(in: panel.screen?.visibleFrame ?? .zero)
-            let line = "\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") \(f.role) 光标 \(f.caret.map { NSStringFromRect($0) } ?? "-") "
+            _ = path
+            focusLog("\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") \(f.role) 光标 \(f.caret.map { NSStringFromRect($0) } ?? "-") "
                 + "输入框 \(f.field.map { NSStringFromRect($0) } ?? "-") 键盘 \(NSStringFromRect(panel.frame)) 可见 \(panel.isVisible) "
-                + "盖住 \(t.map { panel.frame.intersects($0) } ?? false)\n"
-            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
-            else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
+                + "盖住 \(t.map { panel.frame.intersects($0) } ?? false)")
         }
     }
 
