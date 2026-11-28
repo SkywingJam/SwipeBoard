@@ -18,8 +18,19 @@ func runPerf(jsonPath: String?) throws {
     m["footprint_mb"] = physFootprintMB()
 
     for (lang, decoder, name, joiner) in [("en", en, "words-en", " "), ("zh", zh, "pinyin-zh", "")] {
-        let entries = try Lexicon.load(from: Lexicon.url(named: name)!)
-        let words = entries.prefix(5000).map(\.0).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+        // 合成集抽样用的词单固定在 perf/synthetic-words-*.txt（第一次运行时从当时词表的前 5000 个生成）：
+        // 以前每次从当前词表抽，改词表就换了一批样本，前后数字不能比（2026-11-28 清理缩写时 75.0% → 69.3% 就是这样）。
+        // 词单里的词后来从词表删掉了，就会认不出来，算错（删词的真实代价）。
+        let frozen = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../perf/synthetic-words-\(lang).txt").standardizedFileURL
+        let words: [String]
+        if let text = try? String(contentsOf: frozen, encoding: .utf8) {
+            words = text.split(separator: "\n").map(String.init)
+        } else {
+            let entries = try Lexicon.load(from: Lexicon.url(named: name)!)
+            words = entries.prefix(5000).map(\.0).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+            try words.joined(separator: "\n").write(to: frozen, atomically: true, encoding: .utf8)
+        }
         let common = Array(words.prefix(300))
         var rng = SeededRandom(seed: lang == "en" ? 101 : 202)
         var cases: [(String, [CGPoint], [Double])] = []
