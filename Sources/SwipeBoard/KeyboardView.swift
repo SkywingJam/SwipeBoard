@@ -58,9 +58,17 @@ final class KeyboardView: NSView {
             else if hoverKey == nil, let p = hoverPoint { hoverKey = hoverKeyAt(p) }
             if !bigScreen.liveTopOn { setBubble(nil) }
             applyTheme()
+            if bigScreen.effectiveFontScale != oldValue.effectiveFontScale {
+                // 字号变了：所有画好的图都作废。
+                releaseCaches()
+                redrawAll()
+            }
             syncKeys()
         }
     }
+
+    /// 文字放大倍数（大屏模式的“字号”）。
+    private var fontScale: CGFloat { bigScreen.effectiveFontScale }
 
     /// 最底下的毛玻璃，和盖在上面的底色、内描边。
     private let glass = GlassView()
@@ -135,7 +143,7 @@ final class KeyboardView: NSView {
             let t0 = CACurrentMediaTime()
             defer { Self.topDrawSeconds += CACurrentMediaTime() - t0 }
             self.drawHandles(self.unit)
-            self.drawCandidates(self.unit)
+            self.drawCandidates(self.unit * self.fontScale)
         }
         v.name = "顶层"
         return v
@@ -247,7 +255,7 @@ final class KeyboardView: NSView {
         if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawHandles(self.unit)
-            self.drawCandidates(self.unit)
+            self.drawCandidates(self.unit * self.fontScale)
             self.drawKeys(in: r, look: self.currentLook, live: true)
             self.trailView.draw(r)
             if let b = self.bubbleText { self.drawBubble(b, at: self.bubbleRect) }
@@ -569,7 +577,7 @@ final class KeyboardView: NSView {
                 t.liftFill.setFill()
                 NSBezierPath(roundedRect: lr, xRadius: lradius, yRadius: lradius).fill()
                 NSGraphicsContext.restoreGraphicsState()
-                drawLabel(for: key, in: lr, u: u * Self.liftScale, look: look, live: false, color: t.liftText, weight: .semibold)
+                drawLabel(for: key, in: lr, u: u * Self.liftScale * fontScale, look: look, live: false, color: t.liftText, weight: .semibold)
                 if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
                 return
             }
@@ -578,14 +586,14 @@ final class KeyboardView: NSView {
                 fill.setFill()
                 let big = r.insetBy(dx: -1, dy: -1)
                 NSBezierPath(roundedRect: big, xRadius: radius + 1, yRadius: radius + 1).fill()
-                drawLabel(for: key, in: r, u: u, look: look, live: true, color: .white)
+                drawLabel(for: key, in: r, u: u * fontScale, look: look, live: true, color: .white)
                 return
             }
             if let solid = t.pressedSolid {
                 // 键是不透明的（高对比）：整键换颜色。
                 solid.fill.setFill()
                 NSBezierPath(roundedRect: r.insetBy(dx: -1, dy: -1), xRadius: radius + 1, yRadius: radius + 1).fill()
-                drawLabel(for: key, in: r, u: u, look: look, live: false, color: solid.text)
+                drawLabel(for: key, in: r, u: u * fontScale, look: look, live: false, color: solid.text)
                 return
             }
             t.pressedOverlay.setFill()
@@ -597,7 +605,7 @@ final class KeyboardView: NSView {
         let isSpecial = !(key.isLetter || key.action == .space)
         let fill = shiftOn ? t.shiftOnFill : (isSpecial ? t.fnFill : t.keyFill)
         drawKeyBase(in: r, radius: radius, fill: fill, border: isSpecial ? t.fnBorder : t.keyBorder, u: u)
-        drawLabel(for: key, in: r, u: u, look: look, live: false,
+        drawLabel(for: key, in: r, u: u * fontScale, look: look, live: false,
                   color: shiftOn ? t.shiftOnText : (isSpecial ? (t.fnText ?? t.keyText) : t.keyText))
     }
 
@@ -707,7 +715,7 @@ final class KeyboardView: NSView {
     }()
 
     private var bubbleAttrs: [NSAttributedString.Key: Any] {
-        [.font: NSFont.systemFont(ofSize: unit * 0.34, weight: theme.labelWeight == .bold ? .heavy : .semibold), .foregroundColor: theme.bubbleText]
+        [.font: NSFont.systemFont(ofSize: unit * 0.34 * fontScale, weight: theme.labelWeight == .bold ? .heavy : .semibold), .foregroundColor: theme.bubbleText]
     }
 
     /// 气泡的范围：文字加内边距，底边在指针上方 0.62 个键宽，左右不出键盘。

@@ -210,13 +210,22 @@ final class KeyboardPanel: NSPanel {
         /// 底边离屏幕底部的距离占屏幕高度的比例。
         var bottom: Double = 0.02
 
-        static let defaultsKey = "panelPlacement"
-        static let minWidthPoints: CGFloat = 420
-        static let presets: [(String, Double)] = [("小", 0.4), ("中", 0.5), ("大", 0.62), ("特大", 0.8)]
+        /// 普通模式和大屏模式各记一份位置和大小（大屏模式默认大一些）。
+        static var bigScreen = false
+        static var defaultsKey: String { bigScreen ? "panelPlacementBig" : "panelPlacement" }
+        static let minWidthPoints: CGFloat = 360
+        /// 菜单里的大小预设（占屏幕宽度的比例）。
+        static let presets: [Double] = [0.25, 0.3, 0.35, 0.4, 0.5, 0.62, 0.8]
+        /// 默认大小：普通模式 35%（桌面显示器上约 670 pt），大屏模式 62%（电视）。
+        static var standard: Placement {
+            var p = Placement()
+            p.width = bigScreen ? 0.62 : 0.35
+            return p
+        }
 
         static func load() -> Placement {
             guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-                  let p = try? JSONDecoder().decode(Placement.self, from: data) else { return Placement() }
+                  let p = try? JSONDecoder().decode(Placement.self, from: data) else { return standard }
             return p
         }
 
@@ -226,6 +235,14 @@ final class KeyboardPanel: NSPanel {
     }
 
     private(set) var placement = Placement.load()
+
+    /// 进出大屏模式：换成那个模式记下的位置和大小。
+    func switchPlacement(bigScreen: Bool) {
+        guard Placement.bigScreen != bigScreen else { return }
+        Placement.bigScreen = bigScreen
+        placement = Placement.load()
+        if isVisible { placeOnCurrentScreen() }
+    }
     private var drag: (resize: Bool, mouse: CGPoint, frame: CGRect)?
 
     private var currentVisibleFrame: CGRect? {

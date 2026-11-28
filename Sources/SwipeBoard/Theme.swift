@@ -141,12 +141,18 @@ struct BigScreenOptions: Equatable {
     var liveTop = true
     /// 高对比风格（C）。
     var highContrast = false
+    /// 字号：按键文字、候选栏、实时首选的放大倍数。
+    var fontScale = 1.15
+    static let fontScales: [(String, Double)] = [("标准", 1.0), ("大（默认）", 1.15), ("特大", 1.3)]
+    /// 实际用的字号倍数（大屏模式关着时是 1）。
+    var effectiveFontScale: CGFloat { enabled ? CGFloat(fontScale) : 1 }
 
     var focusOn: Bool { enabled && focus }
     var liveTopOn: Bool { enabled && liveTop }
     var highContrastOn: Bool { enabled && highContrast }
 
-    private static let keys = (enabled: "bigScreen", focus: "bigScreenFocus", liveTop: "bigScreenLiveTop", highContrast: "bigScreenHighContrast")
+    private static let keys = (enabled: "bigScreen", focus: "bigScreenFocus", liveTop: "bigScreenLiveTop", highContrast: "bigScreenHighContrast",
+                               fontScale: "bigScreenFontScale")
 
     static func load() -> BigScreenOptions {
         let d = UserDefaults.standard
@@ -155,6 +161,7 @@ struct BigScreenOptions: Equatable {
         if d.object(forKey: keys.focus) != nil { o.focus = d.bool(forKey: keys.focus) }
         if d.object(forKey: keys.liveTop) != nil { o.liveTop = d.bool(forKey: keys.liveTop) }
         o.highContrast = d.bool(forKey: keys.highContrast)
+        if d.object(forKey: keys.fontScale) != nil { o.fontScale = d.double(forKey: keys.fontScale) }
         return o
     }
 
@@ -164,6 +171,7 @@ struct BigScreenOptions: Equatable {
         d.set(focus, forKey: Self.keys.focus)
         d.set(liveTop, forKey: Self.keys.liveTop)
         d.set(highContrast, forKey: Self.keys.highContrast)
+        d.set(fontScale, forKey: Self.keys.fontScale)
     }
 }
 

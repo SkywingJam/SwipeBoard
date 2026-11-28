@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
         view.bigScreen = BigScreenOptions.load()
+        // 普通模式和大屏模式各记一份大小和位置，面板按当前模式读。
+        KeyboardPanel.Placement.bigScreen = view.bigScreen.enabled
         controller.onChange = { [weak view] in view?.needsDisplay = true }
         controller.onLanguageChange = { [weak self] lang in
             // 切换系统输入法在主线程上要 10–20 ms（接口只能在主线程调用），先让键盘画完新的语言标签，过一帧再切，
@@ -601,10 +603,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleBigScreen(_ sender: NSMenuItem) {
         var o = panel.keyboardView.bigScreen
         switch sender.tag {
-        case 0: o.enabled.toggle()
+        case 0:
+            o.enabled.toggle()
+            panel.switchPlacement(bigScreen: o.enabled)
         case 1: o.focus.toggle()
         case 2: o.liveTop.toggle()
-        default: o.highContrast.toggle()
+        case 3: o.highContrast.toggle()
+        default: o.fontScale = BigScreenOptions.fontScales[sender.tag - 10].1
         }
         o.save()
         panel.keyboardView.bigScreen = o
@@ -618,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func pickSize(_ sender: NSMenuItem) {
         var p = panel.placement
-        p.width = KeyboardPanel.Placement.presets[sender.tag].1
+        p.width = KeyboardPanel.Placement.presets[sender.tag]
         panel.setPlacement(p)
     }
 
@@ -635,7 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func resetPlacement() {
-        panel.setPlacement(KeyboardPanel.Placement())
+        panel.setPlacement(KeyboardPanel.Placement.standard)
     }
 
     @objc func openAccessibilitySettings() {
@@ -697,15 +702,28 @@ extension AppDelegate: NSMenuDelegate {
             item.state = on ? .on : .off
             menu.addItem(item)
         }
+        let fontItem = NSMenuItem(title: "字号", action: nil, keyEquivalent: "")
+        fontItem.indentationLevel = 1
+        let fontMenu = NSMenu()
+        for (i, (name, scale)) in BigScreenOptions.fontScales.enumerated() {
+            let item = NSMenuItem(title: name, action: big.enabled ? #selector(toggleBigScreen(_:)) : nil, keyEquivalent: "")
+            item.target = self
+            item.tag = 10 + i
+            item.state = abs(big.fontScale - scale) < 0.001 ? .on : .off
+            fontMenu.addItem(item)
+        }
+        fontItem.submenu = fontMenu
+        menu.addItem(fontItem)
 
         let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
         let current = panel.placement.width
         for (i, preset) in KeyboardPanel.Placement.presets.enumerated() {
-            let item = NSMenuItem(title: "\(preset.0)（屏幕宽度 \(Int(preset.1 * 100))%）", action: #selector(pickSize(_:)), keyEquivalent: "")
+            let def = abs(KeyboardPanel.Placement.standard.width - preset) < 0.001 ? "（默认）" : ""
+            let item = NSMenuItem(title: "屏幕宽度 \(Int((preset * 100).rounded()))%\(def)", action: #selector(pickSize(_:)), keyEquivalent: "")
             item.target = self
             item.tag = i
-            item.state = abs(current - preset.1) < 0.01 ? .on : .off
+            item.state = abs(current - preset) < 0.01 ? .on : .off
             sizeMenu.addItem(item)
         }
         sizeItem.submenu = sizeMenu
