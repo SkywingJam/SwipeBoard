@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
         controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
+        view.bigScreen = BigScreenOptions.load()
         controller.onChange = { [weak view] in view?.needsDisplay = true }
         controller.onLanguageChange = { [weak self] lang in
             // 切换系统输入法在主线程上要 10–20 ms（接口只能在主线程调用），先让键盘画完新的语言标签，过一帧再切，
@@ -352,6 +353,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 调试：--probe-big <标记文件> 检查大屏模式（要先在菜单或设置里打开）：启动 2 秒后鼠标停在 g 上（浮起），
+        // 写标记“hover”；2 秒后按住从 w 滑向 t，途中停住，写“swipe”（实时首选气泡）；再 2 秒后松手，写“done”。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-big"), i + 1 < CommandLine.arguments.count {
+            let marker = CommandLine.arguments[i + 1]
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                let view = panel.keyboardView
+                func pt(_ c: String) -> CGPoint { view.eventPoint(forUnit: KeyboardLayout.keys(for: .letters).first { $0.label == c }!.center)! }
+                func mark(_ s: String) { try? s.write(toFile: marker, atomically: true, encoding: .utf8) }
+                let g = pt("g"), w = pt("w"), e = pt("e"), a = pt("a"), t = pt("t")
+                DispatchQueue.global().async {
+                    func post(_ type: CGEventType, _ p: CGPoint) {
+                        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                    func glide(_ type: CGEventType, _ a: CGPoint, _ b: CGPoint) {
+                        for k in 1...20 { post(type, CGPoint(x: a.x + (b.x - a.x) * CGFloat(k) / 20, y: a.y + (b.y - a.y) * CGFloat(k) / 20)); usleep(10_000) }
+                    }
+                    glide(.mouseMoved, CGPoint(x: g.x - 120, y: g.y), g)
+                    usleep(500_000); mark("hover"); usleep(2_000_000)
+                    post(.mouseMoved, w); usleep(50_000); post(.leftMouseDown, w)
+                    glide(.leftMouseDragged, w, e); glide(.leftMouseDragged, e, a); glide(.leftMouseDragged, a, t)
+                    usleep(600_000); mark("swipe"); usleep(2_000_000)
+                    post(.leftMouseUp, t)
+                    usleep(500_000); mark("done")
+                }
+            }
+        }
         // 调试：--probe-theme 启动 2 秒后把本程序的外观从深色换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换。
         if CommandLine.arguments.contains("--probe-theme") {
             NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -570,6 +598,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func toggleBigScreen(_ sender: NSMenuItem) {
+        var o = panel.keyboardView.bigScreen
+        switch sender.tag {
+        case 0: o.enabled.toggle()
+        case 1: o.focus.toggle()
+        case 2: o.liveTop.toggle()
+        default: o.highContrast.toggle()
+        }
+        o.save()
+        panel.keyboardView.bigScreen = o
+    }
+
     @objc func toggleAutoHide() {
         autoHideInFullscreen.toggle()
         suppressedByFullscreen = fullscreen.isFullscreen && autoHideInFullscreen && mode != .hidden
@@ -641,6 +681,22 @@ extension AppDelegate: NSMenuDelegate {
         fsItem.state = autoHideInFullscreen ? .on : .off
         menu.addItem(fsItem)
         menu.addItem(NSMenuItem(title: "把键盘拖出屏幕左右边缘可收起成小图标", action: nil, keyEquivalent: ""))
+
+        // 大屏模式：为电视做的提示，打开后里面各项按默认值（浮起、实时首选开，高对比关）。
+        let big = panel.keyboardView.bigScreen
+        let bigItem = NSMenuItem(title: "大屏模式", action: #selector(toggleBigScreen(_:)), keyEquivalent: "")
+        bigItem.target = self
+        bigItem.tag = 0
+        bigItem.state = big.enabled ? .on : .off
+        menu.addItem(bigItem)
+        for (tag, title, on) in [(1, "光标所在的键浮起", big.focus), (2, "滑动时显示实时首选", big.liveTop), (3, "高对比", big.highContrast)] {
+            let item = NSMenuItem(title: title, action: big.enabled ? #selector(toggleBigScreen(_:)) : nil, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            item.indentationLevel = 1
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
 
         let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
@@ -794,6 +850,7 @@ final class FrameRecorder: NSObject {
 /// - draw_tap：点一个键，按下和松开各算一次。
 /// - draw_toggle：切换大小写、符号层、语言后松开的那一次（按键底图已提前画好）。
 /// - draw_release：滑动松手那一次，加上识别结果回来、候选栏出新候选那一次，取较大的。
+/// - draw_big：大屏模式（浮起、实时首选，含高对比）下鼠标移动、滑动、气泡换字、点键、切换。
 /// - draw_full：整块重画（第一次显示、缩放松手，没有缓存时）：顶层和按键底图各画一张。
 /// - draw_stale_px：每个操作之后，把各层图层里的图拼起来，和按现在的状态整块现画的比较，最多有几个像素不同；
 ///   另外把键盘切到每种样子，比较缓存的按键底图和现画的。不是 0 说明有该更新的没更新。
@@ -918,6 +975,71 @@ enum DrawBench {
         print("按键底图缓存检查了 \(checkedLooks) 种样子")
         if checkedLooks < 5 { stale = max(stale, 1); staleAt = "按键底图缓存检查不到 5 种样子" }
 
+        // 大屏模式：浮起、实时首选；再加高对比。
+        var previews: [(work: () -> (text: String, hint: String?)?, done: ((text: String, hint: String?)?) -> Void)] = []
+        view.runPreview = { work, done in previews.append((work, done)) }
+        /// 实时首选算完（识别本身在后台，不计时；气泡出现、换字计时）。
+        func finishPreviews() -> Double {
+            var total = 0.0
+            while !previews.isEmpty {
+                let p = previews.removeFirst()
+                let r = p.work()
+                total += step { p.done(r) }
+            }
+            return total
+        }
+        var big: [Double] = []
+        var bubbleTexts: Set<String> = []
+        for contrast in [false, true] {
+            var o = BigScreenOptions()
+            o.enabled = true
+            o.highContrast = contrast
+            view.bigScreen = o
+            view.commitForBench()
+            view.prewarmKeysForBench(scale: 1)
+            let tag = contrast ? "高对比" : "大屏"
+            // 鼠标划过第二排。
+            for c in "asdfghjkl" {
+                guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
+                big.append(step { view.hoverForBench(unit: k.center) })
+                check("\(tag)：鼠标移到 \(c)")
+            }
+            // 带实时首选的滑动。
+            let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
+            _ = step { view.beginForBench(units: units) }
+            for (k, p) in units.dropFirst().enumerated() {
+                big.append(step { view.moveForBench(unit: p) })
+                if k % 4 == 0 {
+                    big.append(finishPreviews())
+                    check("\(tag)：滑动中（实时首选）")
+                    bubbleTexts.insert(view.bubbleTextForBench ?? "-")
+                }
+            }
+            _ = step { view.endForBench(unit: units.last!) }
+            _ = finishPreviews()
+            check("\(tag)：滑动松手")
+            _ = finishRecognition()
+            check("\(tag)：识别结果出来")
+            // 点键、切换。
+            for c in "qwe" {
+                guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
+                big.append(step { view.beginForBench(units: [k.center]) }); check("\(tag)：按下 \(c)")
+                big.append(step { view.endForBench(unit: k.center) }); check("\(tag)：松开 \(c)")
+            }
+            for a in [KeyAction.shift, .toggleLayer, .toggleLayer] {
+                let k = center(a)
+                _ = step { view.beginForBench(units: [k]) }
+                big.append(step { view.endForBench(unit: k) })
+                check("\(tag)：切换")
+            }
+        }
+        view.bigScreen = BigScreenOptions()
+        view.commitForBench()
+        check("关掉大屏模式")
+        print("实时首选出现过：\(bubbleTexts.sorted())")
+        // 气泡至少要换过一次字，“换字后重画”才算检查到。
+        if bubbleTexts.subtracting(["-"]).count < 2 { stale = max(stale, 1); staleAt = "实时首选没有换过字，检查不到换字后的重画" }
+
         var full: [Double] = []
         for _ in 0..<5 { full.append(view.fullRenderForBench()) }
 
@@ -925,7 +1047,7 @@ enum DrawBench {
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
             "draw_tap_p95_ms": q(tap, 0.95), "draw_toggle_p95_ms": q(toggle, 0.95), "draw_release_p95_ms": q(release, 0.95),
-            "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale),
+            "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
         ]
         print(out)
         if stale > 0 { print("漏画最多的一步：\(staleAt)") }

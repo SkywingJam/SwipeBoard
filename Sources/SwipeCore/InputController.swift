@@ -223,6 +223,28 @@ public final class InputController {
         }
     }
 
+    /// 滑动途中的实时首选（大屏模式）：返回一个可以在后台线程跑的识别，结果是“如果现在松手会出的首选”
+    /// （文字按 Shift 处理过，拼音带汉字提示）。不改变任何状态。
+    public func previewWork(_ points: [CGPoint], times: [Double] = []) -> () -> (text: String, hint: String?)? {
+        let recognizer = language.recognizer
+        let english = language.kind == .english
+        let context = english ? contextWord : nil
+        let t = times.count == points.count ? times : nil
+        let shift = shift
+        return {
+            guard let top = recognizer.recognize(points, limit: 1, context: context, times: t).first else { return nil }
+            var text = top.text
+            if english {
+                switch shift {
+                case .off: break
+                case .locked: text = text.uppercased()
+                case .once: text = (text.first.map { $0.uppercased() } ?? "") + text.dropFirst()
+                }
+            }
+            return (text, top.hint)
+        }
+    }
+
     private func finishSwipe(_ points: [CGPoint], times: [Double], info: [SwipeCandidate]) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english

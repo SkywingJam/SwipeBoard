@@ -11,6 +11,9 @@ struct KeyboardTheme: Equatable {
     let panelBorder: NSColor
     /// 截图（缩放时的快照）里没有毛玻璃，用这个不透明的颜色代替。
     let snapshotFill: NSColor
+    /// 不用毛玻璃，底色不透明（高对比）。
+    var opaquePanel = false
+    var panelBorderWidth: CGFloat = 0.5
 
     let keyFill: NSColor
     /// 功能键（Shift、退格、123、地球、回车、句号等）。
@@ -42,6 +45,19 @@ struct KeyboardTheme: Equatable {
     let systemNumber: NSColor
     let subtext: NSColor
     let trail: NSColor
+    /// 键上文字的粗细；功能键文字颜色（nil 时同 keyText）；键的内描边（高对比）。
+    var labelWeight: NSFont.Weight = .regular
+    var fnText: NSColor? = nil
+    var keyBorder: NSColor? = nil
+    var fnBorder: NSColor? = nil
+    /// 按下时整键换成这个底色和文字色（不透明的键可以整键盖住）；nil 时用 pressedOverlay 叠一层。
+    var pressedSolid: (fill: NSColor, text: NSColor)? = nil
+    /// 大屏模式：光标所在键浮起（B 的 tvOS 焦点效果）的底色和文字色。
+    var liftFill: NSColor = .white
+    var liftText = NSColor(white: 0.07, alpha: 1)
+    /// 大屏模式：实时首选气泡。
+    var bubbleFill = NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.95)
+    var bubbleText: NSColor = .white
 
     static func == (a: Self, b: Self) -> Bool { a.name == b.name }
 
@@ -80,9 +96,74 @@ struct KeyboardTheme: Equatable {
         subtext: NSColor(white: 0, alpha: 0.5),
         trail: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.7))
 
-    /// 按外观选主题（深色 → A，浅色 → D）。
-    static func forAppearance(_ a: NSAppearance) -> KeyboardTheme {
-        a.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? .macLight : .macDark
+    /// C. 高对比（大屏模式里的选项）：纯黑底、描边键、粗体字、黄色强调，远看最清楚。不跟随系统外观。
+    static let highContrast: KeyboardTheme = {
+        let yellow = NSColor(srgbRed: 1, green: 214 / 255, blue: 10 / 255, alpha: 1)
+        var t = KeyboardTheme(
+            name: "C 高对比", darkGlass: true,
+            panelTint: .black, panelBorder: NSColor(white: 0.2, alpha: 1), snapshotFill: .black,
+            keyFill: .black, fnFill: .black, keyText: .white,
+            keyTopHighlight: nil, keyShadow: (.clear, 0, 0), keyOutline: nil,
+            pressedOverlay: .clear, pressedRing: yellow,
+            shiftOnFill: .white, shiftOnText: .black,
+            pill: NSColor(white: 0.4, alpha: 1), grip: NSColor(white: 0.6, alpha: 1),
+            candidateText: .white, separator: NSColor(white: 0.33, alpha: 1),
+            selectedText: yellow, selectedPill: nil, accentText: yellow,
+            systemText: .white, systemNumber: NSColor(white: 1, alpha: 0.8), subtext: NSColor(white: 0.73, alpha: 1),
+            trail: yellow.withAlphaComponent(0.9))
+        t.opaquePanel = true
+        t.panelBorderWidth = 2
+        t.labelWeight = .bold
+        t.fnText = NSColor(white: 0.78, alpha: 1)
+        t.keyBorder = NSColor(white: 0.42, alpha: 1)
+        t.fnBorder = NSColor(white: 0.27, alpha: 1)
+        t.pressedSolid = (yellow, .black)
+        t.liftFill = yellow
+        t.liftText = .black
+        t.bubbleFill = yellow
+        t.bubbleText = .black
+        return t
+    }()
+
+    /// 按外观选主题（深色 → A，浅色 → D）；大屏模式打开了高对比时用 C。
+    static func forAppearance(_ a: NSAppearance, highContrast: Bool = false) -> KeyboardTheme {
+        if highContrast { return .highContrast }
+        return a.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? .macLight : .macDark
+    }
+}
+
+/// 大屏模式（为电视做的界面改动，见 docs/plan.md“大屏模式”）。菜单里开关，默认关；打开后里面各项按默认值。
+struct BigScreenOptions: Equatable {
+    var enabled = false
+    /// 光标所在键浮起。
+    var focus = true
+    /// 滑动时在指针上方显示实时首选。
+    var liveTop = true
+    /// 高对比风格（C）。
+    var highContrast = false
+
+    var focusOn: Bool { enabled && focus }
+    var liveTopOn: Bool { enabled && liveTop }
+    var highContrastOn: Bool { enabled && highContrast }
+
+    private static let keys = (enabled: "bigScreen", focus: "bigScreenFocus", liveTop: "bigScreenLiveTop", highContrast: "bigScreenHighContrast")
+
+    static func load() -> BigScreenOptions {
+        let d = UserDefaults.standard
+        var o = BigScreenOptions()
+        o.enabled = d.bool(forKey: keys.enabled)
+        if d.object(forKey: keys.focus) != nil { o.focus = d.bool(forKey: keys.focus) }
+        if d.object(forKey: keys.liveTop) != nil { o.liveTop = d.bool(forKey: keys.liveTop) }
+        o.highContrast = d.bool(forKey: keys.highContrast)
+        return o
+    }
+
+    func save() {
+        let d = UserDefaults.standard
+        d.set(enabled, forKey: Self.keys.enabled)
+        d.set(focus, forKey: Self.keys.focus)
+        d.set(liveTop, forKey: Self.keys.liveTop)
+        d.set(highContrast, forKey: Self.keys.highContrast)
     }
 }
 

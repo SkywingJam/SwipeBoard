@@ -106,6 +106,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-daily 文件` | 检查日常记录：正常接受、点候选、密码框里（会开一个带密码框的小窗口并拿到焦点）、罕见词四种情况。必须配 `SWIPEBOARD_DAILY_DIR=文件夹`（`open --env`），不碰真正的记录；结束后恢复记录开关 |
 | `--probe-frames 文件` | 前台要有一个空白文本框（如 TextEdit 新文档）。发真实鼠标事件：3 轮“滑 hello、马上点空格；滑 world、马上点句号和空格；Shift 后滑 this；符号层来回；切换语言来回”，同时用显示器刷新回调记每帧间隔，统计掉帧、最长的几次卡顿在哪个操作附近，以及主线程超过 8 ms 的几轮里画图和处理鼠标事件各占多少；最后写出识别出的词和应打出的文字（和文本框里的比对，TextEdit 会自动把句首改成大写）。`PROBE_IDLE=1`：不发事件只记 12 秒（看系统本身的掉帧）；`PROBE_BLOCK_MS=40`：每次松手后故意卡主线程（反向验证：应测出掉帧）。配 `SWIPEBOARD_SLOWDRAW=1`（`open --env`，`--stderr 文件`）把超过 3 ms 的单层重画写到标准错误 |
 | `--probe-press [键]` | 启动 2 秒后用真实鼠标事件按住这个字母键（默认 g）3 秒，用来截图检查按下的样子 |
+| `--probe-big 标记文件` | 检查大屏模式（要先打开：`defaults write local.swipeboard bigScreen -bool true`，测完 `defaults delete`）。前台要有一个空白文本框。鼠标停在 g 上（浮起）后写标记 `hover`，按住从 w 滑向 t、途中停住写 `swipe`（实时首选气泡），松手后写 `done`；按标记截屏。注意：滑出的词在 TextEdit 里会弹出系统的自动更正提示，之后再用 AppleScript 操作 TextEdit 会卡住，两次探针之间 `killall TextEdit` 重开 |
 | `--probe-theme` | 先用深色外观显示，2 秒后把本程序的外观换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换 |
 | 环境变量 `SWIPEBOARD_APPEARANCE=light` / `dark` | 只强制本程序的外观（检查 D / A 主题），不改系统设置。配 `open --env` |
 | `--probe-fullscreen 文件` | 前台要有一个普通窗口（如 TextEdit）。用本程序的辅助功能权限把它设成全屏 4 秒再退出，记下键盘有没有自动隐藏和恢复 |

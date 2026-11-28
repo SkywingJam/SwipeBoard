@@ -41,6 +41,8 @@ final class KeyboardView: NSView {
         addSubview(keysView)
         addSubview(tilesView)
         addSubview(trailView)
+        addSubview(bubbleView)
+        bubbleView.isHidden = true
         applyTheme()
     }
 
@@ -48,6 +50,18 @@ final class KeyboardView: NSView {
 
     /// 现在的配色，跟随系统外观（见 KeyboardTheme）。
     private(set) var theme = KeyboardTheme.macDark
+    /// 大屏模式的选项（App 从菜单设置）。
+    var bigScreen = BigScreenOptions() {
+        didSet {
+            guard bigScreen != oldValue else { return }
+            if !bigScreen.focusOn { hoverKey = nil }
+            else if hoverKey == nil, let p = hoverPoint { hoverKey = hoverKeyAt(p) }
+            if !bigScreen.liveTopOn { setBubble(nil) }
+            applyTheme()
+            syncKeys()
+        }
+    }
+
     /// 最底下的毛玻璃，和盖在上面的底色、内描边。
     private let glass = GlassView()
     private let tintView = PassThroughView()
@@ -58,13 +72,15 @@ final class KeyboardView: NSView {
     }
 
     private func applyTheme() {
-        let t = KeyboardTheme.forAppearance(effectiveAppearance)
+        let t = KeyboardTheme.forAppearance(effectiveAppearance, highContrast: bigScreen.highContrastOn)
         let changed = t != theme
         theme = t
         glass.material = t.darkGlass ? .hudWindow : .popover
         glass.appearance = NSAppearance(named: t.darkGlass ? .darkAqua : .aqua)
+        glass.isHidden = t.opaquePanel
         tintView.layer?.backgroundColor = t.panelTint.cgColor
         tintView.layer?.borderColor = t.panelBorder.cgColor
+        tintView.layer?.borderWidth = t.panelBorderWidth
         trailView.color = t.trail
         if changed {
             releaseCaches()
@@ -195,7 +211,7 @@ final class KeyboardView: NSView {
 
     /// 测速用：窗口里每帧做的事——有待重画的层生成新图。
     func commitForBench() {
-        for v in [topView, keysView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
+        for v in [topView, keysView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
     /// 测速用：整块重画（第一次显示、缩放松手，没有缓存时）的耗时，毫秒。
@@ -223,15 +239,18 @@ final class KeyboardView: NSView {
             shown.draw(img, in: CGRect(x: f.minX * scale, y: (bounds.height - f.maxY) * scale,
                                        width: CGFloat(img.width), height: CGFloat(img.height)))
         }
+        // 和窗口里的层次一样：顶层、按键底图、按键小图层、轨迹、气泡。
+        blit(topView)
         blit(keysView)
         for t in tilesView.subviews { blit(t) }
-        blit(topView)
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { r in self.trailView.draw(r) }
+        if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawHandles(self.unit)
             self.drawCandidates(self.unit)
             self.drawKeys(in: r, look: self.currentLook, live: true)
             self.trailView.draw(r)
+            if let b = self.bubbleText { self.drawBubble(b, at: self.bubbleRect) }
         }
         guard let a = shown.makeImage(), let b = fresh.makeImage() else { return -1 }
         let n = PaintView.diffPixels(a, b)
@@ -271,9 +290,17 @@ final class KeyboardView: NSView {
         return k
     }
 
-    /// 键现在和“没按下”时不一样的话，返回它的状态（按下、删词、移动光标），否则 nil。
+    /// 大屏模式：光标所在的键（浮起）。删词、移动光标时不显示。
+    private var hoverKey: Key?
+    private var liftedKey: Key? {
+        guard bigScreen.focusOn, !deleteMode, !cursorMode else { return nil }
+        return hoverKey
+    }
+
+    /// 键现在和“没按下”时不一样的话，返回它的状态（浮起、按下、删词、移动光标），否则 nil。
     private func liveState(of key: Key) -> String? {
         var parts: [String] = []
+        if key == liftedKey { parts.append("浮起") }
         if key == highlightedKey { parts.append("按下") }
         if deleteMode, key.action == .backspace { parts.append("删词 \(deleteCount)") }
         if cursorMode, key.action == .space { parts.append("移动光标") }
@@ -286,10 +313,15 @@ final class KeyboardView: NSView {
     /// 同步按键：底图的样子变了就换底图；按下等状态变了的键，更新各自的小图层。
     private func syncKeys() {
         let look = currentLook
-        if look != drawnLook { keysView.needsDisplay = true; drawnLook = look }
+        if look != drawnLook {
+            keysView.needsDisplay = true
+            drawnLook = look
+            // 换了层（符号层、字母层），光标下的键也换了。
+            if hoverKey != nil { hoverKey = hoverPoint.flatMap { hoverKeyAt($0) } }
+        }
         var want: [String: (Key, String)] = [:]
         let keys = KeyboardLayout.keys(for: look.layer)
-        for key in [highlightedKey, deleteMode ? keys.first { $0.action == .backspace } : nil,
+        for key in [liftedKey, highlightedKey, deleteMode ? keys.first { $0.action == .backspace } : nil,
                     cursorMode ? keys.first { $0.action == .space } : nil].compactMap({ $0 }) {
             if let st = liveState(of: key) { want["\(key.label)|\(key.frame)"] = (key, "\(st)|\(look)") }
         }
@@ -311,19 +343,31 @@ final class KeyboardView: NSView {
             v.needsDisplay = true
             tiles[id] = (state, v)
         }
+        // 浮起的键放大了，要盖在其他键的小图层上面。
+        if let k = liftedKey, let v = tiles["\(k.label)|\(k.frame)"]?.view, tilesView.subviews.last !== v {
+            tilesView.addSubview(v, positioned: .above, relativeTo: nil)
+        }
     }
 
     /// 键的小图层范围：变了样子的键画大 1 pt（盖住底图上同一个键的抗锯齿边，不留一圈底色），再留 2 pt 余量，
     /// 对齐到整像素（小图不被拉伸）。
     private func tileRect(for key: Key) -> CGRect {
         let s = keysView.scale
-        let m = max(3, unit * 0.05)  // 留出按下时描边的宽度
-        let r = keyRect(key).insetBy(dx: -m, dy: -m)
+        // 留出按下时描边的宽度；浮起的键放大了，还要留出投影。
+        let r = key == liftedKey ? liftRect(key).insetBy(dx: -unit * 0.4, dy: -unit * 0.4).offsetBy(dx: 0, dy: unit * 0.12)
+                                 : keyRect(key).insetBy(dx: -max(3, unit * 0.05), dy: -max(3, unit * 0.05))
         let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
         return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
     }
 
     private func keyRect(_ key: Key) -> CGRect { toView(key.frame).insetBy(dx: unit * 0.06, dy: unit * 0.06) }
+    /// 浮起的键：以键心放大 1.16 倍。
+    private static let liftScale: CGFloat = 1.16
+    private func liftRect(_ key: Key) -> CGRect {
+        let r = keyRect(key)
+        let w = r.width * Self.liftScale, h = r.height * Self.liftScale
+        return CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h)
+    }
 
     override var needsDisplay: Bool {
         get { super.needsDisplay }
@@ -366,7 +410,7 @@ final class KeyboardView: NSView {
         glass.maskImage = Self.roundedMask(radius: radius)
         tintView.frame = bounds
         tintView.layer?.cornerRadius = radius
-        tintView.layer?.borderWidth = 0.5
+        tintView.layer?.borderWidth = theme.panelBorderWidth
         // 顶层只有顶部那一条，高度对齐到整像素（图不被拉伸）。
         let s = keysView.scale
         topView.frame = CGRect(x: 0, y: 0, width: bounds.width,
@@ -497,7 +541,8 @@ final class KeyboardView: NSView {
         let keys = KeyboardLayout.keys(for: look.layer).filter { keyRect($0).insetBy(dx: -3, dy: -3).intersects(dirtyRect) }
         for key in keys { drawKey(key, look: look, state: nil, u: unit) }
         guard live else { return }
-        for key in keys { if let st = liveState(of: key) { drawKey(key, look: look, state: st, u: unit) } }
+        for key in keys where key != liftedKey { if let st = liveState(of: key) { drawKey(key, look: look, state: st, u: unit) } }
+        if let k = liftedKey, keys.contains(k), let st = liveState(of: k) { drawKey(k, look: look, state: st, u: unit) }
     }
 
     /// 画一个键。state 为 nil 时画“没按下”的样子；不为 nil 时只画叠在它上面的部分（按键小图层的内容）：
@@ -510,6 +555,24 @@ final class KeyboardView: NSView {
         if state != nil {
             let cursor = cursorMode && key.action == .space
             let deleting = deleteMode && key.action == .backspace
+            let pressed = key == highlightedKey
+            if key == liftedKey {
+                // 浮起（tvOS 焦点效果）：放大、不透明、带投影；按下时再描一圈边。
+                let lr = liftRect(key)
+                let lradius = u * 0.2
+                NSGraphicsContext.saveGraphicsState()
+                let sh = NSShadow()
+                sh.shadowColor = NSColor(white: 0, alpha: 0.55)
+                sh.shadowBlurRadius = u * 0.3
+                sh.shadowOffset = NSSize(width: 0, height: -u * 0.12)
+                sh.set()
+                t.liftFill.setFill()
+                NSBezierPath(roundedRect: lr, xRadius: lradius, yRadius: lradius).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                drawLabel(for: key, in: lr, u: u * Self.liftScale, look: look, live: false, color: t.liftText, weight: .semibold)
+                if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
+                return
+            }
             if cursor || deleting {
                 let fill: NSColor = cursor ? .controlAccentColor : (deleteCount > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
                 fill.setFill()
@@ -518,39 +581,43 @@ final class KeyboardView: NSView {
                 drawLabel(for: key, in: r, u: u, look: look, live: true, color: .white)
                 return
             }
+            if let solid = t.pressedSolid {
+                // 键是不透明的（高对比）：整键换颜色。
+                solid.fill.setFill()
+                NSBezierPath(roundedRect: r.insetBy(dx: -1, dy: -1), xRadius: radius + 1, yRadius: radius + 1).fill()
+                drawLabel(for: key, in: r, u: u, look: look, live: false, color: solid.text)
+                return
+            }
             t.pressedOverlay.setFill()
             NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
-            let w = max(1.5, u * 0.035)
-            let ring = NSBezierPath(roundedRect: r.insetBy(dx: -w / 2, dy: -w / 2), xRadius: radius + w / 2, yRadius: radius + w / 2)
-            ring.lineWidth = w
-            t.pressedRing.setStroke()
-            ring.stroke()
+            drawRing(around: r, radius: radius, u: u, color: t.pressedRing)
             return
         }
         let shiftOn = key.action == .shift && look.shift != .off
         let isSpecial = !(key.isLetter || key.action == .space)
         let fill = shiftOn ? t.shiftOnFill : (isSpecial ? t.fnFill : t.keyFill)
-        drawKeyBase(in: r, radius: radius, fill: fill)
-        drawLabel(for: key, in: r, u: u, look: look, live: false, color: shiftOn ? t.shiftOnText : t.keyText)
+        drawKeyBase(in: r, radius: radius, fill: fill, border: isSpecial ? t.fnBorder : t.keyBorder, u: u)
+        drawLabel(for: key, in: r, u: u, look: look, live: false,
+                  color: shiftOn ? t.shiftOnText : (isSpecial ? (t.fnText ?? t.keyText) : t.keyText))
     }
 
     /// 键的底子（投影、底色、外框、顶部亮边）按尺寸和颜色画一次存成小图，之后每个键只贴图：
     /// 每个键都现画这几层，整块重画要 15–22 ms（2026-11-29 测），贴图约 6 ms。
     private var keyBaseCache: [String: CGImage] = [:]
 
-    private func drawKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor) {
+    private func drawKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor, border: NSColor?, u: CGFloat) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = ctx.ctm.a.magnitude
         let m: CGFloat = 3  // 投影的余量
         let size = CGSize(width: r.width + 2 * m, height: r.height + 2 * m)
-        let id = "\(Int(r.width * 100))x\(Int(r.height * 100))|\(radius)|\(fill)|\(scale)|\(theme.name)"
+        let id = "\(Int(r.width * 100))x\(Int(r.height * 100))|\(radius)|\(fill)|\(String(describing: border))|\(scale)|\(theme.name)"
         let img: CGImage
         if let c = keyBaseCache[id] {
             img = c
         } else {
             guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
             PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
-                self.paintKeyBase(in: CGRect(x: m, y: m, width: r.width, height: r.height), radius: radius, fill: fill)
+                self.paintKeyBase(in: CGRect(x: m, y: m, width: r.width, height: r.height), radius: radius, fill: fill, border: border, u: u)
             }
             guard let made = bctx.makeImage() else { return }
             keyBaseCache[id] = made
@@ -568,7 +635,7 @@ final class KeyboardView: NSView {
         ctx.restoreGState()
     }
 
-    private func paintKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor) {
+    private func paintKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor, border: NSColor?, u: CGFloat) {
         let t = theme
         let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
         if let ctx = NSGraphicsContext.current?.cgContext {
@@ -587,6 +654,14 @@ final class KeyboardView: NSView {
         }
         fill.setFill()
         path.fill()
+        if let border {
+            // 内描边（高对比）。
+            let w = u * 0.025
+            let b = NSBezierPath(roundedRect: r.insetBy(dx: w / 2, dy: w / 2), xRadius: radius - w / 2, yRadius: radius - w / 2)
+            b.lineWidth = w
+            border.setStroke()
+            b.stroke()
+        }
         if let outline = t.keyOutline {
             outline.setStroke()
             let o = NSBezierPath(roundedRect: r.insetBy(dx: -0.25, dy: -0.25), xRadius: radius, yRadius: radius)
@@ -604,6 +679,108 @@ final class KeyboardView: NSView {
             hi.setFill()
             edge.fill()
             NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func drawRing(around r: CGRect, radius: CGFloat, u: CGFloat, color: NSColor) {
+        let w = max(1.5, u * 0.035)
+        let ring = NSBezierPath(roundedRect: r.insetBy(dx: -w / 2, dy: -w / 2), xRadius: radius + w / 2, yRadius: radius + w / 2)
+        ring.lineWidth = w
+        color.setStroke()
+        ring.stroke()
+    }
+
+    // MARK: - 实时首选气泡（大屏模式）
+
+    /// 气泡里的字和位置（视图坐标，气泡底边中点在指针上方）。
+    private var bubbleText: String?
+    private var bubbleAnchor = CGPoint.zero
+    private lazy var bubbleView: PaintView = {
+        let v = PaintView { [unowned self] _ in
+            guard let text = self.bubbleText, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let f = self.bubbleView.frame
+            ctx.translateBy(x: -f.minX, y: -f.minY)
+            self.drawBubble(text, at: self.bubbleRect)
+        }
+        v.name = "实时首选"
+        return v
+    }()
+
+    private var bubbleAttrs: [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: unit * 0.34, weight: theme.labelWeight == .bold ? .heavy : .semibold), .foregroundColor: theme.bubbleText]
+    }
+
+    /// 气泡的范围：文字加内边距，底边在指针上方 0.62 个键宽，左右不出键盘。
+    private var bubbleRect: CGRect {
+        guard let text = bubbleText else { return .null }
+        let sz = NSAttributedString(string: text, attributes: bubbleAttrs).size()
+        let w = sz.width + unit * 0.36, h = sz.height + unit * 0.1
+        var x = bubbleAnchor.x - w / 2
+        x = min(max(x, pad), bounds.width - pad - w)
+        let y = max(pad, bubbleAnchor.y - unit * 0.62 - h)
+        // 左上角对齐到整像素：只挪位置时不重画，图里的内容和新位置要严丝合缝。
+        let sc = keysView.scale
+        return CGRect(x: (x * sc).rounded() / sc, y: (y * sc).rounded() / sc, width: w, height: h)
+    }
+
+    private func drawBubble(_ text: String, at r: CGRect) {
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow()
+        sh.shadowColor = NSColor(white: 0, alpha: 0.35)
+        sh.shadowBlurRadius = unit * 0.15
+        sh.shadowOffset = NSSize(width: 0, height: -unit * 0.05)
+        sh.set()
+        theme.bubbleFill.setFill()
+        NSBezierPath(roundedRect: r, xRadius: r.height * 0.32, yRadius: r.height * 0.32).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        drawCentered(text, attrs: bubbleAttrs, in: r)
+    }
+
+    /// 更新气泡：字变了重画；只是挪位置时只改图层位置，不重画。
+    private func setBubble(_ text: String?, anchor: CGPoint? = nil) {
+        if let anchor { bubbleAnchor = anchor }
+        let changed = text != bubbleText
+        bubbleText = text
+        guard text != nil else { bubbleView.isHidden = true; return }
+        // 图层范围比气泡大一圈（投影），对齐到整像素。
+        let s = keysView.scale
+        let r = bubbleRect.insetBy(dx: -unit * 0.25, dy: -unit * 0.25)
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        let frame = CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+        if changed || frame.size != bubbleView.frame.size { bubbleView.needsDisplay = true }
+        else if frame.origin != bubbleView.frame.origin {
+            // 只挪位置：内容按新位置画（气泡相对图层的位置不变），不用重画。
+        }
+        bubbleView.frame = frame
+        bubbleView.isHidden = false
+    }
+
+    /// 实时首选在哪里识别：默认后台队列，结果回主线程。测速时换成手动完成。
+    var runPreview: (_ work: @escaping () -> (text: String, hint: String?)?, _ done: @escaping ((text: String, hint: String?)?) -> Void) -> Void = { work, done in
+        KeyboardView.previewQueue.async {
+            let r = work()
+            DispatchQueue.main.async { done(r) }
+        }
+    }
+    private static let previewQueue = DispatchQueue(label: "SwipeBoard.LivePreview", qos: .userInteractive)
+    private var previewBusy = false
+    /// 这一笔的编号：松手或开始下一笔后，迟到的预览结果不再显示。
+    private var strokeSerial = 0
+    private var previewedCount = 0
+
+    /// 滑动中：上一次预览算完了、轨迹又长了，就再算一次。
+    private func updateLivePreview() {
+        guard bigScreen.liveTopOn, isSwiping, !previewBusy, swipeUnits.count > previewedCount, swipeUnits.count >= 3 else { return }
+        previewBusy = true
+        previewedCount = swipeUnits.count
+        let serial = strokeSerial
+        runPreview(controller.previewWork(swipeUnits, times: swipeTimes)) { [weak self] r in
+            guard let self else { return }
+            self.previewBusy = false
+            guard serial == self.strokeSerial, self.isSwiping else { return }
+            let text = r.map { $0.hint.map { h in h.split(separator: "/").first.map(String.init) ?? h } ?? $0.text }
+            self.setBubble(text, anchor: self.trail.last ?? self.bubbleAnchor)
+            self.updateLivePreview()
         }
     }
 
@@ -717,9 +894,11 @@ final class KeyboardView: NSView {
         }
     }
 
-    private func drawLabel(for key: Key, in r: CGRect, u: CGFloat, look: KeysLook, live: Bool, color: NSColor) {
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: color]
-        let big: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.48, weight: .regular), .foregroundColor: color]
+    private func drawLabel(for key: Key, in r: CGRect, u: CGFloat, look: KeysLook, live: Bool, color: NSColor,
+                           weight: NSFont.Weight? = nil) {
+        let w = weight ?? theme.labelWeight
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.3, weight: w == .regular ? .medium : w), .foregroundColor: color]
+        let big: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.48, weight: w), .foregroundColor: color]
         switch key.action {
         case .char(let c):
             let text = look.shift != .off ? String(c).uppercased() : String(c)
@@ -824,7 +1003,41 @@ final class KeyboardView: NSView {
         downTime = Date()
         swipeTimes = [0]
         pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+        strokeSerial += 1
+        previewedCount = 0
+        setBubble(nil)
+        updateHover(at: p)
         needsDisplay = true
+    }
+
+    /// 大屏模式：记下光标所在的键（浮起）。
+    private var hoverPoint: CGPoint?
+    private func updateHover(at p: CGPoint?) {
+        hoverPoint = p
+        let k = bigScreen.focusOn ? p.flatMap { hoverKeyAt($0) } : nil
+        if k != hoverKey { hoverKey = k; syncKeys() }
+    }
+
+    private func hoverKeyAt(_ p: CGPoint) -> Key? {
+        let up = toUnit(p)
+        return up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+    }
+
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+    override func mouseMoved(with event: NSEvent) {
+        guard bigScreen.focusOn, downUnit == nil, windowDrag == nil else { return }
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+    override func mouseExited(with event: NSEvent) {
+        guard downUnit == nil else { return }
+        updateHover(at: nil)
     }
 
     func move(to p: CGPoint) {
@@ -867,6 +1080,10 @@ final class KeyboardView: NSView {
         if !isSwiping {
             pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         }
+        updateHover(at: p)
+        // 实时首选：气泡跟着指针走（只挪位置），识别完了换字。
+        if bubbleText != nil { setBubble(bubbleText, anchor: p) } else { bubbleAnchor = p }
+        updateLivePreview()
         // 滑动中候选栏不变，只同步按键层（按下的键可能换了），轨迹层由 trail 自己通知。
         syncKeys()
     }
@@ -880,6 +1097,8 @@ final class KeyboardView: NSView {
             deleteMode = false
             deleteCount = 0
             trailFaded = true
+            strokeSerial += 1
+            setBubble(nil)
             needsDisplay = true
             controller.whenIdle { [weak self] in self?.afterInput?() }
         }
@@ -929,6 +1148,12 @@ final class KeyboardView: NSView {
     private func unitToView(_ p: CGPoint) -> CGPoint { CGPoint(x: keysOrigin.x + p.x * unit, y: keysOrigin.y + p.y * unit) }
     /// 调试（--probe-drag）：模拟拖动缩放的开始和结束（缩放手柄高亮）。
     func setResizingForProbe(_ on: Bool) { windowDrag = on ? .resize : nil; needsDisplay = true }
+    /// 测速用：气泡里现在的字。
+    var bubbleTextForBench: String? { bubbleText }
+
+    /// 测速用：鼠标（没按下）移到键盘坐标 p（大屏模式的浮起）。
+    func hoverForBench(unit p: CGPoint) { updateHover(at: unitToView(p)) }
+
     /// 测速用：点主候选行的第 i 个候选。
     func tapCandidateForBench(_ i: Int) {
         let p = CGPoint(x: slot(i, in: mainRow).midX, y: mainRow.midY)
