@@ -2,32 +2,48 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-An on-screen swipe keyboard for macOS, built for a Mac connected to a TV and used from the sofa with nothing but a trackpad.
+**A swipe keyboard for macOS, made for typing on a TV from the sofa with just a trackpad.**
 
-A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or three-finger drag) across the letters of a word in one stroke; SwipeBoard recognizes it and types it into the current app. You can also tap keys. English comes out as words; for Chinese you swipe Pinyin and macOS's built-in Pinyin input source turns it into characters.
+<p align="center">
+  <img src="docs/images/keyboard-dark.png" width="720" alt="SwipeBoard in dark mode, with the swipe trail for “keyboard” and its suggestions">
+</p>
 
-## Features
+A large keyboard floats on screen. Swipe across the letters of a word in one stroke (press and drag, or three-finger drag) and SwipeBoard types it into the app in front. You can also tap keys. English comes out as words; for Chinese you swipe Pinyin and macOS's own Pinyin input source turns it into characters.
 
-- **Swipe typing**: one word per stroke, or several words in one stroke (`whatis` → `what is`, `wode` → 我的). English uses the previous word to predict the next one. Recognition runs in the background, so the keyboard stays smooth (measured at 100 Hz with almost no dropped frames).
-- **Chinese**: swipe Pinyin; the system "Pinyin – Simplified" input source converts it. Its candidates appear on the keyboard numbered 1–0; tap one or press its number.
-- **Candidates**: three suggestions per stroke, tap to replace. Backspace removes the whole word you just swiped.
-- **Learns your words** (can be turned off): words and Pinyin you pick or correct to rank higher over time, including English words missing from the list such as names. Stored only on this Mac; nothing is learned in password fields.
-- **Editing gestures** (like Gboard):
-  - Hold space and slide left or right to move the cursor.
-  - Hold backspace and slide left to select words to delete (highlighted live in the text field); release to delete. The undo button at the left end of the candidate bar undoes it, then turns into redo.
-- **Voice input**: the microphone button at the right end of the candidate bar starts and stops dictation with macOS Dictation or [Handy](https://handy.computer) (choose in Settings). SwipeBoard only triggers the tool; it never records audio itself.
-- **Look**: follows the system appearance — dark frosted glass in Dark Mode, a light keyboard in Light Mode.
-- **Big-screen mode** (for TVs, off by default): the key under the pointer lifts up, a bubble shows the current top suggestion while you swipe, tapped letters pop up enlarged, text can be made larger, and there is a high-contrast style (black, bold, yellow accents). It remembers its own keyboard size and position.
-- **Show and hide**:
-  - `⌃⌥Space`, a four-finger tap on the trackpad, the menu bar icon, or the − button at the keyboard's top-left (hide only).
-  - Drag the keyboard past the left or right edge of the screen, or flick it sideways, to tuck it into a small edge icon; click the icon to bring it back.
-  - Hides automatically while the front app is full screen (e.g. watching a video) and comes back afterwards.
-  - Optional *Follow the text field* (Settings): clicking into a text field shows the keyboard right next to it without covering it, and it hides again when you leave the field.
-- **Size and position**: drag the top bar to move; drag the top-right grip to resize (the grip follows the pointer). Size presets from 25% to 80% of the screen width are in the menu. Stored as a fraction of the screen, so it carries over to a TV.
-- **Settings window**: general options, big-screen mode, permissions and data in one place; on first run it explains and requests the Accessibility permission.
-- **Interface language**: English or Chinese, following the system language.
-- **Test bench**: record swipe samples and run typing tests; the full input process is logged to improve recognition.
-- **Everyday recording (optional, off by default)**: swipes are recorded on this Mac with personal details removed, to improve recognition. Tapped keys, input in password fields and rare words (such as names) are never recorded.
+## Highlights
+
+**Typing**
+- One word per stroke, or several at once (`whatis` → `what is`, `wode` → 我的).
+- Three suggestions after each stroke; tap one to swap it in. Backspace removes the whole word you just swiped.
+- English uses the previous word to guess the next one. On the public FUTO swipe dataset (3,000 strokes) the first suggestion is right 83% of the time.
+- Learns the words you use, including names and other words missing from its list (can be turned off).
+
+**Chinese**
+- Swipe Pinyin; the system Pinyin candidates show up on the keyboard, numbered 1–0. Tap one or press its number.
+
+**Editing**
+- Hold space and slide to move the cursor.
+- Hold backspace and slide left to pick words to delete. They are highlighted in the text field, and you release to delete. An undo button (then redo) sits at the left end of the candidate bar.
+- Microphone button for dictation with macOS Dictation or [Handy](https://handy.computer).
+
+**Made for the TV**
+- Big-screen mode: the key under the pointer lifts up, a bubble shows the current guess while you swipe, tapped letters pop up, text can be larger, and there is a high-contrast style.
+- Recognition runs in the background, so swiping stays smooth (measured at 100 Hz with almost no dropped frames).
+
+**Stays out of the way**
+- `⌃⌥Space`, a four-finger tap or the menu bar icon shows and hides it; so does the − button in its corner.
+- Flick it sideways or drag it past the screen edge to tuck it into a small edge icon.
+- Hides while the front app is full screen.
+- Optional: *Follow the text field* pops the keyboard up next to the field you click into, without covering it, and hides it when you leave.
+
+## Screenshots
+
+| | |
+|:---:|:---:|
+| <img src="docs/images/keyboard-light.png" width="400" alt="Light mode"> | <img src="docs/images/keyboard-chinese.png" width="400" alt="Chinese with system candidates"> |
+| Light mode follows the system appearance | Chinese: system candidates on the keyboard |
+| <img src="docs/images/keyboard-high-contrast.png" width="400" alt="High-contrast big-screen mode"> | <img src="docs/images/follow-text-field.png" width="400" alt="Keyboard placed under a text field"> |
+| Big-screen mode, high contrast, key under the pointer lifted | *Follow the text field*: placed right under the field |
 
 ## Install
 
@@ -41,42 +57,49 @@ scripts/build-app.sh --open
 
 The app is built to `build/SwipeBoard.app` and a keyboard icon appears in the menu bar.
 
-On first run, the settings window asks you to turn on SwipeBoard under System Settings → Privacy & Security → Accessibility. SwipeBoard types into other apps by simulating key presses, and reads the system Pinyin candidates, so it needs this permission.
-
-For Chinese, enable the "Pinyin – Simplified" input source in System Settings.
-
-Signing: the script prefers a self-signed code-signing certificate named "SwipeBoard Dev" in your login keychain, so the Accessibility permission survives rebuilds. Without it the app is ad-hoc signed and you have to grant the permission again after every build. See [docs/development.md](docs/development.md) (Chinese) for how to create the certificate.
+- **Accessibility permission**: on first run the settings window asks you to turn on SwipeBoard under System Settings → Privacy & Security → Accessibility. SwipeBoard types into other apps by simulating key presses and reads the system Pinyin candidates, so it needs this.
+- **Chinese**: enable the “Pinyin – Simplified” input source in System Settings.
+- **Signing**: the build script prefers a self-signed code-signing certificate named “SwipeBoard Dev” in your login keychain, so the permission survives rebuilds. Without it the app is ad-hoc signed and you have to grant the permission again after every build. How to create the certificate: [docs/development.md](docs/development.md) (Chinese).
 
 ## Quick reference
 
-| Action | Result |
+| Do this | To |
 |---|---|
-| Press and drag / three-finger drag across letters | Swipe one or more words |
-| Tap a candidate | Replace the word with it (in Chinese mode the large row shows system candidates) |
-| Number keys 1–0 | Pick the numbered system candidate while typing Chinese |
+| Press and drag (or three-finger drag) across letters | Type one or more words |
+| Tap a suggestion | Swap the word for it |
+| Number keys 1–0 (Chinese) | Pick that system candidate |
 | 🌐 key | Switch EN / 中 (the system input source switches too) |
-| 🎤 button (candidate bar) | Start / stop dictation |
 | Tap backspace | Delete the word just swiped, otherwise one character |
-| Hold backspace and slide left | Select words to delete; release to delete, slide back to cancel |
-| Hold space and slide | Move the cursor |
-| Drag the top bar / top-right grip | Move / resize the keyboard |
-| Drag past the left or right edge, or flick sideways | Tuck into a small icon |
-| `⌃⌥Space`, four-finger tap | Show / hide (expands it when tucked away) |
-| − button (top-left) | Hide |
+| Hold backspace, slide left | Pick words to delete; release to delete, slide back to cancel |
+| ↩︎ / ↪︎ at the left of the candidate bar | Undo / redo that delete |
+| 🎤 at the right of the candidate bar | Start / stop dictation |
+| Hold space, slide | Move the cursor |
+| Drag the top bar / top-right grip | Move / resize |
+| − at the top-left | Hide |
+| Flick sideways, or drag past the left or right edge | Tuck into an edge icon |
+| `⌃⌥Space`, four-finger tap | Show / hide |
 
-Note: simulated key presses go to the frontmost app. Click the text field you want to type into first.
+Key presses go to the frontmost app, so click into the text field you want first (or turn on *Follow the text field*).
+
+Size presets (25%–80% of the screen width), big-screen mode and the other options are in the menu bar icon and the settings window. The interface is in English or Chinese, following the system language.
+
+## Privacy
+
+Everything stays on this Mac. SwipeBoard never records audio; the microphone button only starts the dictation tool you chose.
+
+- **Learned words** are stored locally and can be cleared in Settings. Nothing is learned in password fields.
+- **Everyday recording** is off by default. When on, it keeps swipe paths and the inferred words to improve recognition. It never keeps tapped keys, input in password fields, rare words such as names, the app, the surrounding text or the time.
 
 ## Documentation
 
-The project documents are written in Chinese.
+The project documents are in Chinese.
 
 - [docs/plan.md](docs/plan.md): direction and design principles
 - [docs/status.md](docs/status.md): current features, measured results, to-dos
-- [docs/development.md](docs/development.md): code layout, building and signing, tests and evaluation, debug flags, data sources
+- [docs/development.md](docs/development.md): code layout, building and signing, tests and evaluation, debug flags
 - [docs/experiments.md](docs/experiments.md): how the recognizer evolved and what each investigation found
-- [docs/voice-input.md](docs/voice-input.md): voice input: feasibility study and what is built
+- [docs/voice-input.md](docs/voice-input.md): voice input, the study and what was built
 - [docs/design/](docs/design/): UI mockups (open in a browser)
-- [docs/archive/](docs/archive/): older documents
 
 ## Data sources
 

@@ -529,6 +529,8 @@ final class KeyboardView: NSView {
         if slack(micRect).contains(p) { return .mic }
         return nil
     }
+    /// 截图用：轨迹按滑动中的样子画（不变淡）。
+    func showLiveTrailForSnapshot() { trailFaded = false }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
     func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
     /// 悬浮底色：深色主题是浅白，浅色主题是浅灰（跟着按键文字色走）。

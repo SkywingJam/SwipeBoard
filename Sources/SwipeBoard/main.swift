@@ -1095,6 +1095,14 @@ enum Snapshot {
             controller.tap(KeyboardLayout.keys(for: .letters).first { $0.action == .globe }!)
         }
         let view = KeyboardView(controller: controller)
+        // SNAP_BIGSCREEN=1：大屏模式（字号“大”）；SNAP_HC=1 再加高对比。
+        let env = ProcessInfo.processInfo.environment
+        if env["SNAP_BIGSCREEN"] != nil {
+            var o = BigScreenOptions()
+            o.enabled = true
+            o.highContrast = env["SNAP_HC"] != nil
+            view.bigScreen = o
+        }
         let w: CGFloat = 1200
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
         var rng = SeededRandom(seed: 3)
@@ -1103,6 +1111,8 @@ enum Snapshot {
         if chinese, CommandLine.arguments.contains("--fake-system") {
             view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
         }
+        // SNAP_LIVE_TRAIL=1：轨迹按滑动中的样子画（README 配图用）。
+        if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。
         if ProcessInfo.processInfo.environment["SNAP_DICTATING"] != nil { view.dictationActive = true }
         // SNAP_HOVER=hide|grip|undo|mic：画指针停在这个按钮上的悬浮效果。

@@ -141,6 +141,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | 环境变量 `SWIPEBOARD_FOCUSLOG=文件`（探针运行时不学用词，免得测试词进用户词库） | 跟着输入框：每次焦点变化后追加一行（App、角色、光标、输入框、键盘位置、是否盖住）。配 `-followFocus YES` 启动参数临时打开这个设置（不改保存的设置） |
 | 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | 环境变量 `SNAP_HOVER=hide\|grip\|undo\|mic`（配 `--snapshot`） | 截图里画指针停在这个按钮上的悬浮效果 |
+| 环境变量 `SNAP_BIGSCREEN=1`、`SNAP_HC=1`（配 `--snapshot`） | 截图用大屏模式（字号“大”），加 `SNAP_HC` 再开高对比；`SNAP_LIVE_TRAIL=1` 轨迹按滑动中的样子画（不变淡）。README 的配图（`docs/images/`）就是这样生成的 |
 | `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |
 | 环境变量 `SWIPEBOARD_LANG=zh` / `en` | 强制界面语言（默认跟随系统首选语言：zh 开头用中文，其他用英文） |
 | 环境变量 `SWIPEBOARD_FAKE_UNTRUSTED=1` | 设置窗口按“未授权”显示，并像第一次运行一样自动打开（检查授权引导的样子） |
