@@ -355,14 +355,16 @@ final class KeyboardPanel: NSPanel {
     /// 缩放：底边和中心不动，向右或向上拖变大，长宽比例不变。（移动由系统拖动，见 nativeMove。）
     func dragUpdate(to mouse: CGPoint, time: TimeInterval) {
         guard let d = drag, d.resize, liveResizeFrame != nil, let vf = screen?.visibleFrame else { return }
+        // 左下角固定，右上角跟着鼠标：宽高比固定，把鼠标位移投影到对角线方向上，
+        // 沿对角线拖时右上角正好在鼠标下（原来是中心固定，宽度变化约是鼠标位移的 2 倍）。
         let dx = mouse.x - d.mouse.x, dy = mouse.y - d.mouse.y
-        let grow = 2 * dx + dy * (d.frame.width / d.frame.height)
-        let w = min(max(d.frame.width + grow, Placement.minWidthPoints), vf.width)
-        let h = KeyboardView.height(forWidth: w)
-        var f = CGRect(x: d.frame.midX - w / 2, y: d.frame.minY, width: w, height: h)
-        f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.width)
-        f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
-        f = f.integral
+        let W = d.frame.width, H = d.frame.height
+        let t = (dx * W + dy * H) / (W * W + H * H)
+        // 碰到屏幕右边、上边就不再变大（不挪动键盘，免得手柄和鼠标错开）。
+        let aspect = H / W
+        let maxW = min(vf.maxX - d.frame.minX, (vf.maxY - d.frame.minY) / aspect, vf.width)
+        let w = min(max(W * (1 + t), Placement.minWidthPoints), maxW)
+        let f = CGRect(x: d.frame.minX, y: d.frame.minY, width: w, height: KeyboardView.height(forWidth: w)).integral
         liveResizeFrame = f
         CATransaction.begin()
         CATransaction.setDisableActions(true)

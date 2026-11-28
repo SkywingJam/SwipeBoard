@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import SwipeCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private var panel: KeyboardPanel!
     private var controller: InputController!
     private var hotKey: HotKey?
@@ -18,11 +18,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mode: Mode = .hidden
     /// 因为前台 App 全屏而暂时藏起来（键盘和小图标都不显示）。
     private var suppressedByFullscreen = false
-    private var autoHideInFullscreen: Bool {
+    var autoHideInFullscreen: Bool {
         get { UserDefaults.standard.object(forKey: "autoHideInFullscreen") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "autoHideInFullscreen") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "autoHideInFullscreen")
+            suppressedByFullscreen = fullscreen.isFullscreen && newValue && mode != .hidden
+            apply()
+        }
     }
-    private var gestureAvailable = false
+    private(set) var gestureAvailable = false
+    private lazy var settings = SettingsWindow(host: self)
     private let daily = DailyRecorder()
     /// 滑动删词开始时的前台 App；松手时焦点不在它上面就不删。
     private var deleteTargetPID: pid_t?
@@ -131,9 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fullscreen.start()
         setUpStatusItem()
 
-        // 第一次运行会弹出系统授权提示。
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
+        // 没有辅助功能权限（第一次运行）：打开设置窗口，权限放在最上面，说明用途、点按钮再弹系统授权。
+        // 调试开关（--probe-*、--bench-* 等）运行时不打开，免得挡住测试。
+        if !SettingsModel.isTrusted(), !CommandLine.arguments.contains(where: { $0.hasPrefix("--probe") || $0.hasPrefix("--bench") }) {
+            openSettings()
+        }
+        if CommandLine.arguments.contains("--settings") { openSettings() }
 
         // 调试：SWIPEBOARD_APPEARANCE=light / dark 只强制本程序的外观（检查 D / A 主题，不改系统设置）。
         switch ProcessInfo.processInfo.environment["SWIPEBOARD_APPEARANCE"] {
@@ -221,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
             func reset() { panel.setPlacement(saved); mode = .shown; apply() }
             /// 从横条中间按下，用 duration 秒平滑拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
-            func drag(dx: CGFloat, duration: Double, hold: Double, grip: Bool = false, then: @escaping () -> Void) {
+            func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, grip: Bool = false, then: @escaping () -> Void) {
                 let f = panel.frame
                 let h = NSScreen.screens[0].frame.height
                 let start = CGPoint(x: grip ? f.maxX - 12 : f.midX, y: h - (f.maxY - 6))
@@ -233,11 +241,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     post(.leftMouseDown, start); usleep(50_000)
                     let steps = max(2, Int(duration * 60))
                     for k in 1...steps {
-                        post(.leftMouseDragged, CGPoint(x: start.x + dx * CGFloat(k) / CGFloat(steps), y: start.y))
+                        post(.leftMouseDragged, CGPoint(x: start.x + dx * CGFloat(k) / CGFloat(steps), y: start.y + dy * CGFloat(k) / CGFloat(steps)))
                         usleep(useconds_t(duration / Double(steps) * 1_000_000))
                     }
                     usleep(useconds_t(hold * 1_000_000))
-                    post(.leftMouseUp, CGPoint(x: start.x + dx, y: start.y))
+                    post(.leftMouseUp, CGPoint(x: start.x + dx, y: start.y + dy))
                     usleep(400_000)
                     DispatchQueue.main.async(execute: then)
                 }
@@ -253,10 +261,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
                             log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
                             reset()
-                            let w0 = panel.frame.width
-                            drag(dx: -100, duration: 1.0, hold: Double(ProcessInfo.processInfo.environment["PROBE_RESIZE_HOLD"] ?? "") ?? 2.5, grip: true) { [self] in
+                            let f0 = panel.frame
+                            // 沿对角线往左下拖 100 pt 宽：右上角应跟着鼠标，左下角不动。
+                            let ddy = 100 * f0.height / f0.width
+                            drag(dx: -100, dy: ddy, duration: 1.0, hold: Double(ProcessInfo.processInfo.environment["PROBE_RESIZE_HOLD"] ?? "") ?? 2.5, grip: true) { [self] in
                                 let kv = panel.keyboardView
-                                log += "4. 拖右上角缩小（左移 100pt）：宽 \(Int(w0)) → \(Int(panel.frame.width))（应约少 200），"
+                                let f = panel.frame
+                                // 手柄按下点在右上角往里 12 pt、往下 6 pt（drag 里的 grip 起点），松手时鼠标应在同样的相对位置。
+                                let mouseX = f0.maxX - 12 - 100, mouseY = f0.maxY - 6 - ddy
+                                log += "4. 沿对角线拖右上角缩小 100 pt 宽：宽 \(Int(f0.width)) → \(Int(f.width))（应少 100），"
+                                    + String(format: "右上角离鼠标 %.1f / %.1f pt（应约 12 / 6），左下角移动 %.1f / %.1f pt（应为 0），",
+                                             f.maxX - mouseX, f.maxY - mouseY, f.minX - f0.minX, f.minY - f0.minY)
                                     + "键盘视图 \(kv.frame.size) 填满容器 \(kv.frame == panel.contentView!.bounds)，不透明度 \(kv.alphaValue)，"
                                     + "图层数 \(panel.contentView!.layer!.sublayers?.count ?? 0)（应为 1，快照已移除），保存的宽度比例 \(String(format: "%.3f", panel.placement.width))\n"
                                 reset()
@@ -600,33 +615,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func toggleBigScreen(_ sender: NSMenuItem) {
-        var o = panel.keyboardView.bigScreen
-        switch sender.tag {
-        case 0:
-            o.enabled.toggle()
-            panel.switchPlacement(bigScreen: o.enabled)
-        case 1: o.focus.toggle()
-        case 2: o.liveTop.toggle()
-        case 3: o.highContrast.toggle()
-        case 4: o.popup.toggle()
-        default: o.fontScale = BigScreenOptions.fontScales[sender.tag - 10].1
+    /// 大屏模式的选项（菜单、设置窗口都改这里）：保存、换成这个模式的大小和位置、通知键盘。
+    var bigScreen: BigScreenOptions {
+        get { panel.keyboardView.bigScreen }
+        set {
+            newValue.save()
+            panel.switchPlacement(bigScreen: newValue.enabled)
+            panel.keyboardView.bigScreen = newValue
+            settings.model.refresh()
         }
-        o.save()
-        panel.keyboardView.bigScreen = o
     }
 
-    @objc func toggleAutoHide() {
-        autoHideInFullscreen.toggle()
-        suppressedByFullscreen = fullscreen.isFullscreen && autoHideInFullscreen && mode != .hidden
-        apply()
+    @objc func toggleBigScreen(_ sender: NSMenuItem) {
+        bigScreen.enabled.toggle()
+    }
+
+    /// 当前模式下键盘宽度占屏幕宽度的比例。
+    var keyboardWidth: Double {
+        get { panel.placement.width }
+        set {
+            var p = panel.placement
+            p.width = newValue
+            panel.setPlacement(p)
+            settings.model.refresh()
+        }
     }
 
     @objc func pickSize(_ sender: NSMenuItem) {
-        var p = panel.placement
-        p.width = KeyboardPanel.Placement.presets[sender.tag]
-        panel.setPlacement(p)
+        keyboardWidth = KeyboardPanel.Placement.presets[sender.tag]
     }
+
+    var dailyEnabled: Bool {
+        get { daily.enabled }
+        set { daily.enabled = newValue }
+    }
+
+    @objc func openSettings() { settings.open() }
 
     @objc func openTestBench() {
         if testBench == nil {
@@ -642,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func resetPlacement() {
         panel.setPlacement(KeyboardPanel.Placement.standard)
+        settings.model.refresh()
     }
 
     @objc func openAccessibilitySettings() {
@@ -651,7 +676,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuDelegate {
     // 每次打开菜单时重建，权限状态保持最新。
-    @objc func toggleDaily() { daily.enabled.toggle() }
 
     @objc func openDailyFolder() {
         daily.flush(wait: true)
@@ -667,6 +691,7 @@ extension AppDelegate: NSMenuDelegate {
         alert.addButton(withTitle: "取消")
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn { daily.deleteAll() }
+        settings.model.refresh()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -680,42 +705,11 @@ extension AppDelegate: NSMenuDelegate {
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         toggleItem.target = self
         menu.addItem(toggleItem)
-        menu.addItem(NSMenuItem(title: gestureAvailable ? "四指轻点触控板：显示/隐藏键盘" : "四指轻点：不可用（读不到触控板）",
-                                action: nil, keyEquivalent: ""))
-        let fsItem = NSMenuItem(title: "前台 App 全屏时自动隐藏", action: #selector(toggleAutoHide), keyEquivalent: "")
-        fsItem.target = self
-        fsItem.state = autoHideInFullscreen ? .on : .off
-        menu.addItem(fsItem)
-        menu.addItem(NSMenuItem(title: "把键盘拖出屏幕左右边缘可收起成小图标", action: nil, keyEquivalent: ""))
-
-        // 大屏模式：为电视做的提示，打开后里面各项按默认值（浮起、实时首选开，高对比关）。
-        let big = panel.keyboardView.bigScreen
+        // 常用的留在菜单里，其他设置在设置窗口（2026-11-29 起）。
         let bigItem = NSMenuItem(title: "大屏模式", action: #selector(toggleBigScreen(_:)), keyEquivalent: "")
         bigItem.target = self
-        bigItem.tag = 0
-        bigItem.state = big.enabled ? .on : .off
+        bigItem.state = bigScreen.enabled ? .on : .off
         menu.addItem(bigItem)
-        for (tag, title, on) in [(1, "光标所在的键浮起", big.focus), (2, "滑动时显示实时首选", big.liveTop),
-                                (4, "点键时弹出放大的字母", big.popup), (3, "高对比", big.highContrast)] {
-            let item = NSMenuItem(title: title, action: big.enabled ? #selector(toggleBigScreen(_:)) : nil, keyEquivalent: "")
-            item.target = self
-            item.tag = tag
-            item.indentationLevel = 1
-            item.state = on ? .on : .off
-            menu.addItem(item)
-        }
-        let fontItem = NSMenuItem(title: "字号", action: nil, keyEquivalent: "")
-        fontItem.indentationLevel = 1
-        let fontMenu = NSMenu()
-        for (i, (name, scale)) in BigScreenOptions.fontScales.enumerated() {
-            let item = NSMenuItem(title: name, action: big.enabled ? #selector(toggleBigScreen(_:)) : nil, keyEquivalent: "")
-            item.target = self
-            item.tag = 10 + i
-            item.state = abs(big.fontScale - scale) < 0.001 ? .on : .off
-            fontMenu.addItem(item)
-        }
-        fontItem.submenu = fontMenu
-        menu.addItem(fontItem)
 
         let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
@@ -728,35 +722,25 @@ extension AppDelegate: NSMenuDelegate {
             item.state = abs(current - preset) < 0.01 ? .on : .off
             sizeMenu.addItem(item)
         }
-        sizeItem.submenu = sizeMenu
-        menu.addItem(sizeItem)
+        sizeMenu.addItem(.separator())
         let resetItem = NSMenuItem(title: "恢复默认大小和位置", action: #selector(resetPlacement), keyEquivalent: "")
         resetItem.target = self
-        menu.addItem(resetItem)
-        let benchItem = NSMenuItem(title: "测试平台…", action: #selector(openTestBench), keyEquivalent: "")
-        benchItem.target = self
-        menu.addItem(benchItem)
-        let dailyItem = NSMenuItem(title: "记录日常滑动（只存在本机，用于改进识别）", action: #selector(toggleDaily), keyEquivalent: "")
-        dailyItem.target = self
-        dailyItem.state = daily.enabled ? .on : .off
-        menu.addItem(dailyItem)
-        let n = DailyRecorder.count()
-        if daily.enabled || n > 0 {
-            let open = NSMenuItem(title: "    已记 \(n) 笔，打开文件夹", action: #selector(openDailyFolder), keyEquivalent: "")
-            open.target = self
-            menu.addItem(open)
-            let del = NSMenuItem(title: "    删除全部日常记录…", action: #selector(deleteDaily), keyEquivalent: "")
-            del.target = self
-            menu.addItem(del)
-        }
+        sizeMenu.addItem(resetItem)
+        sizeItem.submenu = sizeMenu
+        menu.addItem(sizeItem)
+
         menu.addItem(.separator())
-        if AXIsProcessTrusted() {
-            menu.addItem(NSMenuItem(title: "辅助功能权限：已授权", action: nil, keyEquivalent: ""))
-        } else {
-            let item = NSMenuItem(title: "辅助功能权限：未授权（点此打开设置）", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+        if !AXIsProcessTrusted() {
+            let item = NSMenuItem(title: "⚠️ 辅助功能未授权（点此设置）", action: #selector(openSettings), keyEquivalent: "")
             item.target = self
             menu.addItem(item)
         }
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        let benchItem = NSMenuItem(title: "测试平台…", action: #selector(openTestBench), keyEquivalent: "")
+        benchItem.target = self
+        menu.addItem(benchItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 SwipeBoard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
