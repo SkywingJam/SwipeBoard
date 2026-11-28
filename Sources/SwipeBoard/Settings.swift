@@ -55,6 +55,8 @@ final class SettingsModel: ObservableObject {
         let w = host?.keyboardWidth ?? 0
         return KeyboardPanel.Placement.presets.contains { abs($0 - w) < 0.01 }
     }
+    /// 远看提示开了几项。
+    var aidsOn: Int { [bigScreen.focus, bigScreen.liveTop, bigScreen.popup].filter { $0 }.count }
     var daily: Bool {
         get { host?.dailyEnabled ?? false }
         set { set { $0.dailyEnabled = newValue } }
@@ -115,22 +117,34 @@ struct SettingsView: View {
             }
             Section {
                 Toggle(tr("大屏模式", "Big-screen mode"), isOn: $model.bigScreen.enabled)
-                Group {
-                    Toggle(tr("光标所在的键浮起", "Lift the key under the pointer"), isOn: $model.bigScreen.focus)
-                    Toggle(tr("滑动时显示实时首选", "Show the top suggestion while swiping"), isOn: $model.bigScreen.liveTop)
-                    Toggle(tr("点键时弹出放大的字母", "Pop up an enlarged letter on tap"), isOn: $model.bigScreen.popup)
-                    Toggle(tr("高对比（黑底、粗体、黄色强调）", "High contrast (black, bold, yellow accents)"), isOn: $model.bigScreen.highContrast)
+                // 关着时只显示开关；打开后三行：风格、字号、可展开的远看提示（默认都开，平时不用动）。
+                if model.bigScreen.enabled {
+                    Picker(tr("风格", "Style"), selection: $model.bigScreen.highContrast) {
+                        Text(tr("跟随系统", "Match system")).tag(false)
+                        Text(tr("高对比", "High contrast")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
                     Picker(tr("字号", "Text size"), selection: $model.bigScreen.fontScale) {
                         ForEach(BigScreenOptions.fontScales, id: \.1) { name, scale in Text(name).tag(scale) }
                     }
                     .pickerStyle(.segmented)
+                    DisclosureGroup {
+                        Toggle(tr("光标所在的键浮起", "Lift the key under the pointer"), isOn: $model.bigScreen.focus)
+                        Toggle(tr("滑动时显示实时首选", "Show the top suggestion while swiping"), isOn: $model.bigScreen.liveTop)
+                        Toggle(tr("点键时弹出放大的字母", "Pop up an enlarged letter on tap"), isOn: $model.bigScreen.popup)
+                    } label: {
+                        HStack {
+                            Text(tr("远看提示", "Viewing aids"))
+                            Spacer()
+                            Text(tr("已开 \(model.aidsOn)/3 项", "\(model.aidsOn) of 3 on")).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .disabled(!model.bigScreen.enabled)
             } header: {
                 Text(tr("大屏模式（电视）", "Big-screen mode (TV)"))
             } footer: {
-                FooterText(tr("帮你在远处对准、及早发现认错。大屏模式和普通模式各记一份键盘大小和位置（大屏默认屏幕宽度 62%）。",
-                        "Helps you aim from across the room and catch mistakes early. Big-screen and normal mode each remember their own keyboard size and position (big-screen defaults to 62% of the screen width)."))
+                FooterText(tr("为电视设计：远处更容易对准、看清。键盘大小和位置单独记。",
+                              "Made for TVs: easier to aim and read from across the room. Keyboard size and position are remembered separately."))
             }
             if model.trusted { permissionSection }
             Section {
@@ -150,8 +164,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
+        // 固定高度，内容多时在窗口里滚动（全部展开时比 1080 pt 高的屏幕还高，随内容变高会超出屏幕）。
+        .frame(width: 520, height: 720)
     }
 
     private var permissionSection: some View {
