@@ -188,7 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
         if CommandLine.arguments.contains("--probe-delete-preview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                (self?.panel.keyboardView as? KeyboardView)?.simulateBackspaceSlide(keys: 1.3, hold: 4)
+                // PROBE_DELETE_KEYS=键宽：滑多远（默认 1.3，约 2 个词）。
+                let keys = CGFloat(Double(ProcessInfo.processInfo.environment["PROBE_DELETE_KEYS"] ?? "") ?? 1.3)
+                self?.panel.keyboardView.simulateBackspaceSlide(keys: keys, hold: 4)
             }
         }
         // 调试：--probe-drag <文件> 在真实窗口里模拟拖动缩放，记下每一步的耗时，结束后恢复大小。

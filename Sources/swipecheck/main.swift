@@ -330,6 +330,17 @@ if !evalOnly {
         check(sink.text == "red ", "松手删掉 blue：\(sink.text.debugDescription)")
     }
     do {
+        // 文本框是空的（App 读到的选区是空字符串）：松手不发删除，也不提供撤销
+        // （撤销会让目标 App 撤掉它自己的上一步，比如把刚发送后清空的输入框恢复回来）。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.previewDelete(2)
+        c.commitDelete(selectionEmpty: true)
+        check(sink.text == "" && !c.canUndoDelete && c.pendingDeleteCount == 0, "空文本框滑动删词：不删、不提供撤销")
+        c.undoDelete()
+        check(sink.text == "", "空文本框：撤销什么都不做：\(sink.text.debugDescription)")
+    }
+    do {
         // 滑动途中焦点换了 App：松手不删。
         let sink = RecordingSink()
         let c = InputController(sink: sink, recognizer: enDecoder)

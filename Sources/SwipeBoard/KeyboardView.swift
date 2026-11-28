@@ -929,18 +929,23 @@ final class KeyboardView: NSView {
         }
         if deleteMode {
             // 滑动删词中：显示将要删掉的文字（读不到时只显示词数）。
-            let text: String
+            var text: String
+            var quiet = deleteCount == 0
+            let font = NSFont.systemFont(ofSize: u * 0.36, weight: .medium)
             if deleteCount == 0 {
                 text = tr("松手取消", "Release to cancel")
-            } else if let p = deletePreview, !p.isEmpty {
-                let shown = p.count > 40 ? "…" + String(p.suffix(40)) : p
-                text = tr("将删除：", "Delete: ") + shown.trimmingCharacters(in: .newlines)
+            } else if deletePreview == "" {
+                // 选区是空的（文本框本来就空）：松手什么都不删，也不会提供撤销。
+                text = tr("没有可删除的文字", "Nothing to delete")
+                quiet = true
+            } else if let p = deletePreview {
+                // 按候选栏的宽度截断，保留开头（往左滑时变化的是删除范围的起点）。
+                let body = p.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+                text = Self.fit(tr("将删除：", "Delete: "), body, width: mainRow.width - u * 0.4, font: font)
             } else {
                 text = tr("将删除 \(deleteCount) 个词", deleteCount == 1 ? "Delete 1 word" : "Delete \(deleteCount) words")
             }
-            drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
-                                       .foregroundColor: deleteCount == 0 ? theme.subtext : NSColor.systemRed],
-                         in: mainRow)
+            drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: mainRow)
             return
         }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
@@ -1056,6 +1061,19 @@ final class KeyboardView: NSView {
         default:
             drawCentered(key.label, attrs: key.label.count > 1 ? small : big, in: r)
         }
+    }
+
+    /// prefix + body 放不下 width 时，截掉 body 的结尾换成“…”（二分找最多能放几个字）。
+    static func fit(_ prefix: String, _ body: String, width: CGFloat, font: NSFont) -> String {
+        func w(_ s: String) -> CGFloat { NSAttributedString(string: s, attributes: [.font: font]).size().width }
+        if w(prefix + body) <= width { return prefix + body }
+        let chars = Array(body)
+        var lo = 0, hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if w(prefix + String(chars[..<mid]) + "…") <= width { lo = mid } else { hi = mid - 1 }
+        }
+        return prefix + String(chars[..<lo]) + "…"
     }
 
     private func drawCentered(_ s: String, attrs: [NSAttributedString.Key: Any], in r: CGRect) {
@@ -1243,7 +1261,8 @@ final class KeyboardView: NSView {
         trail = []
         if cursorMode { return }
         if deleteMode {
-            controller.commitDelete(sameTarget: isDeleteTargetUnchanged?() ?? true)
+            // 读到的选区是空字符串：没选中任何东西（文本框是空的），不删也不提供撤销。读不到（nil）时照常删。
+            controller.commitDelete(sameTarget: isDeleteTargetUnchanged?() ?? true, selectionEmpty: deletePreview == "")
             deletePreview = nil
             return
         }

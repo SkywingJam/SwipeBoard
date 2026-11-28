@@ -326,11 +326,17 @@ public final class InputController {
 
     /// 滑动删词松手：选区里有词就删掉（一步操作，可撤销）；滑回 0 就什么都不做。
     /// sameTarget 为 false（App 判断出焦点在滑动途中换了 App）时不删。
-    public func commitDelete(sameTarget: Bool = true) {
-        if deferIfBusy({ [unowned self] in self.commitDelete(sameTarget: sameTarget) }) { return }
+    /// selectionEmpty 为 true（App 读到选区是空的，比如文本框本来就是空的）时不删，也不提供“撤销删除”：
+    /// 这时撤销（⌘Z）撤的是目标 App 自己的上一步（比如发送消息时清空输入框），会把旧文字恢复回来。
+    public func commitDelete(sameTarget: Bool = true, selectionEmpty: Bool = false) {
+        if deferIfBusy({ [unowned self] in self.commitDelete(sameTarget: sameTarget, selectionEmpty: selectionEmpty) }) { return }
         let n = pendingDeleteCount
         pendingDeleteCount = 0
         guard n > 0 else { onChange?(); return }
+        guard !selectionEmpty else {
+            // 选区本来就是空的，不用取消（发 → 键反而会把光标挪一格）。
+            clearSwipe(); lastWasWordChar = false; onChange?(); return
+        }
         guard sameTarget else {
             // 滑动过程中焦点换到了别的 App：选区在原来的 App 里，删除键会落到新的 App，放弃这次删除。
             clearSwipe(); lastWasWordChar = false; onChange?(); return
