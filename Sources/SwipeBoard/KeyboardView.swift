@@ -331,6 +331,7 @@ final class KeyboardView: NSView {
         if key == highlightedKey { parts.append("按下") }
         if deleteMode, key.action == .backspace { parts.append("删词 \(deleteCount)") }
         if cursorMode, key.action == .space { parts.append("移动光标") }
+        if dictationActive, key.action == .dictation { parts.append("听写中") }
         return parts.isEmpty ? nil : parts.joined(separator: "、")
     }
 
@@ -349,7 +350,8 @@ final class KeyboardView: NSView {
         var want: [String: (Key, String)] = [:]
         let keys = KeyboardLayout.keys(for: look.layer)
         for key in [liftedKey, highlightedKey, deleteMode ? keys.first { $0.action == .backspace } : nil,
-                    cursorMode ? keys.first { $0.action == .space } : nil].compactMap({ $0 }) {
+                    cursorMode ? keys.first { $0.action == .space } : nil,
+                    dictationActive ? keys.first { $0.action == .dictation } : nil].compactMap({ $0 }) {
             if let st = liveState(of: key) { want["\(key.label)|\(key.frame)"] = (key, "\(st)|\(look)|\(theme.name)|\(fontScale)") }
         }
         for (id, t) in tiles where want[id] == nil { t.view.removeFromSuperview(); tiles[id] = nil }
@@ -411,7 +413,7 @@ final class KeyboardView: NSView {
     /// 顶层（拖动条、候选栏）画出来的内容取决于的所有状态，变了才重画顶层。
     /// 漏了哪一项，测速里的漏画检查（staleForBench）会报出来。
     private var topSignature: String {
-        var parts: [String] = ["\(String(describing: windowDrag))", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
+        var parts: [String] = [notice ?? "", "\(String(describing: windowDrag))", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
                                "\(controller.canUndoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
@@ -531,6 +533,13 @@ final class KeyboardView: NSView {
         CGRect(x: row.minX + CGFloat(i) * row.width / 3, y: row.minY, width: row.width / 3, height: row.height)
     }
 
+    /// 点了语音输入键（App 去触发听写工具）。
+    var onDictation: (() -> Void)?
+    /// 正在听写：麦克风键显示成红色。
+    var dictationActive = false { didSet { if dictationActive != oldValue { syncKeys() } } }
+    /// 候选栏里短暂显示的提示（如“Handy 没在运行”），App 设置并负责清掉。
+    var notice: String? { didSet { needsDisplay = true } }
+
     /// 系统输入法的候选（中文模式，由 App 读入）。非空时主候选行显示它们，我们的拼音候选挪到次候选行。
     var systemCandidates: [String] = [] { didSet { needsDisplay = true } }
     /// 点了第 i 个系统候选。
@@ -586,6 +595,7 @@ final class KeyboardView: NSView {
         if state != nil {
             let cursor = cursorMode && key.action == .space
             let deleting = deleteMode && key.action == .backspace
+            let dictating = dictationActive && key.action == .dictation
             let pressed = key == highlightedKey
             if key == liftedKey {
                 // 浮起（tvOS 焦点效果）：放大、不透明、带投影；按下时再描一圈边。
@@ -604,8 +614,8 @@ final class KeyboardView: NSView {
                 if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
                 return
             }
-            if cursor || deleting {
-                let fill: NSColor = cursor ? .controlAccentColor : (deleteCount > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
+            if cursor || deleting || dictating {
+                let fill: NSColor = cursor ? .controlAccentColor : dictating ? .systemRed : (deleteCount > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
                 fill.setFill()
                 let big = r.insetBy(dx: -1, dy: -1)
                 NSBezierPath(roundedRect: big, xRadius: radius + 1, yRadius: radius + 1).fill()
@@ -913,6 +923,10 @@ final class KeyboardView: NSView {
 
     private func drawCandidates(_ u: CGFloat) {
         systemRects = []
+        if let notice, !deleteMode {
+            drawCentered(notice, attrs: [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: theme.subtext], in: mainRow)
+            return
+        }
         if deleteMode {
             // 滑动删词中：显示将要删掉的文字（读不到时只显示词数）。
             let text: String
@@ -1022,6 +1036,12 @@ final class KeyboardView: NSView {
             drawCentered(live && cursorMode ? tr("◀  移动光标  ▶", "◀  move cursor  ▶") : "space", attrs: small, in: r)
         case .backspace where live && deleteMode:
             drawCentered(deleteCount > 0 ? tr("删 \(deleteCount) 词", "−\(deleteCount) word\(deleteCount == 1 ? "" : "s")") : tr("取消", "cancel"), attrs: small, in: r)
+        case .dictation:
+            // 麦克风：听写中是实心的（底色由 drawKey 换成红色）。
+            if let sym = symbol(live && dictationActive ? "mic.fill" : "mic", size: u * 0.34, weight: .regular, color: color) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
+            }
         case .globe:
             // 预留的语言键：地球图标 + 当前语言。
             let icon = r.divided(atDistance: r.height * 0.58, from: .minYEdge)
@@ -1241,7 +1261,10 @@ final class KeyboardView: NSView {
             }
             return
         }
-        if let key = pressedKey { controller.tap(key, at: toUnit(p)) }
+        if let key = pressedKey {
+            if key.action == .dictation { onDictation?(); return }
+            controller.tap(key, at: toUnit(p))
+        }
     }
 
     /// 调试用：按住退格往左滑 keys 个键宽，停住 hold 秒后松手（用来检查滑动删词的实时预览）。

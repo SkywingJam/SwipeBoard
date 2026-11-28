@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
     private(set) var gestureAvailable = false
+    private let dictation = Dictation()
+    private var noticeSerial = 0
     private lazy var settings = SettingsWindow(host: self)
     private let daily = DailyRecorder()
     /// 滑动删词开始时的前台 App；松手时焦点不在它上面就不删。
@@ -82,6 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
         }
         view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
+        // 语音输入键：触发听写工具。开始前断开输入上下文（听写插进去的字键盘不知道，不能再接着补空格、整词删除）。
+        view.onDictation = { [weak self] in
+            guard let self else { return }
+            if !self.dictation.active { self.controller.breakContext() }
+            self.dictation.toggle { [weak self] error in if let error { self?.showNotice(error) } }
+        }
+        dictation.onChange = { [weak view] on in view?.dictationActive = on }
         // 滑动删词的预览：选区变了就读一下选中的文字（等目标 App 处理完按键）。
         // 每次读都带上序号，只用最新一次的结果：前一次手势或前一次选区的迟到结果不覆盖预览。
         view.onDeleteSelectionChange = { [weak self, weak view] in
@@ -597,6 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         } else if !wantKeyboard && panel.isVisible {
             panel.orderOut(nil)
             panel.keyboardView.releaseForHide()
+            dictation.forget()
             systemCandidates.clear()
             controller.reset()
             inputSource.restore()
@@ -672,6 +682,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     @objc func openSettings() { settings.open() }
+
+    var dictationEngine: Dictation.Engine {
+        get { dictation.engine }
+        set { dictation.engine = newValue; settings.model.refresh() }
+    }
+
+    /// 在候选栏短暂显示一句提示（3 秒后消失）。
+    private func showNotice(_ text: String) {
+        NSSound.beep()
+        noticeSerial += 1
+        let n = noticeSerial
+        panel.keyboardView.notice = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, n == self.noticeSerial else { return }
+            self.panel.keyboardView.notice = nil
+        }
+    }
 
     @objc func openTestBench() {
         if testBench == nil {
@@ -1091,6 +1118,14 @@ enum DrawBench {
         print("实时首选出现过：\(bubbleTexts.sorted())")
         // 气泡至少要换过一次字，“换字后重画”才算检查到。
         if bubbleTexts.subtracting(["-"]).count < 2 { stale = max(stale, 1); staleAt = "实时首选没有换过字，检查不到换字后的重画" }
+
+        // 语音输入键：听写中变红，结束恢复。
+        view.dictationActive = true
+        view.commitForBench()
+        check("听写中")
+        view.dictationActive = false
+        view.commitForBench()
+        check("听写结束")
 
         // 超宽屏上选大预设：键盘高度不能超过可用高度，宽高比不能变（不然底行会被裁掉）。
         for (vf, width) in [(CGRect(x: 0, y: 0, width: 3440, height: 1400), 0.8), (CGRect(x: 0, y: 25, width: 1512, height: 920), 0.8),

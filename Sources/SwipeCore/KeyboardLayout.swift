@@ -13,6 +13,8 @@ public enum KeyAction: Equatable {
     case toggleLayer
     /// 语言切换键（预留）。外观和行为还没最终定，见 docs/plan.md。
     case globe
+    /// 语音输入键：触发听写工具（macOS 听写或 Handy），本身不打字。
+    case dictation
     case space
     case enter
 }
@@ -81,7 +83,8 @@ public enum KeyboardLayout {
         [
             Key(label: toggleLabel, action: .toggleLayer, frame: CGRect(x: 0, y: 3, width: 1.25, height: 1)),
             Key(label: "globe", action: .globe, frame: CGRect(x: 1.25, y: 3, width: 1.25, height: 1)),
-            Key(label: "space", action: .space, frame: CGRect(x: 2.5, y: 3, width: 4.5, height: 1)),
+            Key(label: "mic", action: .dictation, frame: CGRect(x: 2.5, y: 3, width: 1, height: 1)),
+            Key(label: "space", action: .space, frame: CGRect(x: 3.5, y: 3, width: 3.5, height: 1)),
             Key(label: ".", action: .char("."), frame: CGRect(x: 7, y: 3, width: 1, height: 1)),
             Key(label: "⏎", action: .enter, frame: CGRect(x: 8, y: 3, width: 2, height: 1)),
         ]

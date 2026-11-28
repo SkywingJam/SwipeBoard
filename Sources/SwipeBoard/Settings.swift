@@ -9,6 +9,7 @@ protocol SettingsHost: AnyObject {
     var keyboardWidth: Double { get set }
     func resetPlacement()
     var gestureAvailable: Bool { get }
+    var dictationEngine: Dictation.Engine { get set }
     var dailyEnabled: Bool { get set }
     func openDailyFolder()
     func deleteDaily()
@@ -57,6 +58,10 @@ final class SettingsModel: ObservableObject {
     }
     /// 远看提示开了几项。
     var aidsOn: Int { [bigScreen.focus, bigScreen.liveTop, bigScreen.popup].filter { $0 }.count }
+    var dictationEngine: Dictation.Engine {
+        get { host?.dictationEngine ?? .system }
+        set { set { $0.dictationEngine = newValue } }
+    }
     var daily: Bool {
         get { host?.dailyEnabled ?? false }
         set { set { $0.dailyEnabled = newValue } }
@@ -105,6 +110,9 @@ struct SettingsView: View {
                 }
                 Button(tr("恢复默认大小和位置", "Reset size and position")) { model.host?.resetPlacement(); model.refresh() }
                 Toggle(tr("前台 App 全屏时自动隐藏", "Hide while the front app is full screen"), isOn: $model.autoHide)
+                Picker(tr("语音输入（🎤 键）", "Voice input (🎤 key)"), selection: $model.dictationEngine) {
+                    ForEach(Dictation.Engine.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(tr("显示 / 隐藏：⌃⌥Space、菜单栏图标", "Show / hide: ⌃⌥Space, the menu bar icon")
                          + ((model.host?.gestureAvailable ?? false)
