@@ -141,7 +141,10 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
 - 合成集抽样用的词单固定在 `perf/synthetic-words-en.txt`、`perf/synthetic-words-zh.txt`（文件不在时 `--perf` 从当前词表前 5000 个重新生成）。英文词单 2026-11-28 换开放数据时重做过：取新旧两份词表前 5000 个都有的词（3928 个），只从某一份词表取会偏向那一份（旧网页词表的词单上，新表 69.7%、旧表 75.0%；中性词单上 67.3% 对 67.0%）。换词表时照这个办法做，用中性词单对比新旧两份。以前每次从当前词表抽，改词表就换了一批样本（清理缩写时 75.0% → 69.3%，其实是样本变了）。词单里的词后来从词表删掉了会算错，这是删词的真实代价。要换词单就删掉文件重跑，并同时更新 `perf/thresholds.json` 的基线。
 - 结果会和 `perf/history.jsonl` 的上一条比较。以后可以接到 CI。
-- 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度，`BENCH_VERBOSE=1` 打印每次切换的耗时，`BENCH_DUMP=文件夹` 把第一次漏画的两张图存成 `shown.png`、`fresh.png`；`SWIPEBOARD_SLOWDRAW=0.1` 把每层超过 0.1 ms 的重画写到标准错误，和 `BENCH_VERBOSE` 的输出按时间交错，能看出某个操作那一帧现画了哪几层）。
+- 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度，`BENCH_VERBOSE=1` 打印每次切换的耗时，`BENCH_DUMP=文件夹` 把第一次漏画的两张图存成 `shown.png`、`fresh.png`；`SWIPEBOARD_SLOWDRAW=0.1` 把每层超过 0.1 ms 的重画写到标准错误，和 `BENCH_VERBOSE` 的输出按时间交错，能看出某个操作那一帧现画了哪几层；`BENCH_SCALE=2` 按 2 倍像素测，配 `BENCH_DRAW_WIDTH=530` 就是真实窗口里大屏模式键盘的像素，门禁用默认的 1 倍）。
+- 测速没有 run loop，autorelease 的对象不会自己放掉：每一步、每次定时器、每次生成位图（`PaintView.draw`）都包在 `autoreleasepool` 里。2026-11-29 前没包，`NSGraphicsContext` 攥着画过的每张位图，进程跑到后面占 6 GB 以上，整块重画越跑越慢（门禁 `draw_full_ms` 测到 6–9 ms）。新加的测速代码同样要包。
+- 缓存的图占的内存（`draw_cache_mb`）：每个检查点把各种缓存的图加起来，取最大，输出里写着出现在哪一步、各占多少。虚拟时钟驱动，每次一样；变了说明缓存的样子或上限变了。
+- 按键底图层（`keysView`）不含顶栏区域（`KeyboardView.keysFrame`）。测速在深色、浅色外观，普通、大屏、高对比下，把每种语言的小写、Shift、符号层底图和整块键盘大小的图逐字节比较，不一样计入 `draw_stale_px`。浮起小图和放大字母没裁：带投影，范围小了个别像素差 1（投影的模糊随画布大小变）。
 - `--bench-draw` 的提前画图走窗口里同一段调度代码（`KeyboardView.scheduleKeysPrewarm`：停手 0.3 秒后开始，之后每 0.03 秒一张），只是把时钟和定时器换成虚拟时钟（`BenchClock`，通过 `KeyboardView.prewarmClock` 注入）：时间只在“空闲”时往前走，每画一张多走 10 ms（真实窗口里一张的耗时）。调度坏了（比如定时器不触发、停手判断错），测速里同样画不出图。
 - 切换语言（`draw_lang_big_max_ms`）按真实使用来测：先滑一个词（候选栏有候选），停手 1 秒，光标停在地球键上再按。
 - 第一次使用（`draw_first_toggle_max_ms`、`draw_first_hover_max_ms`）：收起再显示键盘（缓存全清），空闲 1 秒后第一次切符号层、Shift、语言（之间空闲 0.3 / 0.8 秒），大屏模式空闲 4 秒后第一次划过每个键、点每个字母。改了提前画图的先后或节奏，这两项会变；漏了某张图，这两项会报出现画的那一帧。输出里还有各缓存占的内存。
