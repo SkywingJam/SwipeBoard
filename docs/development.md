@@ -4,7 +4,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder` 新解码器，`SwipeRecognizer` 旧的简化 SHARK2，只留着对比）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`） |
+| `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder` 新解码器，`SwipeRecognizer` 旧的简化 SHARK2，只留着对比）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`）、个人词库（`UserLexicon`） |
 | `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`）、调试探针（`IMEProbe`） |
 | `Sources/swipecheck` | 命令行检查和评测工具 |
 | `Resources` | 英文词表、英文二元组、拼音词表 |
@@ -57,6 +57,27 @@ swift build -c release
 - 评分：`.build/release/swipecheck --replay "$D/user/test"`；FUTO 加 `--context`。`--json 文件` 把首选、前 3 准确率写成 JSON（这时不跑旧识别器）。
 - 新录的采样记录用 `python3 scripts/split-sessions.py` 分进 train / test（按笔画哈希固定划分），评测集变了要同时更新 `perf/thresholds.json` 里 `real_*` 的基线。
 - 2026-11-28 之前的参数是用全部 105 笔真实记录调的，所以现在的 `user/test` 对它们不完全是“没见过”的数据；之后的调参只用 train。
+
+### 个人词库评测
+
+```sh
+swift build -c release
+D="${SWIPEBOARD_EVAL_DIR:-$HOME/Working Bench/SwipeBoard-data}"
+.build/release/swipecheck --learn-replay --trace zongyi --trace 'how are you' "$D/user/train"
+.build/release/swipecheck --learn-replay --context "$D/futo/futo-dev-1000.jsonl"
+.build/release/swipecheck --learn-replay --trace zongyi --trace 'how are you' "$D/user/test"
+.build/release/swipecheck --learn-replay --trace zongyi --trace 'how are you' "$HOME/Library/Application Support/SwipeBoard/daily"
+```
+
+- 每次命令从空词库开始，按参数顺序读文件或目录。目录内按文件名排序，文件内按行。每笔先用同一轨迹各识别一次，再把答案加进词库。分语言报告首选命中数、改对数和认错数。调参只跑 train 和 FUTO dev。评分时重新从空词库跑 test，词库只看见 test 里已经评分的笔。
+- 日常数据已打乱，按文件里的顺序回放，结果会随文件顺序变动。答案也可能来自首选推断。数据仓库有 `daily/train`、`daily/test` 时可分别传这两个路径。FUTO 子集已随机抽样，也没有作者编号，整个 dev 回放共用一份词库，用来看混合作者时的影响。
+- `--trace 答案` 可重复传入。每次出现在数据里时会列出两种首选，以及单独预先确认该答案 8 次后的首选。预学用另一份词库，数字不计入准确率。回放把每笔答案当作一次确认，文件里的标签无法还原每次退格、确认的时机和同一次改正标注了几笔。
+
+### App 接入个人词库
+
+- 启动时用 `controller.loadLearnedWords()`，默认路径 `~/Library/Application Support/SwipeBoard/learning/words.json`。没有文件时用空词库。应用可在后台队列调用 `saveLearnedWords()`，退出前等最后一次保存完成。清空用 `clearLearnedWords()`，忘掉一项用 `forgetLearnedWord(_:in:)`，随后保存。JSON 只存中英分开的词和计数。
+- 给 `controller.wordLearningIsSecure` 接入和“日常记录”相同的安全输入与焦点判断。这个回调在输入线程读取，返回当前焦点已确认的结果。只有 `false` 才允许学习和使用个人词库。焦点变化时作废旧结果，调用 `breakContext()`，待新焦点确认后再返回 `false`。`true`、`nil` 和采样模式都会丢弃未定的学习内容。打字测试用可写文本框时也应暂停学习。
+- 输入控制器会自动处理接受、点选、重滑、手打改正和紧接着的整词退格。发起系统拼音候选点选前取 `systemCandidateConfirmation()`，确认候选上屏后在输入线程调用返回的回调，然后再打断上下文。异步点选期间出现新输入时，旧回调会作废。个人词库提高拼音排序，汉字仍由系统拼音负责。
 
 ### 日常记录
 

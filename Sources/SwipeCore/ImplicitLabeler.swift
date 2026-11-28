@@ -30,6 +30,16 @@ public final class ImplicitLabeler {
 
     public var onLabeled: ((Labeled) -> Void)?
 
+    enum LearningEvidence {
+        case confirmed(String, [String]?)
+        case deleted(String, [String]?)
+        case typed(String)
+    }
+    // 和日常记录分开。同一次改正可能标注多笔，只给个人词库记一次。
+    var onLearningEvidence: ((LearningEvidence) -> Void)?
+    var tracksStandaloneTyping: Bool { onLearningEvidence != nil }
+    private(set) var revision = 0
+
     private struct Stroke {
         let id: Int
         let points: [CGPoint]
@@ -38,6 +48,10 @@ public final class ImplicitLabeler {
         let candidates: [SwipeCandidate]
         var label: String
         var source: Source
+
+        var units: [String]? {
+            candidates.first { $0.text.lowercased() == label.lowercased() }?.units
+        }
     }
 
     private var nextID = 0
@@ -54,9 +68,11 @@ public final class ImplicitLabeler {
     public var upcomingID: Int { nextID }
 
     public func handle(_ e: InputEvent) {
+        revision &+= 1
         switch e {
         case let .stroke(points, times, language, candidates, committed):
             guard let committed else { return }
+            if tracksStandaloneTyping, rejected.isEmpty { finishTyping() }
             accept()
             if let r = rejected.first, r.language != language { dropAll() }
             pending = Stroke(id: nextID, points: points, times: times, language: language,
@@ -78,11 +94,14 @@ public final class ImplicitLabeler {
         case "⌫":
             if let p = pending {
                 // 滑完马上退格：整个词被删掉（InputController 对刚滑出的词一次删整个）。
+                onLearningEvidence?(.deleted(p.label, p.units))
                 rejected.append(p)
                 pending = nil
                 typed = ""
-            } else if !rejected.isEmpty {
-                if typed.isEmpty { dropAll() } else { typed.removeLast() }
+            } else if typed.isEmpty {
+                dropAll()
+            } else if onLearningEvidence == nil || typed.count <= UserLexicon.maxLength {
+                typed.removeLast()
             }
             return
         case "globe":
@@ -93,28 +112,38 @@ public final class ImplicitLabeler {
         if pending != nil {
             // 空格、回车、标点、数字、字母（开始下一个词）都算接受；其他键（切换符号层）不影响。
             if key == "space" || key == "⏎" || ch != nil { accept() }
-            return
         }
-        guard !rejected.isEmpty else { return }
+        guard !rejected.isEmpty || tracksStandaloneTyping else { return }
         if let ch, ch.isLetter {
-            typed.append(Character(ch.lowercased()))
-        } else if key == "space" || key == "⏎" || (ch.map { $0.isPunctuation } ?? false) {
-            if typed.isEmpty { dropAll(); return }
-            for var r in rejected {
-                r.label = typed
-                r.source = .typed
-                emit(r, units: nil)
+            if onLearningEvidence == nil || typed.count <= UserLexicon.maxLength {
+                typed.append(contentsOf: ch.lowercased())
             }
-            rejected = []
-            typed = ""
+        } else if key == "space" || key == "⏎" || (ch.map { $0.isPunctuation } ?? false) {
+            finishTyping()
+        } else if onLearningEvidence != nil, let ch, ch.isNumber {
+            // 解码器只收字母，整项含数字时不学习其中的字母片段。
+            if typed.count <= UserLexicon.maxLength { typed.append(ch) }
         }
+    }
+
+    private func finishTyping() {
+        if typed.isEmpty { rejected = []; return }
+        onLearningEvidence?(.typed(typed))
+        for var r in rejected {
+            r.label = typed
+            r.source = .typed
+            emit(r, units: nil)
+        }
+        rejected = []
+        typed = ""
     }
 
     /// 最近一笔被接受：发出它，也发出等着它的被否定的笔。
     private func accept() {
         guard let p = pending else { return }
         pending = nil
-        let units = p.candidates.first { $0.text.lowercased() == p.label.lowercased() }?.units
+        let units = p.units
+        onLearningEvidence?(.confirmed(p.label, units))
         emit(p, units: units)
         for var r in rejected {
             r.label = p.label
@@ -122,6 +151,11 @@ public final class ImplicitLabeler {
             emit(r, units: units)
         }
         rejected = []
+    }
+
+    func acceptSystemCandidate() {
+        accept()
+        finishTyping()
     }
 
     private func emit(_ s: Stroke, units: [String]?) {

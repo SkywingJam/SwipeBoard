@@ -105,6 +105,32 @@ if CommandLine.arguments.contains("--perf") {
     try runPerf(jsonPath: json)
     exit(0)
 }
+// --learn-replay [--context] [--trace 答案] <文件或目录>...
+if let i = CommandLine.arguments.firstIndex(of: "--learn-replay") {
+    var paths: [String] = []
+    var context = false
+    var trace = Set<String>()
+    var args = CommandLine.arguments.dropFirst(i + 1).makeIterator()
+    while let arg = args.next() {
+        switch arg {
+        case "--context": context = true
+        case "--trace":
+            guard let label = args.next(), !label.hasPrefix("--") else {
+                print("--trace 后需要一个答案")
+                exit(1)
+            }
+            trace.insert(label.lowercased())
+        default:
+            guard !arg.hasPrefix("--") else { print("未知选项：\(arg)"); exit(1) }
+            paths.append(arg)
+        }
+    }
+    guard !paths.isEmpty, paths.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) else {
+        print("--learn-replay 需要存在的记录文件或目录")
+        exit(1)
+    }
+    exit(try runLearningReplay(paths: paths, context: context, trace: trace) ? 0 : 1)
+}
 // --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
 // 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
 if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {
@@ -181,6 +207,7 @@ if CommandLine.arguments.contains("--tune") {
 }
 
 if !evalOnly {
+    try checkWordLearning()
     print("\n[输入逻辑]")
     let enDecoder = try PathDecoder.load("words-en")!
     do {
