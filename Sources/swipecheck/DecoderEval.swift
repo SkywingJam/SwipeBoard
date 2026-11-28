@@ -71,6 +71,13 @@ func makeEvalSets(entries: [(String, Double)], joiner: String, seed: UInt64, per
     return sets
 }
 
+let decoderEvalNoise = [0.15, 0.25, 0.35]
+
+func decoderIdealProbes(pinyin: Bool) -> [String] {
+    pinyin ? ["wode", "nide", "women", "xianzai", "dianying", "wodepengyou", "jintian"]
+           : ["what is", "hello", "how are you", "thank you", "weather", "the end"]
+}
+
 /// `--sloppy`：用带“冲过头、起笔小钩、手抖”的轨迹评测，更接近真人。
 let sloppyPaths = CommandLine.arguments.contains("--sloppy")
 
@@ -162,16 +169,14 @@ func runDecoderEval(lexiconName: String) throws {
     }
 
     let sets = makeEvalSets(entries: entries.map { ($0.word, $0.count) }, joiner: joiner, seed: 42, perSet: 200)
-    for noise in [0.15, 0.25, 0.35] {
+    for noise in decoderEvalNoise {
         print("旧识别器（单词）")
         _ = evaluate(old, sets: Array(sets.prefix(2)), noise: noise, seed: 5, print: true)
         print("新解码器")
         _ = evaluate(decoder, sets: sets, noise: noise, seed: 5, print: true)
     }
     print("\n理想轨迹（正好经过各键心）：")
-    let probes = pinyin ? ["wode", "nide", "women", "xianzai", "dianying", "wodepengyou", "jintian"]
-                        : ["what is", "hello", "how are you", "thank you", "weather", "the end"]
-    for w in probes {
+    for w in decoderIdealProbes(pinyin: pinyin) {
         let path = SwipeRecognizer.keyPath(for: w.replacingOccurrences(of: " ", with: ""))
         let r = decoder.recognize(path, limit: 3).map { c in c.hint.map { "\(c.text)(\($0))" } ?? c.text }
         print("  \(w) → \(r)")
