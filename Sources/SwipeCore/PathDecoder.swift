@@ -73,6 +73,8 @@ public final class PathDecoder: StrokeRecognizer {
 
     public var params = Params()
     static let sampleCount = 32
+    /// 上一笔的首选也可能认错。第一单元把二元组代价与一元词频混合。
+    private static let previousStrokeContextWeight = 0.65
 
     /// 前缀树。children 按 a–z 存 26 个子节点下标，-1 表示没有。
     private var children: [Int32] = []
@@ -99,6 +101,7 @@ public final class PathDecoder: StrokeRecognizer {
     public init(entries: [(String, Double, String?)], joiner: String,
                 keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
         self.joiner = joiner
+        if !joiner.isEmpty { params.lineWeight = 4 }
         var centers = [CGPoint](repeating: .zero, count: 26)
         for (c, p) in keyCenters {
             if let a = c.asciiValue, a >= 97, a < 123 { centers[Int(a) - 97] = p }
@@ -146,13 +149,6 @@ public final class PathDecoder: StrokeRecognizer {
         return f.prefix(limit).map { units[$0].text }
     }
 
-    /// 单元 u 接在 prev 后面的语言模型代价。
-    private func unitCost(_ u: Int, after prev: Int?) -> Double {
-        guard let prev, !bigramCost.isEmpty else { return units[u].cost }
-        if let c = bigramCost[Int64(prev) << 32 | Int64(u)] { return c }
-        return units[u].cost - log(backoff)
-    }
-
     @discardableResult
     private func newNode(letter: UInt8) -> Int {
         children.append(contentsOf: repeatElement(-1, count: 26))
@@ -187,10 +183,14 @@ public final class PathDecoder: StrokeRecognizer {
             if id < units.count { return units[id] }
             return (learned!.words[id - units.count], -log(1e-6), nil)
         }
-        func cost(_ id: Int, after prev: Int?) -> Double {
-            if id < units.count { return unitCost(id, after: prev) }
+        let backoffCost = -log(backoff)
+        func cost(_ id: Int, after previousUnitInStroke: Int?) -> Double {
             let unigram = unit(id).cost
-            return prev == nil || !hasBigrams ? unigram : unigram - log(backoff)
+            guard let prev = previousUnitInStroke ?? contextUnit, hasBigrams else { return unigram }
+            let conditional = bigramCost[Int64(prev) << 32 | Int64(id)] ?? (unigram + backoffCost)
+            guard previousUnitInStroke == nil else { return conditional }
+            let weight = Self.previousStrokeContextWeight
+            return (1 - weight) * unigram + weight * conditional
         }
         func child(_ edge: Int) -> Int {
             let base = edge < children.count ? Int(children[edge]) : -1
@@ -294,7 +294,7 @@ public final class PathDecoder: StrokeRecognizer {
                 if usable {
                     // 一笔里同一个单元只加一次，避免重复词凭个人词频占优。
                     let bonus = learned?.bonus[u].map { s.units.contains(u) ? 0 : $0 } ?? 0
-                    let lm = s.lm + p.freqWeight * cost(u, after: s.units.last ?? contextUnit) - bonus
+                    let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
                         + (s.units.isEmpty ? 0 : p.wordPenalty)
                     let end = s.row[n - 1]
                     if end < inf {
