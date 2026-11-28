@@ -954,7 +954,7 @@ final class KeyboardView: NSView {
         }
         // 隐藏按钮：和手柄同样大小、颜色，左右对称，和手柄图标中线对齐。
         let hideColor = hidePressed ? theme.grip.withAlphaComponent(0.9) : theme.grip
-        if let sym = symbol("chevron.down", size: u * 0.22, weight: .semibold, color: hideColor) {
+        if let sym = symbol("minus", size: u * 0.22, weight: .semibold, color: hideColor) {
             let sz = sym.size
             sym.draw(in: CGRect(x: hideButton.minX + pad + u * 0.05, y: midY - sz.height / 2, width: sz.width, height: sz.height))
         }
@@ -1019,7 +1019,9 @@ final class KeyboardView: NSView {
             total += (items.isEmpty ? 0 : gap) + w
             items.append((num, word, w))
         }
-        var x = row.midX - total / 2
+        // 视觉居中：最左边是浅色小号的编号，看上去不占地方，只按汉字的范围居中（整组往左挪半个编号宽）。
+        let lead = items.first.map { $0.num.size().width + u * 0.08 } ?? 0
+        var x = max(row.minX, row.midX - total / 2 - lead / 2)
         for it in items {
             // 点击范围包括右边的间隔一半和左边的一半，相邻的候选之间没有空隙。
             systemRects.append(CGRect(x: x - gap / 2, y: row.minY, width: it.w + gap, height: row.height))
