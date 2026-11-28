@@ -109,6 +109,8 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-big 标记文件` | 检查大屏模式（要先打开：`defaults write local.swipeboard bigScreen -bool true`，测完 `defaults delete`）。前台要有一个空白文本框。鼠标停在 g 上（浮起）后写标记 `hover`，按住从 w 滑向 t、途中停住写 `swipe`（实时首选气泡），松手后写 `done`；按标记截屏。注意：滑出的词在 TextEdit 里会弹出系统的自动更正提示，之后再用 AppleScript 操作 TextEdit 会卡住，两次探针之间 `killall TextEdit` 重开 |
 | `--probe-theme` | 先用深色外观显示，2 秒后把本程序的外观换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换 |
 | `--settings` | 启动时打开设置窗口 |
+| `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |
+| 环境变量 `SWIPEBOARD_LANG=zh` / `en` | 强制界面语言（默认跟随系统首选语言：zh 开头用中文，其他用英文） |
 | 环境变量 `SWIPEBOARD_FAKE_UNTRUSTED=1` | 设置窗口按“未授权”显示，并像第一次运行一样自动打开（检查授权引导的样子） |
 | 环境变量 `SWIPEBOARD_APPEARANCE=light` / `dark` | 只强制本程序的外观（检查 D / A 主题），不改系统设置。配 `open --env` |
 | `--probe-fullscreen 文件` | 前台要有一个普通窗口（如 TextEdit）。用本程序的辅助功能权限把它设成全屏 4 秒再退出，记下键盘有没有自动隐藏和恢复 |
@@ -143,3 +145,7 @@ python3 scripts/futo-to-sessions.py test.jsonl futo-test-3000.jsonl 3000 1
 转换好的 dev 1000 笔、test 3000 笔已放在评测数据仓库的 `futo/` 里，不用重新下载。
 
 转换：FUTO 的坐标按三行字母区归一化，x × 10、y × 3 就是我们的键盘坐标；同一句里的上一个词作为上下文。调参用 dev 集，报告用 test 集，不要混用。
+
+## 界面语言
+
+界面文字中英双语，跟随系统首选语言（zh 开头用中文，其他用英文）。每处直接写两种：`tr("中文", "English")`（`Sources/SwipeBoard/L10n.swift`），不用 .strings 文件，加文字时两种一起写。只翻界面（菜单、设置窗口、测试平台、提示框、键盘上的提示）；调试探针、测速的输出是给开发看的，保持中文。测试平台的题组名称会写进记录文件，记录里保持中文，界面上显示翻译（`TestSet.displayName`）。README 默认英文（`README.md`），中文版是 `README.zh-CN.md`，改一份要同时改另一份。

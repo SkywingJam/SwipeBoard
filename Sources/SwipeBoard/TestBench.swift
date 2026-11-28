@@ -21,6 +21,13 @@ struct TestSet {
     let language: String
     let prompts: [TestPrompt]
 
+    /// 界面上显示的名字（name 会写进记录文件，保持中文不变，方便和旧记录对照）。
+    var displayName: String {
+        let en = ["英文采样（每条一笔）": "English samples (one swipe each)", "中文采样（每条一笔）": "Chinese samples (one swipe each)",
+                  "英文打字测试": "English typing test", "中文打字测试": "Chinese typing test"]
+        return tr(name, en[name] ?? name)
+    }
+
     static func en(_ words: [String]) -> [TestPrompt] { words.map { TestPrompt(text: $0, pinyin: nil) } }
     static func zh(_ pairs: [(String, String)]) -> [TestPrompt] { pairs.map { TestPrompt(text: $0.0, pinyin: $0.1) } }
 
@@ -132,10 +139,10 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private var window: NSWindow!
     private let setPicker = NSPopUpButton()
-    private let startButton = NSButton(title: "开始", target: nil, action: nil)
-    private let skipButton = NSButton(title: "跳过", target: nil, action: nil)
-    private let stopButton = NSButton(title: "结束并保存", target: nil, action: nil)
-    private let promptLabel = NSTextField(labelWithString: "选择一组题目，点“开始”")
+    private let startButton = NSButton(title: tr("开始", "Start"), target: nil, action: nil)
+    private let skipButton = NSButton(title: tr("跳过", "Skip"), target: nil, action: nil)
+    private let stopButton = NSButton(title: tr("结束并保存", "Finish and Save"), target: nil, action: nil)
+    private let promptLabel = NSTextField(labelWithString: tr("选择一组题目，点“开始”", "Pick a test set and click “Start”"))
     private let pinyinLabel = NSTextField(labelWithString: "")
     private let resultLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
@@ -168,14 +175,14 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func buildWindow() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 440),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "SwipeBoard 测试平台"
+        window.title = tr("SwipeBoard 测试平台", "SwipeBoard Test Bench")
         window.isReleasedWhenClosed = false
         window.delegate = self
         if let vf = NSScreen.main?.visibleFrame {
             window.setFrameTopLeftPoint(NSPoint(x: vf.midX - 480, y: vf.maxY - 20))
         }
 
-        setPicker.addItems(withTitles: TestSet.all.map(\.name))
+        setPicker.addItems(withTitles: TestSet.all.map(\.displayName))
         for (b, sel) in [(startButton, #selector(startTapped)), (skipButton, #selector(skipTapped)), (stopButton, #selector(stopTapped))] {
             b.target = self
             b.action = sel
@@ -238,7 +245,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         do {
             recorder = try SessionRecorder(set: s, panelSize: panelSize())
         } catch {
-            resultLabel.stringValue = "无法创建记录文件：\(error.localizedDescription)"
+            resultLabel.stringValue = tr("无法创建记录文件：", "Couldn't create the recording file: ") + error.localizedDescription
             return
         }
         set = s
@@ -248,7 +255,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if let li = controller.languages.firstIndex(where: { $0.label == s.language }) {
             controller.selectLanguage(li)
         } else {
-            resultLabel.stringValue = "没有“\(s.language)”语言（中文需要启用系统“拼音 - 简体”）"
+            resultLabel.stringValue = tr("没有“\(s.language)”语言（中文需要启用系统“拼音 - 简体”）",
+                                         "Language “\(s.language)” isn't available (Chinese needs the system “Pinyin – Simplified” input source)")
             stop(save: false)
             return
         }
@@ -279,9 +287,10 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard let s = set, index < s.prompts.count else { finish(); return }
         let p = s.prompts[index]
         promptLabel.stringValue = p.text
-        pinyinLabel.stringValue = p.pinyin ?? (s.mode == .calibration ? "一笔滑完" : "打完按回车")
-        if s.mode == .calibration, p.pinyin != nil { pinyinLabel.stringValue = (p.pinyin ?? "") + "  ·  一笔滑完" }
-        if s.mode == .typing { pinyinLabel.stringValue = (p.pinyin.map { $0 + "  ·  " } ?? "") + "打完按回车" }
+        let oneSwipe = tr("一笔滑完", "in one swipe"), pressReturn = tr("打完按回车", "press Return when done")
+        pinyinLabel.stringValue = p.pinyin ?? (s.mode == .calibration ? oneSwipe : pressReturn)
+        if s.mode == .calibration, p.pinyin != nil { pinyinLabel.stringValue = (p.pinyin ?? "") + "  ·  " + oneSwipe }
+        if s.mode == .typing { pinyinLabel.stringValue = (p.pinyin.map { $0 + "  ·  " } ?? "") + pressReturn }
         resultLabel.stringValue = ""
         textView.inputContext?.discardMarkedText()
         textView.string = ""
@@ -309,7 +318,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if ok1 { strokeTop1 += 1 }
         if ok3 { strokeTop3 += 1 }
         let shown = candidates.map { c in c.hint.map { "\(c.units.joined(separator: " "))(\($0))" } ?? c.text }
-        resultLabel.stringValue = (ok1 ? "✓ " : ok3 ? "△ 在候选里 " : "✗ ") + "识别为：" + shown.joined(separator: "  /  ")
+        resultLabel.stringValue = (ok1 ? "✓ " : ok3 ? tr("△ 在候选里 ", "△ in candidates ") : "✗ ") + tr("识别为：", "Recognized: ") + shown.joined(separator: "  /  ")
         updateStatus()
         advancing = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.next() }
@@ -332,16 +341,16 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         typedErrors += dist
         recorder?.write(["type": "submit", "index": index, "target": target, "typed": typed,
                          "seconds": (seconds * 10).rounded() / 10, "editDistance": dist])
-        resultLabel.stringValue = String(format: "%@  用时 %.1f 秒，错 %d 处", dist == 0 ? "✓" : "✗", seconds, dist)
+        resultLabel.stringValue = String(format: tr("%@  用时 %.1f 秒，错 %d 处", "%@  %.1f s, %d errors"), dist == 0 ? "✓" : "✗", seconds, dist)
         next()
     }
 
     private func finish() {
-        promptLabel.stringValue = "完成"
+        promptLabel.stringValue = tr("完成", "Done")
         pinyinLabel.stringValue = ""
         let path = recorder?.url.path ?? ""
         stop(save: true)
-        resultLabel.stringValue = summary() + "\n记录已保存：\(path)"
+        resultLabel.stringValue = summary() + tr("\n记录已保存：", "\nSaved to: ") + path
     }
 
     private var savedOnEvent: ((InputEvent) -> Void)?
@@ -360,7 +369,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         stopButton.isEnabled = false
         setPicker.isEnabled = true
         if set != nil, index < (set?.prompts.count ?? 0) {
-            resultLabel.stringValue = "已结束。" + summary() + "\n记录已保存：\(r.url.path)"
+            resultLabel.stringValue = tr("已结束。", "Finished. ") + summary() + tr("\n记录已保存：", "\nSaved to: ") + r.url.path
         }
     }
 
@@ -368,20 +377,22 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard let s = set else { return "" }
         switch s.mode {
         case .calibration:
-            guard strokeCount > 0 else { return "还没有滑动" }
-            return "共 \(strokeCount) 笔：首选正确 \(strokeTop1)，在前 3 个候选里 \(strokeTop3)"
+            guard strokeCount > 0 else { return tr("还没有滑动", "No swipes yet") }
+            return tr("共 \(strokeCount) 笔：首选正确 \(strokeTop1)，在前 3 个候选里 \(strokeTop3)",
+                      "\(strokeCount) swipes: \(strokeTop1) correct first choice, \(strokeTop3) in the top 3")
         case .typing:
-            guard typedSeconds > 0 else { return "还没有提交" }
+            guard typedSeconds > 0 else { return tr("还没有提交", "Nothing submitted yet") }
             let perMin = Double(typedChars) / typedSeconds * 60
-            let speed = s.language == "EN" ? String(format: "%.1f 词/分钟", perMin / 5) : String(format: "%.1f 字/分钟", perMin)
+            let speed = s.language == "EN" ? String(format: tr("%.1f 词/分钟", "%.1f WPM"), perMin / 5)
+                                           : String(format: tr("%.1f 字/分钟", "%.1f characters/min"), perMin)
             let acc = typedChars > 0 ? max(0, 1 - Double(typedErrors) / Double(typedChars)) : 0
-            return "速度 \(speed)，准确率 \(String(format: "%.0f%%", acc * 100))"
+            return tr("速度 \(speed)，准确率 \(String(format: "%.0f%%", acc * 100))", "Speed \(speed), accuracy \(String(format: "%.0f%%", acc * 100))")
         }
     }
 
     private func updateStatus() {
         guard let s = set else { return }
-        statusLabel.stringValue = "第 \(min(index + 1, s.prompts.count))/\(s.prompts.count) 条  ·  " + summary()
+        statusLabel.stringValue = tr("第 \(min(index + 1, s.prompts.count))/\(s.prompts.count) 条", "\(min(index + 1, s.prompts.count)) of \(s.prompts.count)") + "  ·  " + summary()
     }
 
     // MARK: 自检

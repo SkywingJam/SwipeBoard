@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         let languages = Self.loadLanguages()
         guard !languages.isEmpty else {
             let alert = NSAlert()
-            alert.messageText = "找不到英文词表 words-en.txt"
+            alert.messageText = tr("找不到英文词表 words-en.txt", "English word list words-en.txt is missing")
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -147,6 +147,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             openSettings()
         }
         if CommandLine.arguments.contains("--settings") { openSettings() }
+        // 调试：--dump-menu <文件> 生成一遍菜单栏菜单，把每一项（含子菜单）的标题写进文件后退出（检查菜单文字）。
+        if let i = CommandLine.arguments.firstIndex(of: "--dump-menu"), i + 1 < CommandLine.arguments.count, let menu = statusItem.menu {
+            menuNeedsUpdate(menu)
+            func dump(_ m: NSMenu, _ indent: String) -> String {
+                m.items.map { item in
+                    (item.isSeparatorItem ? indent + "—" : indent + item.title + (item.state == .on ? "  ✓" : ""))
+                        + "\n" + (item.submenu.map { dump($0, indent + "    ") } ?? "")
+                }.joined()
+            }
+            try? dump(menu, "").write(toFile: CommandLine.arguments[i + 1], atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
 
         // 调试：SWIPEBOARD_APPEARANCE=light / dark 只强制本程序的外观（检查 D / A 主题，不改系统设置）。
         switch ProcessInfo.processInfo.environment["SWIPEBOARD_APPEARANCE"] {
@@ -694,10 +706,11 @@ extension AppDelegate: NSMenuDelegate {
 
     @objc func deleteDaily() {
         let alert = NSAlert()
-        alert.messageText = "删除全部日常记录？"
-        alert.informativeText = "本机记下的 \(DailyRecorder.count()) 笔日常滑动会被删除，不能恢复。已经整理进评测数据仓库的不受影响。"
-        alert.addButton(withTitle: "删除")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = tr("删除全部日常记录？", "Delete all everyday recordings?")
+        alert.informativeText = tr("本机记下的 \(DailyRecorder.count()) 笔日常滑动会被删除，不能恢复。已经整理进评测数据仓库的不受影响。",
+                                   "The \(DailyRecorder.count()) swipes recorded on this Mac will be deleted. This can't be undone. Recordings already moved into the evaluation data repository are not affected.")
+        alert.addButton(withTitle: tr("删除", "Delete"))
+        alert.addButton(withTitle: tr("取消", "Cancel"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn { daily.deleteAll() }
         settings.model.refresh()
@@ -709,30 +722,30 @@ extension AppDelegate: NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let toggleItem = NSMenuItem(title: mode == .shown && !suppressedByFullscreen ? "隐藏键盘" : "显示键盘",
+        let toggleItem = NSMenuItem(title: mode == .shown && !suppressedByFullscreen ? tr("隐藏键盘", "Hide Keyboard") : tr("显示键盘", "Show Keyboard"),
                                     action: #selector(toggle), keyEquivalent: " ")
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         toggleItem.target = self
         menu.addItem(toggleItem)
         // 常用的留在菜单里，其他设置在设置窗口（2026-11-29 起）。
-        let bigItem = NSMenuItem(title: "大屏模式", action: #selector(toggleBigScreen(_:)), keyEquivalent: "")
+        let bigItem = NSMenuItem(title: tr("大屏模式", "Big-Screen Mode"), action: #selector(toggleBigScreen(_:)), keyEquivalent: "")
         bigItem.target = self
         bigItem.state = bigScreen.enabled ? .on : .off
         menu.addItem(bigItem)
 
-        let sizeItem = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
+        let sizeItem = NSMenuItem(title: tr("大小", "Size"), action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
         let current = panel.placement.width
         for (i, preset) in KeyboardPanel.Placement.presets.enumerated() {
-            let def = abs(KeyboardPanel.Placement.standard.width - preset) < 0.001 ? "（默认）" : ""
-            let item = NSMenuItem(title: "屏幕宽度 \(Int((preset * 100).rounded()))%\(def)", action: #selector(pickSize(_:)), keyEquivalent: "")
+            let def = abs(KeyboardPanel.Placement.standard.width - preset) < 0.001 ? tr("（默认）", " (default)") : ""
+            let item = NSMenuItem(title: tr("屏幕宽度 \(Int((preset * 100).rounded()))%", "\(Int((preset * 100).rounded()))% of Screen Width") + def, action: #selector(pickSize(_:)), keyEquivalent: "")
             item.target = self
             item.tag = i
             item.state = abs(current - preset) < 0.01 ? .on : .off
             sizeMenu.addItem(item)
         }
         sizeMenu.addItem(.separator())
-        let resetItem = NSMenuItem(title: "恢复默认大小和位置", action: #selector(resetPlacement), keyEquivalent: "")
+        let resetItem = NSMenuItem(title: tr("恢复默认大小和位置", "Reset Size and Position"), action: #selector(resetPlacement), keyEquivalent: "")
         resetItem.target = self
         sizeMenu.addItem(resetItem)
         sizeItem.submenu = sizeMenu
@@ -740,18 +753,18 @@ extension AppDelegate: NSMenuDelegate {
 
         menu.addItem(.separator())
         if !AXIsProcessTrusted() {
-            let item = NSMenuItem(title: "⚠️ 辅助功能未授权（点此设置）", action: #selector(openSettings), keyEquivalent: "")
+            let item = NSMenuItem(title: tr("⚠️ 辅助功能未授权（点此设置）", "⚠️ Accessibility Not Allowed (Set Up…)"), action: #selector(openSettings), keyEquivalent: "")
             item.target = self
             menu.addItem(item)
         }
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: tr("设置…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-        let benchItem = NSMenuItem(title: "测试平台…", action: #selector(openTestBench), keyEquivalent: "")
+        let benchItem = NSMenuItem(title: tr("测试平台…", "Test Bench…"), action: #selector(openTestBench), keyEquivalent: "")
         benchItem.target = self
         menu.addItem(benchItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "退出 SwipeBoard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: tr("退出 SwipeBoard", "Quit SwipeBoard"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 }
 

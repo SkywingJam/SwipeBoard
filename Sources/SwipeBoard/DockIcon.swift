@@ -68,7 +68,7 @@ private final class DockIconView: NSView {
         let border = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: r.width * 0.28, yRadius: r.width * 0.28)
         border.lineWidth = 1
         border.stroke()
-        if let img = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "展开键盘") {
+        if let img = NSImage(systemSymbolName: "keyboard", accessibilityDescription: tr("展开键盘", "Show keyboard")) {
             let cfg = NSImage.SymbolConfiguration(pointSize: r.width * 0.38, weight: .medium)
                 .applying(.init(paletteColors: [.white]))
             let sym = img.withSymbolConfiguration(cfg) ?? img

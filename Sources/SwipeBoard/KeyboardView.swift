@@ -917,12 +917,12 @@ final class KeyboardView: NSView {
             // 滑动删词中：显示将要删掉的文字（读不到时只显示词数）。
             let text: String
             if deleteCount == 0 {
-                text = "松手取消"
+                text = tr("松手取消", "Release to cancel")
             } else if let p = deletePreview, !p.isEmpty {
                 let shown = p.count > 40 ? "…" + String(p.suffix(40)) : p
-                text = "将删除：" + shown.trimmingCharacters(in: .newlines)
+                text = tr("将删除：", "Delete: ") + shown.trimmingCharacters(in: .newlines)
             } else {
-                text = "将删除 \(deleteCount) 个词"
+                text = tr("将删除 \(deleteCount) 个词", deleteCount == 1 ? "Delete 1 word" : "Delete \(deleteCount) words")
             }
             drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
                                        .foregroundColor: deleteCount == 0 ? theme.subtext : NSColor.systemRed],
@@ -930,7 +930,7 @@ final class KeyboardView: NSView {
             return
         }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
-            drawCentered("↩︎  撤销删除", attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
+            drawCentered(tr("↩︎  撤销删除", "↩︎  Undo delete"), attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
                                               .foregroundColor: NSColor.systemOrange], in: mainRow)
             return
         }
@@ -1019,9 +1019,9 @@ final class KeyboardView: NSView {
         case .shift:
             drawCentered(look.shift == .locked ? "⇪" : "⇧", attrs: big, in: r)
         case .space:
-            drawCentered(live && cursorMode ? "◀  移动光标  ▶" : "space", attrs: small, in: r)
+            drawCentered(live && cursorMode ? tr("◀  移动光标  ▶", "◀  move cursor  ▶") : "space", attrs: small, in: r)
         case .backspace where live && deleteMode:
-            drawCentered(deleteCount > 0 ? "删 \(deleteCount) 词" : "取消", attrs: small, in: r)
+            drawCentered(deleteCount > 0 ? tr("删 \(deleteCount) 词", "−\(deleteCount) word\(deleteCount == 1 ? "" : "s")") : tr("取消", "cancel"), attrs: small, in: r)
         case .globe:
             // 预留的语言键：地球图标 + 当前语言。
             let icon = r.divided(atDistance: r.height * 0.58, from: .minYEdge)

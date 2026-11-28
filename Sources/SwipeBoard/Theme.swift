@@ -157,7 +157,9 @@ struct BigScreenOptions: Equatable {
     var highContrast = false
     /// 字号：按键文字、候选栏、实时首选的放大倍数。
     var fontScale = 1.15
-    static let fontScales: [(String, Double)] = [("标准", 1.0), ("大（默认）", 1.15), ("特大", 1.3)]
+    static var fontScales: [(String, Double)] {
+        [(tr("标准", "Standard"), 1.0), (tr("大（默认）", "Large (default)"), 1.15), (tr("特大", "Extra large"), 1.3)]
+    }
     /// 实际用的字号倍数（大屏模式关着时是 1）。
     var effectiveFontScale: CGFloat { enabled ? CGFloat(fontScale) : 1 }
 

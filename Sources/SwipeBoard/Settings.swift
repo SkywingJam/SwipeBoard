@@ -91,56 +91,62 @@ struct SettingsView: View {
     var body: some View {
         Form {
             if !model.trusted { permissionSection }
-            Section("通用") {
-                Picker("键盘大小", selection: $model.width) {
+            Section(tr("通用", "General")) {
+                Picker(tr("键盘大小", "Keyboard size"), selection: $model.width) {
                     ForEach(KeyboardPanel.Placement.presets, id: \.self) { p in
-                        Text("屏幕宽度 \(Int((p * 100).rounded()))%").tag(p)
+                        Text(tr("屏幕宽度 \(Int((p * 100).rounded()))%", "\(Int((p * 100).rounded()))% of screen width")).tag(p)
                     }
                 }
                 if !model.widthIsPreset {
-                    Text("现在的大小是拖动缩放调的，不在预设上（显示的是最接近的一档）。").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("现在的大小是拖动缩放调的，不在预设上（显示的是最接近的一档）。",
+                            "The current size was set by dragging and isn't a preset (the closest preset is shown).")).font(.caption).foregroundStyle(.secondary)
                 }
-                Button("恢复默认大小和位置") { model.host?.resetPlacement(); model.refresh() }
-                Toggle("前台 App 全屏时自动隐藏", isOn: $model.autoHide)
+                Button(tr("恢复默认大小和位置", "Reset size and position")) { model.host?.resetPlacement(); model.refresh() }
+                Toggle(tr("前台 App 全屏时自动隐藏", "Hide while the front app is full screen"), isOn: $model.autoHide)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("显示 / 隐藏：⌃⌥Space、菜单栏图标"
-                         + ((model.host?.gestureAvailable ?? false) ? "、四指轻点触控板" : "（四指轻点不可用：读不到触控板）"))
-                    Text("把键盘拖出屏幕左右边缘，或快速往左右一甩，收起成贴边小图标；点图标展开。")
+                    Text(tr("显示 / 隐藏：⌃⌥Space、菜单栏图标", "Show / hide: ⌃⌥Space, the menu bar icon")
+                         + ((model.host?.gestureAvailable ?? false)
+                            ? tr("、四指轻点触控板", ", or a four-finger tap on the trackpad")
+                            : tr("（四指轻点不可用：读不到触控板）", " (four-finger tap unavailable: trackpad not readable)")))
+                    Text(tr("把键盘拖出屏幕左右边缘，或快速往左右一甩，收起成贴边小图标；点图标展开。",
+                            "Drag the keyboard past the left or right screen edge, or flick it sideways, to tuck it into a small edge icon; click the icon to bring it back."))
                 }
                 .font(.callout).foregroundStyle(.secondary)
             }
             Section {
-                Toggle("大屏模式", isOn: $model.bigScreen.enabled)
+                Toggle(tr("大屏模式", "Big-screen mode"), isOn: $model.bigScreen.enabled)
                 Group {
-                    Toggle("光标所在的键浮起", isOn: $model.bigScreen.focus)
-                    Toggle("滑动时显示实时首选", isOn: $model.bigScreen.liveTop)
-                    Toggle("点键时弹出放大的字母", isOn: $model.bigScreen.popup)
-                    Toggle("高对比（黑底、粗体、黄色强调）", isOn: $model.bigScreen.highContrast)
-                    Picker("字号", selection: $model.bigScreen.fontScale) {
+                    Toggle(tr("光标所在的键浮起", "Lift the key under the pointer"), isOn: $model.bigScreen.focus)
+                    Toggle(tr("滑动时显示实时首选", "Show the top suggestion while swiping"), isOn: $model.bigScreen.liveTop)
+                    Toggle(tr("点键时弹出放大的字母", "Pop up an enlarged letter on tap"), isOn: $model.bigScreen.popup)
+                    Toggle(tr("高对比（黑底、粗体、黄色强调）", "High contrast (black, bold, yellow accents)"), isOn: $model.bigScreen.highContrast)
+                    Picker(tr("字号", "Text size"), selection: $model.bigScreen.fontScale) {
                         ForEach(BigScreenOptions.fontScales, id: \.1) { name, scale in Text(name).tag(scale) }
                     }
                     .pickerStyle(.segmented)
                 }
                 .disabled(!model.bigScreen.enabled)
             } header: {
-                Text("大屏模式（电视）")
+                Text(tr("大屏模式（电视）", "Big-screen mode (TV)"))
             } footer: {
-                Text("帮你在远处对准、及早发现认错。大屏模式和普通模式各记一份键盘大小和位置（大屏默认屏幕宽度 62%）。")
+                Text(tr("帮你在远处对准、及早发现认错。大屏模式和普通模式各记一份键盘大小和位置（大屏默认屏幕宽度 62%）。",
+                        "Helps you aim from across the room and catch mistakes early. Big-screen and normal mode each remember their own keyboard size and position (big-screen defaults to 62% of the screen width)."))
             }
             if model.trusted { permissionSection }
             Section {
-                Toggle("记录日常滑动", isOn: $model.daily)
+                Toggle(tr("记录日常滑动", "Record everyday swipes"), isOn: $model.daily)
                 HStack {
-                    Text("本机已记 \(model.dailyCount) 笔")
+                    Text(tr("本机已记 \(model.dailyCount) 笔", "\(model.dailyCount) swipes recorded on this Mac"))
                     Spacer()
-                    Button("打开文件夹") { model.host?.openDailyFolder() }
-                    Button("删除全部…") { model.host?.deleteDaily(); model.refresh() }.disabled(model.dailyCount == 0)
+                    Button(tr("打开文件夹", "Open folder")) { model.host?.openDailyFolder() }
+                    Button(tr("删除全部…", "Delete all…")) { model.host?.deleteDaily(); model.refresh() }.disabled(model.dailyCount == 0)
                 }
-                Button("打开测试平台…") { model.host?.openTestBench() }
+                Button(tr("打开测试平台…", "Open test bench…")) { model.host?.openTestBench() }
             } header: {
-                Text("数据")
+                Text(tr("数据", "Data"))
             } footer: {
-                Text("日常记录只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。")
+                Text(tr("日常记录只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
+                        "Everyday recording stays on this Mac and is used to improve recognition. It keeps only swipe paths and the inferred words — never tapped keys, input in password fields, rare words (such as names), the app, surrounding text or the time."))
             }
         }
         .formStyle(.grouped)
@@ -153,16 +159,17 @@ struct SettingsView: View {
             HStack {
                 Image(systemName: model.trusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(model.trusted ? .green : .orange)
-                Text(model.trusted ? "辅助功能：已授权" : "辅助功能：未授权")
+                Text(model.trusted ? tr("辅助功能：已授权", "Accessibility: allowed") : tr("辅助功能：未授权", "Accessibility: not allowed"))
                 Spacer()
-                if !model.trusted { Button("授权…") { model.requestAccessibility() } }
+                if !model.trusted { Button(tr("授权…", "Allow…")) { model.requestAccessibility() } }
             }
             if !model.trusted {
-                Text("SwipeBoard 要用辅助功能权限把字打进当前的 App、读取系统拼音的候选、检测全屏。点“授权…”，在系统设置里打开 SwipeBoard 的开关；打开后这里会自动变成“已授权”。")
+                Text(tr("SwipeBoard 要用辅助功能权限把字打进当前的 App、读取系统拼音的候选、检测全屏。点“授权…”，在系统设置里打开 SwipeBoard 的开关；打开后这里会自动变成“已授权”。",
+                        "SwipeBoard needs Accessibility access to type into the current app, read the system Pinyin candidates and detect full screen. Click “Allow…” and turn SwipeBoard on in System Settings; this will switch to “allowed” on its own."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         } header: {
-            Text("权限")
+            Text(tr("权限", "Permissions"))
         }
     }
 }
@@ -179,7 +186,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     func open() {
         if window == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
-            w.title = "SwipeBoard 设置"
+            w.title = tr("SwipeBoard 设置", "SwipeBoard Settings")
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             w.delegate = self
