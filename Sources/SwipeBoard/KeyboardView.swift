@@ -687,7 +687,7 @@ final class KeyboardView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard drawsBackground else { return }
         theme.snapshotFill.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: unit * 0.3, yRadius: unit * 0.3).fill()
+        NSBezierPath(roundedRect: bounds, xRadius: unit * Self.windowRadiusUnits, yRadius: unit * Self.windowRadiusUnits).fill()
     }
 
     /// 画和 dirtyRect 相交的键。live 为 false 时画“没按下”的样子（底图）；为 true 时按现在的状态画（测速比较用）：
@@ -1044,9 +1044,12 @@ final class KeyboardView: NSView {
         for (b, name, color) in [(TopButton.grip, "arrow.up.left.and.arrow.down.right", gripColor), (.hide, "minus", hideColor)] {
             let box = cornerBox(right: b == .grip)
             if hoverButton == b {
+                // 贴着窗口的那个外角和窗口圆角同心（半径 = 窗口圆角 − 离边距离），其余三个角用小圆角：
+                // 方块只有 0.39 键宽，四个角都用外角半径会变成圆，圆心对不上窗口圆角的圆心。
                 hoverFill.setFill()
-                let rad = Self.windowRadiusUnits * u - Self.cornerInsetUnits * u
-                NSBezierPath(roundedRect: box, xRadius: rad, yRadius: rad).fill()
+                let outer = Self.windowRadiusUnits * u - Self.cornerInsetUnits * u
+                let inner = max(0, min(outer, box.width - outer))
+                cornerPath(box, outer: outer, inner: inner, right: b == .grip).fill()
             }
             if b == .grip {
                 drawResizeArc(in: box, color: color, u: u)
@@ -1055,6 +1058,23 @@ final class KeyboardView: NSView {
                 sym.draw(in: CGRect(x: box.midX - sz.width / 2, y: box.midY - sz.height / 2, width: sz.width, height: sz.height))
             }
         }
+    }
+
+    /// 圆角方块：贴窗口的外角（左上或右上，视图是翻转坐标，上边 y 小）半径 outer，其余三个角 inner。
+    private func cornerPath(_ r: CGRect, outer: CGFloat, inner: CGFloat, right: Bool) -> NSBezierPath {
+        let tl = right ? inner : outer, tr = right ? outer : inner
+        let p = NSBezierPath()
+        p.move(to: CGPoint(x: r.minX + tl, y: r.minY))
+        p.line(to: CGPoint(x: r.maxX - tr, y: r.minY))
+        p.appendArc(withCenter: CGPoint(x: r.maxX - tr, y: r.minY + tr), radius: tr, startAngle: 270, endAngle: 360)
+        p.line(to: CGPoint(x: r.maxX, y: r.maxY - inner))
+        p.appendArc(withCenter: CGPoint(x: r.maxX - inner, y: r.maxY - inner), radius: inner, startAngle: 0, endAngle: 90)
+        p.line(to: CGPoint(x: r.minX + inner, y: r.maxY))
+        p.appendArc(withCenter: CGPoint(x: r.minX + inner, y: r.maxY - inner), radius: inner, startAngle: 90, endAngle: 180)
+        p.line(to: CGPoint(x: r.minX, y: r.minY + tl))
+        p.appendArc(withCenter: CGPoint(x: r.minX + tl, y: r.minY + tl), radius: tl, startAngle: 180, endAngle: 270)
+        p.close()
+        return p
     }
 
     /// 右上角的缩放手柄：一段和窗口圆角同向的四分之一圆弧（类似 iPadOS 窗口角上的缩放弧）。
