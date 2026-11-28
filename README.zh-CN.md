@@ -69,7 +69,7 @@ scripts/build-app.sh --open
 - [docs/status.md](docs/status.md)：现在的功能、测得的效果、待办
 - [docs/development.md](docs/development.md)：代码结构、构建签名、测试评测、调试开关、数据来源
 - [docs/experiments.md](docs/experiments.md)：识别算法的演进和各项调研的结论
-- [docs/voice-input.md](docs/voice-input.md)：语音输入键的可行性（还没做）
+- [docs/voice-input.md](docs/voice-input.md)：语音输入键：可行性调研和已做的部分
 - [docs/design/](docs/design/)：界面方案图（浏览器打开）
 - [docs/archive/](docs/archive/)：旧版文档
 

@@ -71,7 +71,7 @@ The project documents are written in Chinese.
 - [docs/status.md](docs/status.md): current features, measured results, to-dos
 - [docs/development.md](docs/development.md): code layout, building and signing, tests and evaluation, debug flags, data sources
 - [docs/experiments.md](docs/experiments.md): how the recognizer evolved and what each investigation found
-- [docs/voice-input.md](docs/voice-input.md): feasibility of a voice input key (not built yet)
+- [docs/voice-input.md](docs/voice-input.md): voice input: feasibility study and what is built
 - [docs/design/](docs/design/): UI mockups (open in a browser)
 - [docs/archive/](docs/archive/): older documents
 
