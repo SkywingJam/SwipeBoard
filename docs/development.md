@@ -32,6 +32,10 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 发版：先跑 `perf-check`，再用 `gh release create v版本 dist/*.zip dist/*.sha256 --prerelease` 上传。
 - 打包标识 `com.skywingjam.swipeboard`（v0.2.0 起；之前是开发时的 `local.swipeboard`）。改标识会让辅助功能授权失效（要重新授权一次）；设置（UserDefaults 按标识存）由 `SettingsMigration` 在启动时从旧标识搬过来。以后不要再改。
 
+## App 图标
+
+`scripts/make-icon.sh` 生成 `Resources/AppIcon.icns`（16–1024 各尺寸）和 README 用的 `docs/images/icon.png`，画法在 `scripts/make-icon.swift`：浅色底、白色键帽（S）、一道蓝色滑动轨迹从键帽后面斜着穿过（2026-11-28 用户从四个方向里选定）。`build-app.sh` 把图标放进 App（`CFBundleIconFile`）。改了画法重跑脚本，图标文件和画法一起提交。
+
 ## 更新配图
 
 `scripts/update-images.sh` 一键重新生成 `docs/images/` 的全部配图：横幅（中英）、浅色、中文、高对比几张离屏画，不需要屏幕和权限。加 `--with-screen` 再截一张“跟着输入框”的真实屏幕：会用 Brave 或 Chrome 打开一个演示页、临时启动键盘（`-followFocus YES` 只对这次运行生效），按 `SWIPEBOARD_FOCUSLOG` 记下的输入框和键盘位置算截图范围，只截这一块；要屏幕亮着、终端有屏幕录制权限。界面改了样子之后跑一遍再提交。

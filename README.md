@@ -1,4 +1,6 @@
-# SwipeBoard
+<p align="center"><img src="docs/images/icon.png" width="112" alt="SwipeBoard icon"></p>
+
+<h1 align="center">SwipeBoard</h1>
 
 **English** · [简体中文](README.zh-CN.md)
 
