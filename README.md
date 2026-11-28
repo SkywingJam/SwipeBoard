@@ -11,6 +11,7 @@ A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or thr
 - **Swipe typing**: one word per stroke, or several words in one stroke (`whatis` → `what is`, `wode` → 我的). English uses the previous word to predict the next one. Recognition runs in the background, so the keyboard stays smooth (measured at 100 Hz with almost no dropped frames).
 - **Chinese**: swipe Pinyin; the system "Pinyin – Simplified" input source converts it. Its candidates appear on the keyboard numbered 1–0; tap one or press its number.
 - **Candidates**: three suggestions per stroke, tap to replace. Backspace removes the whole word you just swiped.
+- **Learns your words** (can be turned off): words and Pinyin you pick or correct to rank higher over time, including English words missing from the list such as names. Stored only on this Mac; nothing is learned in password fields.
 - **Editing gestures** (like Gboard):
   - Hold space and slide left or right to move the cursor.
   - Hold backspace and slide left to select words to delete (highlighted live in the text field); release to delete, with one-tap undo.

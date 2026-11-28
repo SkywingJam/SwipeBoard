@@ -83,6 +83,9 @@ public final class UserLexicon: @unchecked Sendable {
         }
     }
 
+    /// 学到的词（英文）或拼音单元的个数（设置窗口显示用）。
+    public var learnedCount: Int { lock.withLock { contents.english.count + contents.pinyin.count } }
+
     func counts(in kind: Language.Kind) -> [String: Int] {
         lock.withLock { kind == .english ? contents.english : contents.pinyin }
     }

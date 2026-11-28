@@ -144,6 +144,9 @@ public final class InputController {
         try userLexicon.save(to: url)
     }
 
+    /// 个人词库里有几项（英文词和拼音单元合计）。
+    public var learnedWordCount: Int { userLexicon.learnedCount }
+
     public func clearLearnedWords() {
         learningLabeler.handle(.contextBreak)
         userLexicon.clear()

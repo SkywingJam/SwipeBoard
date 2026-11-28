@@ -75,7 +75,7 @@ final class DailyRecorder {
     }
 
     /// 焦点元素是不是密码框。读不到时当成是（宁可少记）。
-    private static func focusedIsSecure(pid: pid_t) -> Bool {
+    static func focusedIsSecure(pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         var focused: CFTypeRef?

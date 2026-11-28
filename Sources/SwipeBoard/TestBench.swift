@@ -264,6 +264,9 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         // 测试期间接管输入事件（日常记录暂停），结束时还给原来的处理。
         savedOnEvent = controller.onEvent
         controller.onEvent = { [weak self] e in self?.handle(e) }
+        // 测试期间不学用词也不用学到的词（题目里的词会被学进去，测出来的准确率也不再是识别器本身的）。
+        savedLearningCheck = controller.wordLearningIsSecure
+        controller.wordLearningIsSecure = { true }
         scroll.isHidden = s.mode == .calibration
         skipButton.isEnabled = true
         stopButton.isEnabled = true
@@ -354,6 +357,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     }
 
     private var savedOnEvent: ((InputEvent) -> Void)?
+    private var savedLearningCheck: (() -> Bool?)?
 
     private func stop(save: Bool) {
         guard let r = recorder else { return }
@@ -364,6 +368,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         recorder = nil
         controller.onEvent = savedOnEvent
         savedOnEvent = nil
+        controller.wordLearningIsSecure = savedLearningCheck
+        savedLearningCheck = nil
         controller.suppressOutput = false
         skipButton.isEnabled = false
         stopButton.isEnabled = false

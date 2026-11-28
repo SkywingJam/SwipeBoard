@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
     private let focusFollower = FocusFollower()
+    private let learningQueue = DispatchQueue(label: "SwipeBoard.Learning", qos: .utility)
+    /// 焦点是不是密码框：nil 表示还不知道（刚换了焦点、正在读）。切换 App、点鼠标、显示键盘时在后台重读。
+    private var focusSecure: Bool?
+    private var focusSecureSeq = 0
     private(set) var gestureAvailable = false
     private let dictation = Dictation()
     private var noticeSerial = 0
@@ -129,7 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.controller.breakContext()
+            self?.refreshFocusSecure()
         }
+        setUpWordLearning()
 
         hotKey = HotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
             self?.toggle()
@@ -719,6 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             controller.reset()
             switchInputSource(to: controller.language.kind)
             panel.keyboardView.prepareToShow()
+            refreshFocusSecure()
             panel.placeOnCurrentScreen()
             if followFocus, let f = focusFollower.current { panel.placeNear(f) }
             panel.orderFrontRegardless()
@@ -730,6 +737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             controller.reset()
             inputSource.restore()
             daily.flush()
+            saveLearnedWords()
         }
         if wantIcon { dockIcon.orderFrontRegardless() } else { dockIcon.orderOut(nil) }
     }
@@ -755,8 +763,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 选中第 i 个系统候选：先对候选按钮执行“按下”，不行就发数字键（系统拼音用 1–9、0 选当前页的候选）。
     private func pickSystemCandidate(_ i: Int) {
+        // 选中系统候选算一次确认：学这个拼音（要在 breakContext 之前）。
+        let confirm = controller.systemCandidateConfirmation()
         systemCandidates.pick(i) { [weak self] ok in
             guard let self else { return }
+            if ok { confirm?() }
             if !ok, i < 10 {
                 EventTextSink().insert(i == 9 ? "0" : String(i + 1))
             }
@@ -864,6 +875,67 @@ extension AppDelegate: NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         daily.flush(wait: true)
+        saveLearnedWords(wait: true)
+    }
+
+    // MARK: - 学习用词
+
+    /// 自动学习用词（设置里可关，默认开）：从点候选、重滑、手打改正、选系统候选里学用户常用的词，提高它们的排序。
+    /// 只存在本机（`~/Library/Application Support/SwipeBoard/learning/words.json`）。密码框里不学也不用。
+    var wordLearning: Bool {
+        get { UserDefaults.standard.object(forKey: "wordLearning") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "wordLearning"); controller.breakContext() }
+    }
+    var learnedWordCount: Int { controller.learnedWordCount }
+
+    private func setUpWordLearning() {
+        do { try controller.loadLearnedWords() } catch { NSLog("SwipeBoard: 读不到个人词库：\(error)") }
+        controller.wordLearningIsSecure = { [weak self] in
+            guard let self, self.wordLearning else { return true }
+            if IsSecureEventInputEnabled() { return true }
+            return self.focusSecure
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshFocusSecure()
+        }
+        refreshFocusSecure()
+    }
+
+    private func refreshFocusSecure() {
+        focusSecure = nil
+        focusSecureSeq += 1
+        let mine = focusSecureSeq
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != ProcessInfo.processInfo.processIdentifier else { return }
+        learningQueue.async { [weak self] in
+            let secure = DailyRecorder.focusedIsSecure(pid: pid)
+            DispatchQueue.main.async {
+                guard let self, mine == self.focusSecureSeq else { return }
+                self.focusSecure = secure
+            }
+        }
+    }
+
+    private func saveLearnedWords(wait: Bool = false) {
+        let save = { [controller] in
+            do { try controller?.saveLearnedWords() } catch { NSLog("SwipeBoard: 个人词库保存失败：\(error)") }
+        }
+        if wait { learningQueue.sync(execute: save) } else { learningQueue.async(execute: save) }
+    }
+
+    @objc func clearLearnedWords() {
+        let alert = NSAlert()
+        alert.messageText = tr("清除学到的词？", "Clear learned words?")
+        alert.informativeText = tr("键盘从你的输入里学到的 \(controller.learnedWordCount) 个词会被清除，排序回到默认。",
+                                   "The \(controller.learnedWordCount) words the keyboard learned from your typing will be cleared and suggestions go back to the defaults.")
+        alert.addButton(withTitle: tr("清除", "Clear"))
+        alert.addButton(withTitle: tr("取消", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            controller.clearLearnedWords()
+            saveLearnedWords()
+        }
+        settings.model.refresh()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

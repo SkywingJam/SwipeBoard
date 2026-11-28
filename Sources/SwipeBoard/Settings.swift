@@ -12,6 +12,9 @@ protocol SettingsHost: AnyObject {
     var gestureAvailable: Bool { get }
     var dictationEngine: Dictation.Engine { get set }
     var dailyEnabled: Bool { get set }
+    var wordLearning: Bool { get set }
+    var learnedWordCount: Int { get }
+    func clearLearnedWords()
     func openDailyFolder()
     func deleteDaily()
     func openTestBench()
@@ -67,6 +70,11 @@ final class SettingsModel: ObservableObject {
         get { host?.dictationEngine ?? .system }
         set { set { $0.dictationEngine = newValue } }
     }
+    var wordLearning: Bool {
+        get { host?.wordLearning ?? true }
+        set { set { $0.wordLearning = newValue } }
+    }
+    var learnedCount: Int { host?.learnedWordCount ?? 0 }
     var daily: Bool {
         get { host?.dailyEnabled ?? false }
         set { set { $0.dailyEnabled = newValue } }
@@ -180,6 +188,12 @@ struct SettingsView: View {
             }
             if model.trusted { permissionSection }
             Section {
+                Toggle(tr("自动学习用词", "Learn my words"), isOn: $model.wordLearning)
+                HStack {
+                    Text(tr("已学 \(model.learnedCount) 个词", "\(model.learnedCount) words learned"))
+                    Spacer()
+                    Button(tr("清除…", "Clear…")) { model.host?.clearLearnedWords(); model.refresh() }.disabled(model.learnedCount == 0)
+                }
                 Toggle(tr("记录日常滑动", "Record everyday swipes"), isOn: $model.daily)
                 HStack {
                     Text(tr("本机已记 \(model.dailyCount) 笔", "\(model.dailyCount) swipes recorded on this Mac"))
@@ -191,8 +205,10 @@ struct SettingsView: View {
             } header: {
                 Text(tr("数据", "Data"))
             } footer: {
-                FooterText(tr("日常记录只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
-                        "Everyday recording stays on this Mac and is used to improve recognition. It keeps only swipe paths and the inferred words — never tapped keys, input in password fields, rare words (such as names), the app, surrounding text or the time."))
+                FooterText(tr("学到的词只存在本机：从你点的候选、改正、选的系统候选里学常用词（英文也会学词表里没有的词，如人名，见过两次才用），让它们排得更前。密码框里不学。"
+                              + "日常记录也只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
+                        "Learned words stay on this Mac: the keyboard learns words you use from the candidates you tap, your corrections and the system candidates you pick (in English also words missing from its list, such as names, once seen twice) and ranks them higher. Nothing is learned in password fields. "
+                        + "Everyday recording also stays on this Mac and is used to improve recognition. It keeps only swipe paths and the inferred words — never tapped keys, input in password fields, rare words (such as names), the app, surrounding text or the time."))
             }
         }
         .formStyle(.grouped)

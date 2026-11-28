@@ -73,11 +73,12 @@ D="${SWIPEBOARD_EVAL_DIR:-$HOME/Working Bench/SwipeBoard-data}"
 - 日常数据已打乱，按文件里的顺序回放，结果会随文件顺序变动。答案也可能来自首选推断。数据仓库有 `daily/train`、`daily/test` 时可分别传这两个路径。FUTO 子集已随机抽样，也没有作者编号，整个 dev 回放共用一份词库，用来看混合作者时的影响。
 - `--trace 答案` 可重复传入。每次出现在数据里时会列出两种首选，以及单独预先确认该答案 8 次后的首选。预学用另一份词库，数字不计入准确率。回放把每笔答案当作一次确认，文件里的标签无法还原每次退格、确认的时机和同一次改正标注了几笔。
 
-### App 接入个人词库
+### 个人词库在 App 里怎么接的
 
-- 启动时用 `controller.loadLearnedWords()`，默认路径 `~/Library/Application Support/SwipeBoard/learning/words.json`。没有文件时用空词库。应用可在后台队列调用 `saveLearnedWords()`，退出前等最后一次保存完成。清空用 `clearLearnedWords()`，忘掉一项用 `forgetLearnedWord(_:in:)`，随后保存。JSON 只存中英分开的词和计数。
-- 给 `controller.wordLearningIsSecure` 接入和“日常记录”相同的安全输入与焦点判断。这个回调在输入线程读取，返回当前焦点已确认的结果。只有 `false` 才允许学习和使用个人词库。焦点变化时作废旧结果，调用 `breakContext()`，待新焦点确认后再返回 `false`。`true`、`nil` 和采样模式都会丢弃未定的学习内容。打字测试用可写文本框时也应暂停学习。
-- 输入控制器会自动处理接受、点选、重滑、手打改正和紧接着的整词退格。发起系统拼音候选点选前取 `systemCandidateConfirmation()`，确认候选上屏后在输入线程调用返回的回调，然后再打断上下文。异步点选期间出现新输入时，旧回调会作废。个人词库提高拼音排序，汉字仍由系统拼音负责。
+- 启动时 `loadLearnedWords()`；收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。路径 `~/Library/Application Support/SwipeBoard/learning/words.json`，JSON 只存中英分开的词和计数。
+- `wordLearningIsSecure`：设置里关了、系统安全输入开着、焦点是密码框、焦点状态还没读出来，都返回“不安全”（不学也不用）。焦点状态缓存在 `AppDelegate.focusSecure`，切换 App、点鼠标、显示键盘时清空并在后台重读（和日常记录共用 `DailyRecorder.focusedIsSecure`）。测试平台运行期间换成恒为“不安全”，结束时恢复。
+- 选系统拼音候选：点选前取 `systemCandidateConfirmation()`，系统确认上屏后调用，再 `breakContext()`。
+- 验证：`--probe-frames` 往 TextEdit 滑完，`words.json` 里应有 hello、world、this；往密码框滑应什么都没学。测完删掉这个文件，免得测试的词留在用户词库里。
 
 ### 日常记录
 
