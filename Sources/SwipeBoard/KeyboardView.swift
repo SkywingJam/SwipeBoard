@@ -39,8 +39,9 @@ final class KeyboardView: NSView {
         addSubview(tintView)
         addSubview(topView)
         addSubview(keysView)
-        addSubview(tilesView)
         addSubview(trailView)
+        // 按键小图层（按下、浮起、删词、移动光标）在轨迹上面：浮起的键要盖住轨迹（方案 B）。
+        addSubview(tilesView)
         addSubview(popupView)
         popupView.isHidden = true
         addSubview(bubbleView)
@@ -249,18 +250,19 @@ final class KeyboardView: NSView {
             shown.draw(img, in: CGRect(x: f.minX * scale, y: (bounds.height - f.maxY) * scale,
                                        width: CGFloat(img.width), height: CGFloat(img.height)))
         }
-        // 和窗口里的层次一样：顶层、按键底图、按键小图层、轨迹、气泡。
+        // 和窗口里的层次一样：顶层、按键底图、轨迹、按键小图层、气泡。
         blit(topView)
         blit(keysView)
-        for t in tilesView.subviews { blit(t) }
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
+        for t in tilesView.subviews { blit(t) }
         if !popupView.isHidden { blit(popupView) }
         if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawHandles(self.unit)
             self.drawCandidates(self.unit * self.fontScale)
-            self.drawKeys(in: r, look: self.currentLook, live: true)
+            self.drawKeys(in: r, look: self.currentLook, live: false)
             self.trailView.draw(r)
+            self.drawKeyTiles(in: r, look: self.currentLook)
             if let k = self.popupKey { self.drawPopup(for: k, look: self.currentLook) }
             if let b = self.bubbleText { self.drawBubble(b, at: self.bubbleRect) }
         }
@@ -384,7 +386,7 @@ final class KeyboardView: NSView {
     private func tileRect(for key: Key) -> CGRect {
         let s = keysView.scale
         // 留出按下时描边的宽度；浮起的键放大了，还要留出投影。
-        let r = key == liftedKey ? liftRect(key).insetBy(dx: -unit * 0.4, dy: -unit * 0.4).offsetBy(dx: 0, dy: unit * 0.12)
+        let r = key == liftedKey ? liftRect(key).insetBy(dx: -unit * 0.45, dy: -unit * 0.45).offsetBy(dx: 0, dy: unit * 0.16)
                                  : keyRect(key).insetBy(dx: -max(3, unit * 0.05), dy: -max(3, unit * 0.05))
         let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
         return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
@@ -687,7 +689,12 @@ final class KeyboardView: NSView {
     private func drawKeys(in dirtyRect: NSRect, look: KeysLook, live: Bool) {
         let keys = KeyboardLayout.keys(for: look.layer).filter { keyRect($0).insetBy(dx: -3, dy: -3).intersects(dirtyRect) }
         for key in keys { drawKey(key, look: look, state: nil, u: unit) }
-        guard live else { return }
+        if live { drawKeyTiles(in: dirtyRect, look: look) }
+    }
+
+    /// 按现在的状态画变了样子的键（按键小图层的内容），浮起的键最后画（在最上面）。测速比较用。
+    private func drawKeyTiles(in dirtyRect: NSRect, look: KeysLook) {
+        let keys = KeyboardLayout.keys(for: look.layer).filter { keyRect($0).insetBy(dx: -3, dy: -3).intersects(dirtyRect) }
         for key in keys where key != liftedKey { if let st = liveState(of: key) { drawKey(key, look: look, state: st, u: unit) } }
         if let k = liftedKey, keys.contains(k), let st = liveState(of: k) { drawKey(k, look: look, state: st, u: unit) }
     }
@@ -708,11 +715,13 @@ final class KeyboardView: NSView {
                 let lr = liftRect(key)
                 let lradius = u * 0.2
                 NSGraphicsContext.saveGraphicsState()
-                let sh = NSShadow()
-                sh.shadowColor = NSColor(white: 0, alpha: 0.55)
-                sh.shadowBlurRadius = u * 0.3
-                sh.shadowOffset = NSSize(width: 0, height: -u * 0.12)
-                sh.set()
+                // 方案 B：0 0.12u 0.35u rgba(0,0,0,.55)；深色键盘上看不太出来，加深一些。
+                // 用 CGContext 的投影并乘上像素比例（NSShadow 的偏移和模糊不随 2 倍像素放大，只有一半）。
+                if let ctx = NSGraphicsContext.current?.cgContext {
+                    let s = ctx.ctm.a.magnitude
+                    ctx.setShadow(offset: CGSize(width: 0, height: -u * 0.16 * s), blur: u * 0.32 * s,
+                                  color: NSColor(white: 0, alpha: 0.75).cgColor)
+                }
                 t.liftFill.setFill()
                 NSBezierPath(roundedRect: lr, xRadius: lradius, yRadius: lradius).fill()
                 NSGraphicsContext.restoreGraphicsState()
