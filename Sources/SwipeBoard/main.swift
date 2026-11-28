@@ -1277,7 +1277,7 @@ final class BenchClock: PrewarmClock {
               timers[i].at <= end + 1e-9 {
             let e = timers.remove(at: i)
             t = max(t, e.at)
-            e.f()
+            autoreleasepool { e.f() }
         }
         t = max(t, end)
         return drawn - n0
@@ -1325,7 +1325,8 @@ enum DrawBench {
         controller.runRecognition = { work, done in recognitions.append((work, done)) }
         let view = KeyboardView(controller: controller)
         controller.onChange = { [weak view] in view?.needsDisplay = true }
-        PaintView.fallbackScale = 1
+        // BENCH_SCALE=2 按 2 倍像素测（配 BENCH_DRAW_WIDTH=530 就是真实窗口里大屏模式键盘的像素），门禁用默认的 1 倍。
+        PaintView.fallbackScale = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_SCALE"] ?? "") ?? 1)
         let w = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_DRAW_WIDTH"] ?? "") ?? 2380)
         // 高度取整：位图按整像素分配。
         // 提前画图用虚拟时钟驱动窗口里的调度代码（见 BenchClock）。
@@ -1339,10 +1340,12 @@ enum DrawBench {
 
         /// 做一个操作并生成要重画的图，返回毫秒。
         func step(_ f: () -> Void) -> Double {
-            let t = CACurrentMediaTime()
-            f()
-            view.commitForBench()
-            return (CACurrentMediaTime() - t) * 1000
+            autoreleasepool {
+                let t = CACurrentMediaTime()
+                f()
+                view.commitForBench()
+                return (CACurrentMediaTime() - t) * 1000
+            }
         }
         /// 要靠提前画好的图的一帧（切换语言、第一次使用）：计时，并检查这一帧没有现画大图。
         /// 按键底图、浮起的按键小图、放大字母、没有底的顶层都应该用缓存；普通（不浮起）的按键小图很便宜，
@@ -1369,8 +1372,18 @@ enum DrawBench {
 
         var stale = 0
         var staleAt = ""
+        // 缓存的图一共占多少字节，每个检查点取最大（门禁 draw_cache_mb）。
+        var cacheMax = 0
+        var cacheMaxAt = ""
         func check(_ name: String) {
-            let n = view.staleForBench()
+            let c = view.cacheBytesForBench.total
+            if c > cacheMax {
+                cacheMax = c
+                let b = view.cacheBytesForBench
+                func mb(_ n: Int) -> String { String(format: "%.1f", Double(n) / 1_048_576) }
+                cacheMaxAt = "\(name)：按键底图 \(mb(b.keys))、小图 \(mb(b.tiles))、放大字母 \(mb(b.popups))、其他 \(mb(c - b.keys - b.tiles - b.popups)) MB"
+            }
+            let n = autoreleasepool { view.staleForBench() }
             if n > stale || n < 0 { stale = max(stale, n < 0 ? Int.max / 2 : n); staleAt = name }
         }
 
@@ -1632,7 +1645,7 @@ enum DrawBench {
         if controller.language.kind != .english { press(.globe) }
 
         var full: [Double] = []
-        for _ in 0..<5 { full.append(view.fullRenderForBench()) }
+        for _ in 0..<5 { full.append(autoreleasepool { view.fullRenderForBench() }) }
 
         // 第一次使用（放在整块重画之后，不改变前面各项的测量条件）：收起再显示键盘（缓存全清），空闲一会儿（窗口里的提前画图调度在虚拟时钟下跑，
         // 见 BenchClock），然后第一次做某个操作，取最长的一帧。
@@ -1696,14 +1709,34 @@ enum DrawBench {
         view.commitForBench()
         if topBaseMismatch > 0 { stale = max(stale, topBaseMismatch); staleAt = "顶层铺底和整个现画不一样" }
 
+        // 按键底图层去掉了顶栏区域（keysFrame）：生成的底图和整块键盘大小的图逐字节一样。深色、浅色外观，普通、大屏（字号大）、高对比。
+        var marginInk = 0
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            view.appearance = NSAppearance(named: appearance)
+            for mode in ["普通", "大屏", "高对比"] {
+                var o = BigScreenOptions()
+                o.enabled = mode != "普通"
+                o.highContrast = mode == "高对比"
+                view.bigScreen = o
+                let n = autoreleasepool { view.keysTrimMismatchForBench() }
+                if n > 0 { print("按键底图裁掉顶栏后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
+                marginInk += n
+            }
+        }
+        view.appearance = nil
+        view.bigScreen = BigScreenOptions()
+        view.commitForBench()
+        if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏后和整张图不一样" }
 
+
+        print(String(format: "缓存的图最多 %.1f MB（%@）", Double(cacheMax) / 1_048_576, cacheMaxAt))
         print("要靠提前画好的图的 \(targetFrames) 帧里，\(prewarmMiss) 帧现画了大图；松手到出字 \(releaseSamples) 笔里 \(releaseIncomplete) 笔没完成")
 
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
             "draw_tap_p95_ms": q(tap, 0.95), "draw_toggle_p95_ms": q(toggle, 0.95), "draw_release_p95_ms": q(release, 0.95),
-            "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
+            "draw_full_ms": q(full, 0.5), "draw_cache_mb": cacheMax > 0 ? Double(cacheMax) / 1_048_576 : -1, "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
             "draw_lang_big_max_ms": langBig.max() ?? -1,
             "draw_first_toggle_max_ms": firstToggle.max() ?? -1, "draw_first_hover_max_ms": firstHover.max() ?? -1,
             "release_en_p50_ms": q(releaseLatency["en"] ?? [-1], 0.5), "release_en_p95_ms": q(releaseLatency["en"] ?? [-1], 0.95),

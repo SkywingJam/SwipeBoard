@@ -129,10 +129,16 @@ final class KeyboardView: NSView {
     // 背景是系统毛玻璃（glass）加一层半透明底色（tintView），由显卡合成。
 
     private lazy var keysView: PaintView = {
-        let v = PaintView { [unowned self] r in self.drawKeys(in: r, look: self.currentLook, live: false) }
+        // 这层的范围不含顶栏（见 keysFrame）：挪回键盘坐标再画。
+        let v = PaintView { [unowned self] r in
+            let f = self.keysView.frame
+            NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
+            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: self.currentLook, live: false)
+        }
         v.cachedImage = { [unowned self] scale in
-            let look = self.currentLook
-            guard let img = self.keysCache[look], img.width == PaintView.pixels(self.bounds.width, scale) else { return nil }
+            let look = self.currentLook, f = self.keysView.frame
+            guard let img = self.keysCache[look], img.width == PaintView.pixels(f.width, scale),
+                  img.height == PaintView.pixels(f.height, scale) else { return nil }
             return img
         }
         v.didRender = { [unowned self] img in
@@ -363,10 +369,14 @@ final class KeyboardView: NSView {
         return false
     }
 
-    /// 离屏画一张某种样子的按键底图（格式、色彩空间和 PaintView 一致）。
+    /// 离屏画一张某种样子的按键底图（范围、格式、色彩空间和 keysView 现画的一致）。
     private func renderKeys(look: KeysLook, scale: CGFloat) -> CGImage? {
-        guard let ctx = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
-        PaintView.draw(in: ctx, rect: bounds, scale: scale) { r in self.drawKeys(in: r, look: look, live: false) }
+        let f = keysView.frame
+        guard let ctx = PaintView.makeBitmap(size: f.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
+        PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: f.size), scale: scale) { r in
+            NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
+            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: look, live: false)
+        }
         return ctx.makeImage()
     }
 
@@ -376,11 +386,51 @@ final class KeyboardView: NSView {
         prepareToShow()
     }
 
-    /// 测速用：缓存占的内存。
-    var cacheBytesForBench: (keys: Int, tiles: Int, popups: Int, topBase: Int, keyboard: Int, tileCount: Int, popupCount: Int) {
-        (keysCache.values.reduce(0) { $0 + ImageCache.bytes(of: $1) }, tileCache.bytes, popupCache.bytes,
-         topBaseCache.values.reduce(0) { $0 + ImageCache.bytes(of: $1) },
-         PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count)
+    /// 测速用：按键底图层去掉了上面的顶栏区域（keysFrame），检查生成的底图和以前整块键盘大小的图一样：在整块键盘大小的
+    /// 位图上画，返回不一样的像素数——范围外不透明度不为 0 的像素，加上范围内和 renderKeys 逐字节不同的像素。
+    /// 漏画检查 staleForBench 允许每个通道差 8，淡的投影边被裁掉它看不出来。每种语言的小写、Shift、符号层。
+    func keysTrimMismatchForBench() -> Int {
+        let s = keysView.scale
+        var n = 0
+        /// 在 canvas 上画，和 actual（范围是 inner）比较。两个范围都在整像素上。
+        func compare(_ actual: CGImage?, inner: CGRect, canvas: CGRect, _ draw: () -> Void) {
+            guard let actual, let ctx = PaintView.makeBitmap(size: canvas.size, scale: s, colorSpace: nil) else { n += 1; return }
+            PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: canvas.size), scale: s) { _ in
+                NSGraphicsContext.current?.cgContext.translateBy(x: -canvas.minX, y: -canvas.minY)
+                draw()
+            }
+            guard let data = ctx.data, let ad = actual.dataProvider?.data, let pa = CFDataGetBytePtr(ad) else { n += 1; return }
+            let p = data.assumingMemoryBound(to: UInt8.self)
+            let x0 = Int(((inner.minX - canvas.minX) * s).rounded()), y0 = Int(((inner.minY - canvas.minY) * s).rounded())
+            guard actual.width <= ctx.width - x0, actual.height <= ctx.height - y0 else { n += actual.width * actual.height; return }
+            for y in 0..<ctx.height {
+                for x in 0..<ctx.width {
+                    let i = y * ctx.bytesPerRow + x * 4
+                    let ax = x - x0, ay = y - y0
+                    if ax >= 0, ay >= 0, ax < actual.width, ay < actual.height {
+                        let j = ay * actual.bytesPerRow + ax * 4
+                        if p[i] != pa[j] || p[i + 1] != pa[j + 1] || p[i + 2] != pa[j + 2] || p[i + 3] != pa[j + 3] { n += 1 }
+                    } else if p[i + 3] != 0 { n += 1 }
+                }
+            }
+        }
+        for lang in controller.languages.map(\.label) {
+            for look in [KeysLook(layer: .letters, shift: .off, language: lang), KeysLook(layer: .letters, shift: .once, language: lang),
+                         KeysLook(layer: .symbols, shift: .off, language: lang)] {
+                compare(renderKeys(look: look, scale: s), inner: keysView.frame, canvas: bounds) { self.drawKeys(in: self.bounds, look: look, live: false) }
+            }
+        }
+        return n
+    }
+
+    /// 测速用：缓存占的内存。total 是所有缓存的图（含顶层按内容缓存的几张、候选清空后的候选栏、键的底子），门禁 draw_cache_mb 用。
+    var cacheBytesForBench: (keys: Int, tiles: Int, popups: Int, topBase: Int, keyboard: Int, tileCount: Int, popupCount: Int, total: Int) {
+        func sum<K>(_ d: [K: CGImage]) -> Int { d.values.reduce(0) { $0 + ImageCache.bytes(of: $1) } }
+        let keys = sum(keysCache), topBase = sum(topBaseCache)
+        let total = keys + tileCache.bytes + popupCache.bytes + topBase + sum(topCache) + (clearedTop.map { ImageCache.bytes(of: $0.image) } ?? 0)
+            + sum(keyBaseCache)
+        return (keys, tileCache.bytes, popupCache.bytes, topBase,
+                PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count, total)
     }
 
     /// 测速用：顶层铺底生成的图和整个现画的逐字节比较（现在的状态和候选清空后的状态），返回不同的像素数。
@@ -415,10 +465,7 @@ final class KeyboardView: NSView {
     /// 能发现“画按键时读了样子以外的状态”：那样缓存的图会和现画的不一样。
     func staleKeysCachePixels() -> Int? {
         let scale = keysView.scale
-        guard let cached = keysCache[currentLook],
-              let ctx = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
-        PaintView.draw(in: ctx, rect: bounds, scale: scale) { r in self.drawKeys(in: r, look: self.currentLook, live: false) }
-        guard let fresh = ctx.makeImage() else { return nil }
+        guard let cached = keysCache[currentLook], let fresh = renderKeys(look: currentLook, scale: scale) else { return nil }
         return PaintView.diffPixels(cached, fresh)
     }
 
@@ -654,7 +701,8 @@ final class KeyboardView: NSView {
     /// 对齐到整像素（小图不被拉伸）。
     private func tileRect(for key: Key, lifted: Bool) -> CGRect {
         let s = keysView.scale
-        // 留出按下时描边的宽度；浮起的键放大了，还要留出投影。
+        // 留出按下时描边的宽度；浮起的键放大了，还要留出投影。投影实际只伸出约 0.32 个键宽，四周约 18% 是全透明的，
+        // 但不能留小：投影的模糊随画布大小变，2 倍像素时范围小了个别像素差 1（2026-11-29 试过 0.36）。
         let r = lifted ? liftRect(key).insetBy(dx: -unit * 0.45, dy: -unit * 0.45).offsetBy(dx: 0, dy: unit * 0.16)
                                  : keyRect(key).insetBy(dx: -max(3, unit * 0.05), dy: -max(3, unit * 0.05))
         let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
@@ -796,13 +844,25 @@ final class KeyboardView: NSView {
         let s = keysView.scale
         topView.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                height: ((keysOrigin.y - unit * KeyboardLayout.numberRowHeight) * s).rounded(.up) / s)
-        keysView.frame = bounds
+        keysView.frame = keysFrame
         tilesView.frame = bounds
         trailView.frame = bounds
         trailView.lineWidth = trailWidth
         for (_, t) in tiles { t.view.removeFromSuperview() }
         tiles = [:]
         redrawAll()
+    }
+
+    /// 按键底图层的范围：从数字行往上 4 pt 开始（键的投影最多伸出键 3 pt）到底边。上面是顶栏，没有按键，
+    /// 不放进这层：每张底图少约四分之一的内存，整块重画也少清一块（530 × 340 pt 时一张 2.9 → 2.2 MB）。
+    /// 顶边取整数 pt：不管在几倍像素的屏幕上都落在整像素上（第一次排版时可能还不在窗口里，不知道是几倍）。
+    /// 高度不是整数 pt 时（只有截图 --snapshot：键盘高度按宽度算、不取整；窗口和测速的高度都是整数）不裁：
+    /// 那时 AppKit 截图给挪开的子视图另算设备坐标，个别字形量化到相邻的像素，截图和以前差几个像素（2026-11-29 实测）。
+    /// 截图不用缓存，不裁不费内存。测速（--bench-draw）检查裁过的图和不裁的整张图逐字节相同（keysTrimMismatchForBench）。
+    private var keysFrame: CGRect {
+        guard bounds.height == bounds.height.rounded() else { return bounds }
+        let top = max(0, (keysOrigin.y - unit * KeyboardLayout.numberRowHeight - Self.keyShadowMargin - 1).rounded(.down))
+        return CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
     }
 
     /// 整块重画：三层全部。
@@ -1018,6 +1078,11 @@ final class KeyboardView: NSView {
     static var handlerSeconds: CFTimeInterval = 0
 
     /// 本视图自己什么都不画（背景是图层属性，内容在三层子视图里），只在截图时填背景。
+    /// 平时走 updateLayer（什么都不做）：只重写 draw 的话，AppKit 给本视图的图层配一张整块键盘大小的位图，里面什么都没有
+    /// （530 × 340 pt、2 倍像素时约 2.9 MB，2026-11-29 测）。截图填背景时照旧走 draw（走 updateLayer 时截图的圆角外沿
+    /// 抗锯齿差几个像素）。
+    override var wantsUpdateLayer: Bool { !drawsBackground }
+    override func updateLayer() {}
     override func draw(_ dirtyRect: NSRect) {
         guard drawsBackground else { return }
         theme.snapshotFill.setFill()
@@ -1100,11 +1165,13 @@ final class KeyboardView: NSView {
     /// 键的底子（投影、底色、外框、顶部亮边）按尺寸和颜色画一次存成小图，之后每个键只贴图：
     /// 每个键都现画这几层，整块重画要 15–22 ms（2026-11-29 测），贴图约 6 ms。
     private var keyBaseCache: [String: CGImage] = [:]
+    /// 键的投影最多伸出键几 pt（画键底子时剪在这个范围里）。
+    static let keyShadowMargin: CGFloat = 3
 
     private func drawKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor, border: NSColor?, u: CGFloat) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = ctx.ctm.a.magnitude
-        let m: CGFloat = 3  // 投影的余量
+        let m = Self.keyShadowMargin
         let size = CGSize(width: r.width + 2 * m, height: r.height + 2 * m)
         let id = "\(Int(r.width * 100))x\(Int(r.height * 100))|\(radius)|\(fill)|\(String(describing: border))|\(scale)|\(theme.name)"
         let img: CGImage
@@ -1138,7 +1205,7 @@ final class KeyboardView: NSView {
             // 投影只画在键外面（键是半透明的，不能让投影透出来）：剪掉键本身，画往下错开的深色圆角。
             ctx.saveGState()
             let outside = CGMutablePath()
-            outside.addRect(r.insetBy(dx: -3, dy: -3))
+            outside.addRect(r.insetBy(dx: -Self.keyShadowMargin, dy: -Self.keyShadowMargin))
             outside.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.addPath(outside)
             ctx.clip(using: .evenOdd)
@@ -1222,6 +1289,8 @@ final class KeyboardView: NSView {
     }
 
     /// 放大字母图层的范围：头和键加一圈投影的余量，对齐到整像素。
+    /// 头下面被按的键不画（图的下面约 28% 是全透明的），但不能去掉：投影的模糊随画布大小变，范围小了个别像素差 1
+    /// （2026-11-29 试过只留到头下面 0.42–1.2 个键宽，也试过裁掉的高度取 8、16 像素的整数倍，每张都有几个像素不一样）。
     private func popupFrame(for k: Key) -> CGRect {
         let s = keysView.scale
         let r = popupHead(for: k).union(keyRect(k)).insetBy(dx: -unit * 0.3, dy: -unit * 0.3)
@@ -2021,10 +2090,13 @@ final class PaintView: NSView {
         ctx.scaleBy(x: scale, y: -scale)
         if clear { ctx.clear(r) }
         ctx.clip(to: r)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        paint(r)
-        NSGraphicsContext.restoreGraphicsState()
+        // NSGraphicsContext 是 autorelease 的，它拿着整张位图：没有 run loop 排空时（测速）不放掉就一直攒着（2026-11-29 测速进程 6 GB）。
+        autoreleasepool {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            paint(r)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         ctx.restoreGState()
     }
 
