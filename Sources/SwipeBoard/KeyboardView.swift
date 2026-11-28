@@ -975,8 +975,8 @@ final class KeyboardView: NSView {
             return
         }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
-            drawCentered(tr("↩︎  撤销删除", "↩︎  Undo delete"), attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
-                                              .foregroundColor: NSColor.systemOrange], in: messageRow)
+            drawIconAndText("arrow.uturn.backward", tr("撤销删除", "Undo delete"),
+                            font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium), color: .systemOrange, in: messageRow)
             return
         }
         if showsSystem {
@@ -1081,6 +1081,18 @@ final class KeyboardView: NSView {
         default:
             drawCentered(key.label, attrs: key.label.count > 1 ? small : big, in: r)
         }
+    }
+
+    /// 图标 + 文字一起水平居中，两者各自按行的中线垂直居中（用“↩︎”这类字符当图标，基线和汉字对不齐，会偏上）。
+    private func drawIconAndText(_ symbolName: String, _ text: String, font: NSFont, color: NSColor, in r: CGRect) {
+        let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        let ts = str.size()
+        let sym = symbol(symbolName, size: font.pointSize * 0.9, weight: .semibold, color: color)
+        let ss = sym?.size ?? .zero
+        let gap = sym == nil ? 0 : font.pointSize * 0.35
+        let x0 = r.midX - (ss.width + gap + ts.width) / 2
+        sym?.draw(in: CGRect(x: x0, y: r.midY - ss.height / 2, width: ss.width, height: ss.height))
+        str.draw(at: CGPoint(x: x0 + ss.width + gap, y: r.midY - ts.height / 2))
     }
 
     /// prefix + body 放不下 width 时，截掉 body 的结尾换成“…”（二分找最多能放几个字）。
