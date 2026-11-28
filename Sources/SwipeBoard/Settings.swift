@@ -129,7 +129,7 @@ struct SettingsView: View {
             } header: {
                 Text(tr("大屏模式（电视）", "Big-screen mode (TV)"))
             } footer: {
-                Text(tr("帮你在远处对准、及早发现认错。大屏模式和普通模式各记一份键盘大小和位置（大屏默认屏幕宽度 62%）。",
+                FooterText(tr("帮你在远处对准、及早发现认错。大屏模式和普通模式各记一份键盘大小和位置（大屏默认屏幕宽度 62%）。",
                         "Helps you aim from across the room and catch mistakes early. Big-screen and normal mode each remember their own keyboard size and position (big-screen defaults to 62% of the screen width)."))
             }
             if model.trusted { permissionSection }
@@ -145,7 +145,7 @@ struct SettingsView: View {
             } header: {
                 Text(tr("数据", "Data"))
             } footer: {
-                Text(tr("日常记录只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
+                FooterText(tr("日常记录只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
                         "Everyday recording stays on this Mac and is used to improve recognition. It keeps only swipe paths and the inferred words — never tapped keys, input in password fields, rare words (such as names), the app, surrounding text or the time."))
             }
         }
@@ -171,6 +171,18 @@ struct SettingsView: View {
         } header: {
             Text(tr("权限", "Permissions"))
         }
+    }
+}
+
+/// 分组底部的说明文字：左对齐、撑满宽度（macOS 表单默认把底部文字靠右，换行后很别扭）。
+private struct FooterText: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(.secondary)
     }
 }
 
