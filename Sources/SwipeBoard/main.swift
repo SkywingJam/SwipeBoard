@@ -1035,6 +1035,8 @@ enum Snapshot {
         }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。
         if ProcessInfo.processInfo.environment["SNAP_DICTATING"] != nil { view.dictationActive = true }
+        // SNAP_HOVER=hide|grip|undo|mic：画指针停在这个按钮上的悬浮效果。
+        if let h = ProcessInfo.processInfo.environment["SNAP_HOVER"] { view.setHoverForSnapshot(h) }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
         guard let rep = view.snapshot() else { return 1 }
         guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }

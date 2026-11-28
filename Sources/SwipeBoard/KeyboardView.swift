@@ -285,6 +285,7 @@ final class KeyboardView: NSView {
         tiles = [:]
         setBubble(nil)
         hoverKey = nil
+        hoverButton = nil
     }
 
     /// 显示前整块重画（收起时清掉了各层的图）。
@@ -411,7 +412,7 @@ final class KeyboardView: NSView {
     /// 顶层（拖动条、候选栏）画出来的内容取决于的所有状态，变了才重画顶层。
     /// 漏了哪一项，测速里的漏画检查（staleForBench）会报出来。
     private var topSignature: String {
-        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed)", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
+        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-")", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
                                "\(controller.canUndoDelete) \(controller.canRedoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
@@ -505,6 +506,31 @@ final class KeyboardView: NSView {
     private var hideButton: CGRect {
         CGRect(x: 0, y: 0, width: unit * 0.9, height: candidateTop + unit * 0.1)
     }
+    /// 顶部和候选栏两端的小按钮：指针停在上面时画一块浅色圆角底（悬浮效果）。
+    private enum TopButton: String { case hide, grip, undo, mic }
+    private var hoverButton: TopButton? {
+        didSet { if hoverButton != oldValue { needsDisplay = true } }
+    }
+    private func topButton(at p: CGPoint) -> TopButton? {
+        if hideButton.contains(p) { return .hide }
+        if resizeGrip.contains(p) { return .grip }
+        let slack = { (r: CGRect) in r.insetBy(dx: -self.unit * 0.08, dy: -self.unit * 0.12) }
+        if slack(undoRect).contains(p) { return controller.canUndoDelete || controller.canRedoDelete ? .undo : nil }
+        if slack(micRect).contains(p) { return .mic }
+        return nil
+    }
+    /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
+    func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
+    /// 悬浮底色：深色主题是浅白，浅色主题是浅灰（跟着按键文字色走）。
+    private var hoverFill: NSColor { theme.keyText.withAlphaComponent(0.14) }
+    /// 以 c 为中心画悬浮底（size 是边长）。
+    private func drawHover(_ b: TopButton, center c: CGPoint, size: CGFloat) {
+        guard hoverButton == b else { return }
+        hoverFill.setFill()
+        let r = CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size)
+        NSBezierPath(roundedRect: r, xRadius: size * 0.28, yRadius: size * 0.28).fill()
+    }
+
     /// 正按着隐藏按钮（松手时还在按钮上才收起，移开再松手就取消）。
     private var hidePressed = false
     var onHide: (() -> Void)?
@@ -557,6 +583,7 @@ final class KeyboardView: NSView {
         let r = undoRect
         let redo = controller.canRedoDelete
         let color = controller.canUndoDelete || redo ? theme.candidateText : theme.candidateText.withAlphaComponent(0.28)
+        drawHover(.undo, center: CGPoint(x: r.midX, y: r.midY), size: min(r.width, r.height))
         if let sym = symbol(redo ? "arrow.uturn.forward" : "arrow.uturn.backward", size: unit * 0.28 * fontScale, weight: .medium, color: color) {
             let s = sym.size
             sym.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
@@ -574,6 +601,8 @@ final class KeyboardView: NSView {
             NSColor.systemRed.setFill()
             let d = min(r.width, r.height)
             NSBezierPath(ovalIn: CGRect(x: r.midX - d / 2, y: r.midY - d / 2, width: d, height: d)).fill()
+        } else {
+            drawHover(.mic, center: CGPoint(x: r.midX, y: r.midY), size: min(r.width, r.height))
         }
         let color = dictationActive ? NSColor.white : theme.candidateText
         if let sym = symbol(dictationActive ? "mic.fill" : "mic", size: unit * 0.3 * fontScale, weight: .regular, color: color) {
@@ -970,6 +999,7 @@ final class KeyboardView: NSView {
         if let sym = symbol("arrow.up.left.and.arrow.down.right", size: u * 0.22, weight: .semibold, color: gripColor) {
             let sz = sym.size
             let r = CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height)
+            drawHover(.grip, center: CGPoint(x: r.midX, y: r.midY), size: u * 0.4)
             sym.draw(in: r)
             midY = r.midY
         }
@@ -977,7 +1007,9 @@ final class KeyboardView: NSView {
         let hideColor = hidePressed ? theme.grip.withAlphaComponent(0.9) : theme.grip
         if let sym = symbol("minus", size: u * 0.22, weight: .semibold, color: hideColor) {
             let sz = sym.size
-            sym.draw(in: CGRect(x: hideButton.minX + pad + u * 0.05, y: midY - sz.height / 2, width: sz.width, height: sz.height))
+            let r = CGRect(x: hideButton.minX + pad + u * 0.05, y: midY - sz.height / 2, width: sz.width, height: sz.height)
+            drawHover(.hide, center: CGPoint(x: r.midX, y: r.midY), size: u * 0.4)
+            sym.draw(in: r)
         }
     }
 
@@ -1259,10 +1291,13 @@ final class KeyboardView: NSView {
         hoverArea = a
     }
     override func mouseMoved(with event: NSEvent) {
-        guard bigScreen.focusOn, downUnit == nil, windowDrag == nil else { return }
-        updateHover(at: convert(event.locationInWindow, from: nil))
+        guard downUnit == nil, windowDrag == nil else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        hoverButton = topButton(at: p)
+        if bigScreen.focusOn { updateHover(at: p) }
     }
     override func mouseExited(with event: NSEvent) {
+        hoverButton = nil
         guard downUnit == nil else { return }
         updateHover(at: nil)
     }
