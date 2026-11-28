@@ -42,7 +42,7 @@ if [[ "${1:-}" == "--with-screen" ]]; then
   cat > "$TMP/demo.html" <<'HTML'
 <!doctype html><meta charset=utf-8><title>Notes</title>
 <body style="font:18px -apple-system;background:#f5f5f7;margin:0;padding:60px 0 0 0">
-<div style="max-width:620px;margin:0 auto 0 160px;background:#fff;border-radius:14px;padding:24px 28px;box-shadow:0 1px 4px #0001">
+<div style="max-width:620px;margin:0 auto 0 480px;background:#fff;border-radius:14px;padding:24px 28px;box-shadow:0 1px 4px #0001">
 <div style="font-weight:600;font-size:20px;margin-bottom:12px">New message</div>
 <textarea id=t rows=3 style="width:100%;font:18px -apple-system;border:1px solid #d2d2d7;border-radius:10px;padding:10px;box-sizing:border-box">Typing from the sofa, no keyboard needed</textarea>
 </div><script>const t=document.getElementById('t');t.focus();t.setSelectionRange(t.value.length,t.value.length)</script>
