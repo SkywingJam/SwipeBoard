@@ -1,4 +1,4 @@
-"""性能检测：输入逻辑 + 启动 / 内存 / 识别耗时 / 准确率 / 重画耗时，和 perf/thresholds.json 的阈值比较。
+"""性能检测：输入逻辑、解码结果对比和 perf/thresholds.json 中的指标。
 
 用法：python3 scripts/perf-check.py [--record]
 - 不带参数：检测并打印，超标且没有有效放行记录时退出码为 1。
@@ -6,7 +6,7 @@
 
 真实数据准确率（阈值里标了 "requires": "eval_data" 的指标）用仓库外的评测数据文件夹：
 $SWIPEBOARD_EVAL_DIR，没设时 ~/Working Bench/SwipeBoard-data（见 docs/development.md“评测数据”）。
-找不到时这几项标成“未测”，不算超标，但最后一行会写明哪些没测。约需 1.5 分钟（FUTO 3000 笔）。
+找不到时这几项标成“未测”，并跳过相应的真轨迹解码对比。旧版解码对比约需几分钟。
 
 放行（perf/waivers.json）：超标但有正当理由时，加一条
   {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
@@ -23,8 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 
 
-def run(cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def run(cmd, *, env=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         print(r.stdout[-3000:], r.stderr[-3000:])
         sys.exit(f"命令失败：{' '.join(cmd)}")
@@ -32,7 +32,7 @@ def run(cmd):
 
 
 print("编译……")
-run(["swift", "build", "-c", "release"])
+run(["swift", "build", "-c", "release", "-j", "4"])
 
 print("输入逻辑检查……")
 out = run([".build/release/swipecheck"])
@@ -67,6 +67,16 @@ with tempfile.TemporaryDirectory() as tmp:
         metrics["futo_top1_pct"] = json.load(open(f"{tmp}/futo.json")).get("en_top1_pct")
     else:
         print(f"真实数据准确率：找不到评测数据（{eval_dir}），跳过")
+
+    print("与旧版解码器逐笔对比……", flush=True)
+    replay_paths = [os.path.join(eval_dir, name) for name in
+                    ("user/train", "user/test", "futo/futo-dev-1000.jsonl", "futo/futo-test-3000.jsonl")]
+    missing = [path for path in replay_paths if not os.path.exists(path)]
+    if missing:
+        print(f"  未测（缺少评测数据）：{', '.join(missing)}", flush=True)
+    env = dict(os.environ, SWIPEBOARD_LEXICON=f"{tmp}/decoder-words.json")
+    print(run([".build/release/swipecheck", "--decoder-equivalence",
+               *(path for path in replay_paths if path not in missing)], env=env).rstrip())
 
 thresholds = json.load(open("perf/thresholds.json"))["metrics"]
 waivers = json.load(open("perf/waivers.json"))

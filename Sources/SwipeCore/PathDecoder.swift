@@ -81,7 +81,7 @@ public final class PathDecoder: StrokeRecognizer {
 
     /// 前缀树。children 按 a–z 存 26 个子节点下标，-1 表示没有。
     private var children: [Int32] = []
-    private var letterOf: [UInt8] = []
+    private var childMasks: [UInt32] = []
     private var unitAt: [Int32] = []
     private var units: [(text: String, cost: Double, hint: String?)] = []
     private var unitCounts: [Double] = []
@@ -111,7 +111,7 @@ public final class PathDecoder: StrokeRecognizer {
         }
         self.keyCenters = centers
         let total = entries.reduce(0) { $0 + $1.1 }
-        newNode(letter: 255)
+        newNode()
         for (text, count, hint) in entries {
             let letters = text.utf8.map { Int($0) - 97 }
             guard !letters.isEmpty, letters.allSatisfy({ $0 >= 0 && $0 < 26 }) else { continue }
@@ -119,8 +119,9 @@ public final class PathDecoder: StrokeRecognizer {
             for l in letters {
                 let idx = node * 26 + l
                 if children[idx] < 0 {
-                    let n = newNode(letter: UInt8(l))
+                    let n = newNode()
                     children[idx] = Int32(n)
+                    childMasks[node] |= 1 << l
                 }
                 node = Int(children[idx])
             }
@@ -182,11 +183,11 @@ public final class PathDecoder: StrokeRecognizer {
     }
 
     @discardableResult
-    private func newNode(letter: UInt8) -> Int {
+    private func newNode() -> Int {
         children.append(contentsOf: repeatElement(-1, count: 26))
-        letterOf.append(letter)
+        childMasks.append(0)
         unitAt.append(-1)
-        return letterOf.count - 1
+        return unitAt.count - 1
     }
 
     private struct State {
@@ -194,8 +195,48 @@ public final class PathDecoder: StrokeRecognizer {
         var lastKey: Int
         var units: [Int]
         var lm: Double
-        var row: [Double]
+        var row: UnsafePointer<Double>
         var best: Double
+        var rank: Double
+
+        init(node: Int, lastKey: Int, units: [Int], lm: Double, row: UnsafePointer<Double>, best: Double) {
+            self.node = node
+            self.lastKey = lastKey
+            self.units = units
+            self.lm = lm
+            self.row = row
+            self.best = best
+            rank = best + lm
+        }
+    }
+
+    /// 每层的行地址在层内保持有效。按块扩容，下一次用这份空间时从第一行重写。
+    private final class Rows {
+        private let width: Int
+        private let rowsPerBlock = 128
+        private var blocks: [UnsafeMutablePointer<Double>] = []
+        private var used = 0
+
+        init(width: Int) { self.width = width }
+
+        deinit {
+            for block in blocks { block.deallocate() }
+        }
+
+        func append() -> UnsafeMutablePointer<Double> {
+            let block = used / rowsPerBlock
+            if block == blocks.count {
+                let storage = UnsafeMutablePointer<Double>.allocate(capacity: rowsPerBlock * width)
+                storage.initialize(repeating: 0, count: rowsPerBlock * width)
+                blocks.append(storage)
+            }
+            let offset = (used % rowsPerBlock) * width
+            used += 1
+            return blocks[block] + offset
+        }
+
+        func removeLast() { used -= 1 }
+        func reset() { used = 0 }
     }
 
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
@@ -253,7 +294,7 @@ public final class PathDecoder: StrokeRecognizer {
         let pts = Geometry.resample(rawInput, count: n)
         let inf = Double.infinity
 
-        // 每个键到每个轨迹点的距离²，提前算好。
+        // 起键需要未加权的距离²。DP 使用提前加权的键、线段和回退代价。
         var keyDist = [Double](repeating: 0, count: 26 * n)
         for k in 0..<26 {
             let c = keyCenters[k]
@@ -262,6 +303,8 @@ public final class PathDecoder: StrokeRecognizer {
                 keyDist[k * n + i] = dx * dx + dy * dy
             }
         }
+        let keyCost = keyDist.map { p.keyWeight * $0 }
+        let lineScale = p.lineWeight / Double(n)
         // 键 a→b 的连线：每个点到线段距离²的前缀和（pre），以及沿 a→b 方向往回走的距离的前缀和（back）。
         // 按需计算并缓存。
         var lineCache: [Int: (pre: [Double], back: [Double])] = [:]
@@ -280,58 +323,74 @@ public final class PathDecoder: StrokeRecognizer {
                     back[i] = back[i - 1] + max(0, -along)
                 }
             }
-            lineCache[key] = (pre, back)
-            return (pre, back)
+            let costs = (pre: pre.map { lineScale * $0 }, back: back.map { p.backWeight * $0 })
+            lineCache[key] = costs
+            return costs
         }
-        let lineScale = p.lineWeight / Double(n)
 
-        func advance(_ row: [Double], from a: Int, to b: Int) -> [Double] {
-            var out = [Double](repeating: inf, count: n)
+        func advance(_ row: UnsafePointer<Double>, from a: Int, to b: Int,
+                     into out: UnsafeMutablePointer<Double>) -> Double {
             let (pre, back) = linePrefix(a, b)
-            let bw = p.backWeight
+            let base = b * n
+            var best = inf
+            out[0] = inf
             var runMin = inf
             for i in 1..<n {
-                // 前一个键对齐在 i' < i；点 i'+1…i 归这一段，i'→i 之间的移动也归这一段。
+                // 前键对齐在 i' < i。保留每次加减的原顺序。
                 let prev = row[i - 1]
-                if prev < inf { runMin = min(runMin, prev - lineScale * pre[i] - bw * back[i - 1]) }
-                if runMin < inf {
-                    out[i] = runMin + lineScale * pre[i + 1] + bw * back[i] + p.keyWeight * keyDist[b * n + i]
-                }
+                if prev < inf { runMin = min(runMin, prev - pre[i] - back[i - 1]) }
+                let value = runMin < inf ? runMin + pre[i + 1] + back[i] + keyCost[base + i] : inf
+                out[i] = value
+                if value < best { best = value }
             }
-            return out
+            return best
         }
 
-        func expand(_ s: State) -> [State] {
-            var out: [State] = []
+        func expand(_ s: State, into next: inout [State], rows: Rows) {
             let base = s.node * 26
-            for l in 0..<26 {
+            let baseMask = s.node < childMasks.count ? childMasks[s.node] : 0
+            var mask = baseMask | (learned?.childMasks[s.node] ?? 0)
+            // 只遍历存在的边，仍按 a–z 展开，同分时保留原顺序。
+            while mask != 0 {
+                let l = mask.trailingZeroBitCount
+                mask &= mask &- 1
                 let child = child(base + l)
-                guard child >= 0 else { continue }
                 // 连续相同字母（hello 的 ll、is so 的 s s）不增加新键。
-                let row = l == s.lastKey ? s.row : advance(s.row, from: s.lastKey, to: l)
-                let best = row.min() ?? inf
-                guard best < inf else { continue }
-                out.append(State(node: child, lastKey: l, units: s.units, lm: s.lm, row: row, best: best))
+                let row = rows.append()
+                let best: Double
+                if l == s.lastKey {
+                    row.update(from: s.row, count: n)
+                    best = s.best
+                } else {
+                    best = advance(s.row, from: s.lastKey, to: l, into: row)
+                }
+                guard best < inf else {
+                    rows.removeLast()
+                    continue
+                }
+                next.append(State(node: child, lastKey: l, units: s.units, lm: s.lm, row: UnsafePointer(row), best: best))
             }
-            return out
         }
 
+        var currentRows = Rows(width: n)
+        var nextRows = Rows(width: n)
         var beam: [State] = []
         let startR2 = Double(p.startRadius * p.startRadius)
         for k in 0..<26 {
             let child = child(k)
             guard child >= 0, keyDist[k * n] < startR2 else { continue }
-            var row = [Double](repeating: inf, count: n)
-            row[0] = p.keyWeight * keyDist[k * n]
-            beam.append(State(node: child, lastKey: k, units: [], lm: 0, row: row, best: row[0]))
+            let row = currentRows.append()
+            row.update(repeating: inf, count: n)
+            row[0] = keyCost[k * n]
+            beam.append(State(node: child, lastKey: k, units: [], lm: 0, row: UnsafePointer(row), best: row[0]))
         }
 
         var finished: [(units: [Int], score: Double)] = []
         var bestFinished = inf
         let margin = 25.0
 
+        var next: [State] = []
         while !beam.isEmpty {
-            var next: [State] = []
             for s in beam {
                 // 走到词尾：记录完整结果，或从树根接下一个词。
                 let baseUnit = s.node < unitAt.count ? Int(unitAt[s.node]) : -1
@@ -350,18 +409,28 @@ public final class PathDecoder: StrokeRecognizer {
                         bestFinished = min(bestFinished, total)
                     }
                     if s.units.count + 1 < p.maxUnits, canJoin(u) {
-                        next.append(contentsOf: expand(State(node: 0, lastKey: s.lastKey, units: s.units + [u],
-                                                             lm: lm, row: s.row, best: s.best)))
+                        expand(State(node: 0, lastKey: s.lastKey, units: s.units + [u],
+                                     lm: lm, row: s.row, best: s.best), into: &next, rows: nextRows)
                     }
                 }
-                next.append(contentsOf: expand(s))
+                expand(s, into: &next, rows: nextRows)
             }
-            next = next.filter { $0.best + $0.lm < bestFinished + margin }
+            let cutoff = bestFinished + margin
+            var kept = 0
+            for i in next.indices where next[i].rank < cutoff {
+                if i != kept { next[kept] = next[i] }
+                kept += 1
+            }
+            next.removeLast(next.count - kept)
             if next.count > p.beamWidth {
-                next.sort { $0.best + $0.lm < $1.best + $1.lm }
+                next.sort { $0.rank < $1.rank }
                 next.removeLast(next.count - p.beamWidth)
             }
-            beam = next
+            swap(&beam, &next)
+            next.removeAll(keepingCapacity: true)
+            // 新 beam 的所有行都在 nextRows，同键的行也拷贝过去了。
+            swap(&currentRows, &nextRows)
+            nextRows.reset()
         }
 
         finished.sort { $0.score < $1.score }
@@ -410,6 +479,7 @@ public final class PathDecoder: StrokeRecognizer {
     private struct LearnedUnits {
         var bonus: [Int: Double] = [:]
         var children: [Int: Int] = [:]
+        var childMasks: [Int: UInt32] = [:]
         var terminal: [Int: Int] = [:]
         var index: [String: Int] = [:]
         var words: [String] = []
@@ -428,13 +498,15 @@ public final class PathDecoder: StrokeRecognizer {
                     index[word] = u
                     var node = 0
                     for letter in word.utf8 {
-                        let edge = node * 26 + Int(letter) - 97
+                        let key = Int(letter) - 97
+                        let edge = node * 26 + key
                         if edge < base.children.count, base.children[edge] >= 0 {
                             node = Int(base.children[edge])
                         } else if let child = children[edge] {
                             node = child
                         } else {
                             children[edge] = nextNode
+                            childMasks[node, default: 0] |= 1 << key
                             node = nextNode
                             nextNode += 1
                         }

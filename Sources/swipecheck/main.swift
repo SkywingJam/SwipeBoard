@@ -122,6 +122,14 @@ let lexiconName: String = {
     return "words-en"
 }()
 let evalOnly = CommandLine.arguments.contains("--eval-only") || lexiconName != "words-en"
+if let i = CommandLine.arguments.firstIndex(of: "--decoder-equivalence") {
+    let args = CommandLine.arguments.dropFirst(i + 1)
+    let paths = args.filter { $0 != "--extended-synthetic" }
+    exit(try runDecoderEquivalence(paths: paths, extended: args.contains("--extended-synthetic")) ? 0 : 1)
+}
+if CommandLine.arguments.contains("--decoder-timing") {
+    exit(try runDecoderTiming() ? 0 : 1)
+}
 // --perf [--json 输出文件]：性能和准确率快速检测（scripts/perf-check.py 调用）。
 if CommandLine.arguments.contains("--perf") {
     let args = CommandLine.arguments
