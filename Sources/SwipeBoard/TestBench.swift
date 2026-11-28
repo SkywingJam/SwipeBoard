@@ -267,6 +267,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     }
 
     @objc private func skipTapped() {
+        // 上一笔还在识别：结果会记到下一题头上，丢掉。
+        controller.cancelPending()
         recorder?.write(["type": "skip", "index": index])
         next()
     }
@@ -346,6 +348,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func stop(save: Bool) {
         guard let r = recorder else { return }
+        // 还在识别的那一笔：恢复真实输出前丢掉，免得采样的笔画打进别的 App。
+        controller.cancelPending()
         r.write(["type": "end", "summary": summary()])
         r.close()
         recorder = nil

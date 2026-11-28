@@ -6,13 +6,15 @@ import ApplicationServices
 /// 判断方法：前台 App 的焦点窗口的 AXFullScreen 属性（需要辅助功能权限，已有）。
 /// 只在事件发生时检查，不定时查询（省电）：AXFullScreen 只对系统原生全屏有效，而原生全屏的进入、退出
 /// 都会切换桌面。所以在切换桌面、切换 App、唤醒后各查两次（0.8 秒、2 秒：全屏动画长短不一），
-/// 查询超时（App 无响应）时隔 1 秒重试，最多 3 次。
+/// 查询超时（App 无响应）时隔 1 秒重试 3 次，之后每 5 秒补查一次，直到查出确定的结果。
 /// 辅助功能查询放在后台队列，避免前台是本程序时卡住主线程。
 final class FullscreenWatcher {
     var onChange: ((Bool) -> Void)?
     private(set) var isFullscreen = false
     private let queue = DispatchQueue(label: "SwipeBoard.Fullscreen")
     private var observers: [NSObjectProtocol] = []
+    /// 已经排了一次 5 秒后的补查（同一时间只留一个）。
+    private var slowRetryScheduled = false
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
@@ -36,7 +38,14 @@ final class FullscreenWatcher {
                 guard let self else { return }
                 // 查询没完成（超时）：保持原状态，过 1 秒重试。
                 guard let full else {
-                    if retries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.check(retries: retries - 1) } }
+                    // 重试用完还查不出来（App 一直没响应）：之后每 5 秒再查一次，直到查出确定的结果，
+                    // 免得它恢复响应后、没有新事件时一直停在旧状态。
+                    if retries > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.check(retries: retries - 1) }
+                    } else if !self.slowRetryScheduled {
+                        self.slowRetryScheduled = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.slowRetryScheduled = false; self.check(retries: 0) }
+                    }
                     return
                 }
                 // 查询期间前台换了 App：结果已经过时，换 App 的事件会再查。

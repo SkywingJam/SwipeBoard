@@ -92,6 +92,11 @@ public final class InputController {
     /// 正在后台识别一笔。
     public private(set) var isRecognizing = false
     private var deferred: [() -> Void] = []
+    /// 识别的代号：取消（cancelPending）后，迟到的识别结果对不上，直接丢掉。
+    private var recognitionGeneration = 0
+    /// 队列被暂停的次数（App 切换系统输入法期间暂停，切完再执行排队的按键）。
+    private var suspendCount = 0
+    private var busy: Bool { isRecognizing || suspendCount > 0 }
 
     private let realSink: TextSink
     private var sink: TextSink { suppressOutput ? NullSink.shared : realSink }
@@ -215,8 +220,10 @@ public final class InputController {
         let work = { recognizer.recognize(points, limit: 3, context: context, times: t) }
         guard let run = runRecognition else { finishSwipe(points, times: times, info: work()); return }
         isRecognizing = true
+        recognitionGeneration += 1
+        let generation = recognitionGeneration
         run(work) { [weak self] info in
-            guard let self else { return }
+            guard let self, generation == self.recognitionGeneration else { return }
             self.isRecognizing = false
             self.finishSwipe(points, times: times, info: info)
             self.drainDeferred()
@@ -267,7 +274,7 @@ public final class InputController {
 
     /// 点候选词：把刚滑出来的词换掉。
     public func pickCandidate(_ index: Int) {
-        guard !isRecognizing else { return }
+        guard !busy else { return }
         guard index < candidates.count, let current = swipedWord, index != selectedCandidate else { return }
         let word = candidates[index]
         onEvent?(.pick(index: index, text: word))
@@ -347,7 +354,7 @@ public final class InputController {
 
     /// 撤销刚才的滑动删词。
     public func undoDelete() {
-        guard canUndoDelete, !isRecognizing else { return }
+        guard canUndoDelete, !busy else { return }
         onEvent?(.undo)
         sink.undo()
         canUndoDelete = false
@@ -357,6 +364,8 @@ public final class InputController {
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
     public func breakContext() {
+        // 在键盘外点了鼠标：正在识别的那一笔和排队的操作原本是给旧输入框的，丢掉（不打进新的焦点）。
+        cancelPending()
         if deferIfBusy({ [unowned self] in self.breakContext() }) { return }
         onEvent?(.contextBreak)
         guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
@@ -378,9 +387,28 @@ public final class InputController {
         onChange?()
     }
 
-    /// 正在识别时把操作排到识别结果之后，返回 true；否则返回 false，调用方马上执行。
+    /// 放弃正在识别的那一笔和排在后面的操作（焦点换了：在键盘外点了鼠标、测试平台换题或结束）。
+    /// 宁可丢掉这一笔，也不把字打进新的输入框。没有在识别时什么都不做。
+    public func cancelPending() {
+        guard isRecognizing || !deferred.isEmpty else { return }
+        recognitionGeneration += 1
+        isRecognizing = false
+        deferred = []
+        drainDeferred()
+    }
+
+    /// 暂停执行排队的操作（新的操作也排队），直到 resumeQueue。App 切换系统输入法期间用：
+    /// 输入法真正切过去之前发出的按键会按旧的输入法处理。
+    public func suspendQueue() { suspendCount += 1 }
+    public func resumeQueue() {
+        guard suspendCount > 0 else { return }
+        suspendCount -= 1
+        drainDeferred()
+    }
+
+    /// 正在识别（或队列暂停）时把操作排到后面，返回 true；否则返回 false，调用方马上执行。
     private func deferIfBusy(_ f: @escaping () -> Void) -> Bool {
-        guard isRecognizing else { return false }
+        guard busy else { return false }
         deferred.append(f)
         return true
     }
@@ -391,7 +419,7 @@ public final class InputController {
     }
 
     private func drainDeferred() {
-        while !isRecognizing, !deferred.isEmpty { deferred.removeFirst()() }
+        while !busy, !deferred.isEmpty { deferred.removeFirst()() }
     }
 
     private func clearSwipe() {

@@ -253,7 +253,7 @@ final class KeyboardView: NSView {
         blit(topView)
         blit(keysView)
         for t in tilesView.subviews { blit(t) }
-        PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { r in self.trailView.draw(r) }
+        PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
         if !popupView.isHidden { blit(popupView) }
         if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
@@ -277,7 +277,20 @@ final class KeyboardView: NSView {
         return n
     }
 
-    /// 收起键盘时释放缓存的图（大屏上每张十几 MB）。
+    /// 收起键盘时：释放缓存的图和各层正在显示的图（大屏上每张十几 MB）。再显示前调用 prepareToShow。
+    func releaseForHide() {
+        releaseCaches()
+        for v in [topView, keysView, popupView, bubbleView] { v.layer?.contents = nil }
+        for (_, t) in tiles { t.view.removeFromSuperview() }
+        tiles = [:]
+        setBubble(nil)
+        hoverKey = nil
+    }
+
+    /// 显示前整块重画（收起时清掉了各层的图）。
+    func prepareToShow() { redrawAll() }
+
+    /// 释放缓存的图（缩放、换主题、字号时作废）。
     func releaseCaches() {
         keysCache = [:]
         symbolCache = [:]
@@ -337,7 +350,7 @@ final class KeyboardView: NSView {
         let keys = KeyboardLayout.keys(for: look.layer)
         for key in [liftedKey, highlightedKey, deleteMode ? keys.first { $0.action == .backspace } : nil,
                     cursorMode ? keys.first { $0.action == .space } : nil].compactMap({ $0 }) {
-            if let st = liveState(of: key) { want["\(key.label)|\(key.frame)"] = (key, "\(st)|\(look)") }
+            if let st = liveState(of: key) { want["\(key.label)|\(key.frame)"] = (key, "\(st)|\(look)|\(theme.name)|\(fontScale)") }
         }
         for (id, t) in tiles where want[id] == nil { t.view.removeFromSuperview(); tiles[id] = nil }
         for (id, (key, state)) in want where tiles[id]?.state != state {
@@ -345,8 +358,9 @@ final class KeyboardView: NSView {
             let v = tiles[id]?.view ?? {
                 let v = PaintView { [unowned self] r in
                     // 小图层自己的坐标从 0 开始，挪回键盘坐标再画。
-                    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-                    ctx.translateBy(x: -rect.minX, y: -rect.minY)
+                    // 按图层现在的位置挪（同一个键从浮起变回普通时，范围会变）。
+                    guard let ctx = NSGraphicsContext.current?.cgContext, let f = self.tiles[id]?.view.frame else { return }
+                    ctx.translateBy(x: -f.minX, y: -f.minY)
                     self.drawKey(key, look: self.currentLook, state: self.liveState(of: key), u: self.unit)
                 }
                 v.name = "按键 \(key.label)"
@@ -444,6 +458,8 @@ final class KeyboardView: NSView {
         drawnLook = nil
         drawnTop = nil
         topView.needsDisplay = true
+        if bubbleText != nil { bubbleView.needsDisplay = true }
+        shownPopup = nil
         syncKeys()
     }
 
@@ -861,13 +877,20 @@ final class KeyboardView: NSView {
     /// 滑动中：上一次预览算完了、轨迹又长了，就再算一次。
     private func updateLivePreview() {
         guard bigScreen.liveTopOn, isSwiping, !previewBusy, swipeUnits.count > previewedCount, swipeUnits.count >= 3 else { return }
+        // 上一笔还在识别（Shift、上一个词都还没更新）：等它出字后再算，免得预览和松手的结果不一样。
+        if controller.isRecognizing {
+            let serial = strokeSerial
+            controller.whenIdle { [weak self] in if self?.strokeSerial == serial { self?.updateLivePreview() } }
+            return
+        }
         previewBusy = true
         previewedCount = swipeUnits.count
         let serial = strokeSerial
         runPreview(controller.previewWork(swipeUnits, times: swipeTimes)) { [weak self] r in
             guard let self else { return }
             self.previewBusy = false
-            guard serial == self.strokeSerial, self.isSwiping else { return }
+            // 迟到的结果（已经松手、开始了下一笔，或关掉了实时首选）不显示；下一笔还没算过的话补一次。
+            guard serial == self.strokeSerial, self.isSwiping, self.bigScreen.liveTopOn else { self.updateLivePreview(); return }
             let text = r.map { $0.hint.map { h in h.split(separator: "/").first.map(String.init) ?? h } ?? $0.text }
             self.setBubble(text, anchor: self.trail.last ?? self.bubbleAnchor)
             self.updateLivePreview()
@@ -1421,16 +1444,27 @@ final class TrailView: NSView {
         shape.path = path
     }
 
-    /// 截图（cacheDisplay）和测速比较走这里，画法和图层一致。
+    /// 测速比较用：按图层上实际的路径和颜色画（检查图层状态有没有跟上）。
+    func drawLayerState() { stroke(shape.path, color: shape.strokeColor, width: shape.lineWidth) }
+
+    /// 截图（cacheDisplay）和测速比较走这里：按现在的点和状态算出路径和颜色。
+    /// 和 drawLayerState 用同一段描边代码，两边只差在路径、颜色从哪来。
     override func draw(_ dirtyRect: NSRect) {
         guard points.count > 1 else { return }
-        let path = NSBezierPath()
-        path.move(to: points[0])
-        for p in points.dropFirst() { path.line(to: p) }
-        path.lineWidth = lineWidth
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        strokeColor.setStroke()
-        path.stroke()
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        stroke(path, color: strokeColor.cgColor, width: lineWidth)
+    }
+
+    private func stroke(_ path: CGPath?, color: CGColor?, width: CGFloat) {
+        guard let path, let color, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setLineWidth(width)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setStrokeColor(color)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }

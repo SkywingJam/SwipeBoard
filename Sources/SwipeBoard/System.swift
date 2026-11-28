@@ -242,6 +242,7 @@ final class KeyboardPanel: NSPanel {
         Placement.bigScreen = bigScreen
         placement = Placement.load()
         if isVisible { placeOnCurrentScreen() }
+        onPlacementChange?()
     }
     private var drag: (resize: Bool, mouse: CGPoint, frame: CGRect)?
 
@@ -261,11 +262,17 @@ final class KeyboardPanel: NSPanel {
         placement = p
         placement.save()
         placeOnCurrentScreen()
+        onPlacementChange?()
     }
 
+    /// 位置、大小变了（拖动、缩放、选预设、换模式）：设置窗口用它刷新。
+    var onPlacementChange: (() -> Void)?
+
     static func frame(for p: Placement, in vf: CGRect) -> CGRect {
-        let w = min(max(CGFloat(p.width) * vf.width, Placement.minWidthPoints), vf.width).rounded()
-        let h = min(KeyboardView.height(forWidth: w), vf.height).rounded()
+        // 宽度还要受可用高度限制（超宽屏上选大预设时，按宽度算出的高度可能超过屏幕，底行会被裁掉）。
+        let maxW = min(vf.width, vf.height / KeyboardView.height(forWidth: 1))
+        let w = min(max(CGFloat(p.width) * vf.width, Placement.minWidthPoints), maxW).rounded(.down)
+        let h = KeyboardView.height(forWidth: w).rounded()
         var x = vf.minX + CGFloat(p.centerX) * vf.width - w / 2
         var y = vf.minY + CGFloat(p.bottom) * vf.height
         x = min(max(x, vf.minX), vf.maxX - w)
@@ -361,7 +368,7 @@ final class KeyboardPanel: NSPanel {
         let W = d.frame.width, H = d.frame.height
         let t = (dx * W + dy * H) / (W * W + H * H)
         // 碰到屏幕右边、上边就不再变大（不挪动键盘，免得手柄和鼠标错开）。
-        let aspect = H / W
+        let aspect = KeyboardView.height(forWidth: 1)  // 键盘固定的高宽比（不用窗口现在的，它可能被取整过）
         let maxW = min(vf.maxX - d.frame.minX, (vf.maxY - d.frame.minY) / aspect, vf.width)
         let w = min(max(W * (1 + t), Placement.minWidthPoints), maxW)
         let f = CGRect(x: d.frame.minX, y: d.frame.minY, width: w, height: KeyboardView.height(forWidth: w)).integral
@@ -502,5 +509,6 @@ final class KeyboardPanel: NSPanel {
         if f != frame { setFrame(f, display: true) }
         placement = Self.placement(for: frame, in: vf)
         placement.save()
+        onPlacementChange?()
     }
 }

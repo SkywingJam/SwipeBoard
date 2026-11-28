@@ -63,12 +63,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         controller.onLanguageChange = { [weak self] lang in
             // 切换系统输入法在主线程上要 10–20 ms（接口只能在主线程调用），先让键盘画完新的语言标签，过一帧再切，
             // 卡的那一下屏幕上没有要变的东西，看不出来（2026-11-29 实测）。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
-                guard let self, self.panel.isVisible else { return }
-                self.switchInputSource(to: lang.kind)
+            // 切换期间暂停输入队列：识别结果回来后排队执行的按键，要等输入法真正切过去再发。
+            guard let self else { return }
+            self.controller.suspendQueue()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
+                guard let self else { return }
+                guard self.panel.isVisible else { self.controller.resumeQueue(); return }
+                self.switchInputSource(to: lang.kind) { [weak self] in self?.controller.resumeQueue() }
             }
         }
         panel = KeyboardPanel(view: view)
+        panel.onPlacementChange = { [weak self] in self?.settings.model.refresh() }
 
         // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
         systemCandidates.onChange = { [weak view] titles in view?.systemCandidates = titles }
@@ -574,11 +579,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         if wantKeyboard && !panel.isVisible {
             controller.reset()
             switchInputSource(to: controller.language.kind)
+            panel.keyboardView.prepareToShow()
             panel.placeOnCurrentScreen()
             panel.orderFrontRegardless()
         } else if !wantKeyboard && panel.isVisible {
             panel.orderOut(nil)
-            panel.keyboardView.releaseCaches()
+            panel.keyboardView.releaseForHide()
             systemCandidates.clear()
             controller.reset()
             inputSource.restore()
@@ -592,14 +598,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// macOS 的已知问题：后台程序切到中日韩输入法后，前台 App 要重新获得焦点才生效，
     /// 在那之前打的字还按英文处理（2026-11-27 在 TextEdit 里复现过）。所以切到拼音后，
     /// 让本程序短暂激活一下，再把焦点还给原来的 App。
-    private func switchInputSource(to kind: Language.Kind) {
-        guard inputSource.activate(for: kind) else { NSSound.beep(); return }
+    /// done 在切换完成（切到拼音时焦点也还回原来的 App）后调用。
+    private func switchInputSource(to kind: Language.Kind, done: (() -> Void)? = nil) {
+        guard inputSource.activate(for: kind) else { NSSound.beep(); done?(); return }
         guard kind == .pinyin,
               let front = NSWorkspace.shared.frontmostApplication,
-              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { done?(); return }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             front.activate()
+            // 等焦点真正回去再继续发键（activate 是异步的）。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { done?() }
         }
     }
 
@@ -861,7 +870,8 @@ final class FrameRecorder: NSObject {
 enum DrawBench {
     static func run(path: String) -> Int32 {
         let langs = AppDelegate.loadLanguages()
-        guard !langs.isEmpty else { return 1 }
+        // 要有两种语言，切换语言、另一种语言的底图缓存才检查得到（没启用系统拼音时会只有英文）。
+        guard langs.count >= 2 else { print("测速需要中英两种语言（系统“拼音 - 简体”没启用？）"); return 1 }
         let controller = InputController(sink: Snapshot.NullSink(), languages: langs)
         var recognitions: [(work: () -> [SwipeCandidate], done: ([SwipeCandidate]) -> Void)] = []
         controller.runRecognition = { work, done in recognitions.append((work, done)) }
@@ -974,7 +984,9 @@ enum DrawBench {
         press(.shift, t0.addingTimeInterval(0.1)); checkCache("大写锁定")
         press(.shift, t0.addingTimeInterval(1)); checkCache("回到小写")
         press(.toggleLayer); checkCache("符号层")
+        let lang0 = controller.currentLanguage
         press(.toggleLayer); press(.globe); checkCache("另一种语言")
+        if controller.currentLanguage == lang0 { stale = max(stale, 1); staleAt = "按了地球键语言没换，另一种语言检查不到" }
         press(.globe); checkCache("切回语言")
         print("按键底图缓存检查了 \(checkedLooks) 种样子")
         if checkedLooks < 5 { stale = max(stale, 1); staleAt = "按键底图缓存检查不到 5 种样子" }
@@ -999,8 +1011,10 @@ enum DrawBench {
             var o = BigScreenOptions()
             o.enabled = true
             o.highContrast = contrast
+            // 换主题、字号时，上一轮留下的浮起键还在：立刻检查它有没有跟着换。
             view.bigScreen = o
             view.commitForBench()
+            check(contrast ? "换成高对比（浮起的键还在）" : "打开大屏模式")
             view.prewarmKeysForBench(scale: 1)
             let tag = contrast ? "高对比" : "大屏"
             // 鼠标划过第二排。
@@ -1008,6 +1022,14 @@ enum DrawBench {
                 guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
                 big.append(step { view.hoverForBench(unit: k.center) })
                 check("\(tag)：鼠标移到 \(c)")
+            }
+            // 悬停在空格上（浮起），再按住横滑移动光标：小图层从浮起的范围变回普通键的范围。退格左滑同样。
+            for (a, dir, name) in [(KeyAction.space, CGFloat(1), "空格"), (.backspace, -1, "退格")] {
+                let k = center(a)
+                _ = step { view.hoverForBench(unit: k) }; check("\(tag)：悬停\(name)")
+                _ = step { view.beginForBench(units: [k]) }; check("\(tag)：按下\(name)")
+                for i in 1...8 { big.append(step { view.moveForBench(unit: CGPoint(x: k.x + dir * CGFloat(i) * 0.15, y: k.y)) }); check("\(tag)：\(name)横滑") }
+                _ = step { view.endForBench(unit: CGPoint(x: k.x + dir * 1.2, y: k.y)) }; check("\(tag)：\(name)松手")
             }
             // 带实时首选的滑动。
             let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
@@ -1039,6 +1061,15 @@ enum DrawBench {
                 check("\(tag)：切换")
             }
         }
+        // 浮起的键和气泡都在时换字号。
+        if let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == "g" }) {
+            _ = step { view.hoverForBench(unit: k.center) }
+            var o = view.bigScreen
+            o.fontScale = 1.3
+            view.bigScreen = o
+            view.commitForBench()
+            check("换字号（浮起的键还在）")
+        }
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
         check("关掉大屏模式")
@@ -1047,6 +1078,17 @@ enum DrawBench {
         print("实时首选出现过：\(bubbleTexts.sorted())")
         // 气泡至少要换过一次字，“换字后重画”才算检查到。
         if bubbleTexts.subtracting(["-"]).count < 2 { stale = max(stale, 1); staleAt = "实时首选没有换过字，检查不到换字后的重画" }
+
+        // 超宽屏上选大预设：键盘高度不能超过可用高度，宽高比不能变（不然底行会被裁掉）。
+        for (vf, width) in [(CGRect(x: 0, y: 0, width: 3440, height: 1400), 0.8), (CGRect(x: 0, y: 25, width: 1512, height: 920), 0.8),
+                            (CGRect(x: 0, y: 0, width: 1920, height: 1050), 0.25)] {
+            var p = KeyboardPanel.Placement.standard
+            p.width = width
+            let f = KeyboardPanel.frame(for: p, in: vf)
+            let ok = f.height <= vf.height + 0.5 && abs(f.height - KeyboardView.height(forWidth: f.width).rounded()) <= 1
+                && vf.contains(f.insetBy(dx: 0.5, dy: 0.5))
+            if !ok { stale = max(stale, 1); staleAt = "可用区域 \(vf.size) 选 \(Int(width * 100))%：键盘 \(f) 超出或比例不对" }
+        }
 
         var full: [Double] = []
         for _ in 0..<5 { full.append(view.fullRenderForBench()) }

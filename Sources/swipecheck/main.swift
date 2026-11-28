@@ -460,6 +460,32 @@ if !evalOnly {
         finish()
         check(sink.text == "hello World. thea", "识别中收起：先出字再收起，收起后不补空格：\(sink.text.debugDescription)")
     }
+    do {
+        // 识别中在键盘外点了鼠标（焦点可能换了）：这一笔和排在后面的操作丢掉，迟到的结果也不出字。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        var jobs: [() -> Void] = []
+        c.runRecognition = { work, done in jobs.append { done(work()) } }
+        c.swipe(idealPath("hello"))
+        c.tap(special(.space))
+        c.breakContext()
+        check(!c.isRecognizing, "识别中点了键盘外：不再等这一笔")
+        for j in jobs { j() }
+        check(sink.text == "", "识别中点了键盘外：迟到的结果和排队的空格都不打出去：\(sink.text.debugDescription)")
+        c.tap(key("a"))
+        check(sink.text == "a", "之后照常输入：\(sink.text.debugDescription)")
+    }
+    do {
+        // 暂停队列（App 切换系统输入法期间）：按键排队，恢复后按顺序发出。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.suspendQueue()
+        c.tap(key("a"))
+        c.tap(key("b"))
+        check(sink.text == "", "队列暂停时按键排队：\(sink.text.debugDescription)")
+        c.resumeQueue()
+        check(sink.text == "ab", "恢复后按顺序发出：\(sink.text.debugDescription)")
+    }
 }
 
 print("\n[识别准确率：合成轨迹]")
