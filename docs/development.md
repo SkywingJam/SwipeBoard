@@ -170,7 +170,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | 文件 | 生成方式 |
 |---|---|
 | `Resources/words-en.txt` | `python3 scripts/make-words-en.py wordfreq.tsv en_full.txt 50000`：wordfreq 的词频，只留在字幕全集里出现至少 3 次的纯字母词；两字母词只留白名单里的，外加一小份黑名单（`nbsp`、`amp`、`aaa` 等）；取前 5 万 |
-| `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py work/wiki:0.5 work/tatoeba:0.5`：维基和 Tatoeba 各算 P(后一个词 \| 前一个词)，各占一半取平均；只留两个词都在词表里、次数至少 3 的词对，取前 30 万（要先生成词表） |
+| `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py work/wiki:0.5 work/tatoeba:0.5`：维基和 Tatoeba 各算 P(后一个词 \| 前一个词)，各占一半取平均；Tatoeba 里含 tom、mary 的词对不算（例句约定俗成的主角名，不去掉时 “and mary” 排第 3）；只留两个词都在词表里、次数至少 3 的词对，取前 30 万（要先生成词表） |
 | `Resources/pinyin-zh.txt` | `python3 scripts/make-pinyin-lexicon.py zh_cn_full.txt dict.txt 60000`：字幕词频为主，jieba × 0.3 补充，繁体转简体后合并，pypinyin 注音，同拼音的词频相加，取前 6 万；需要 `pip install pypinyin opencc-python-reimplemented` |
 
 英文的完整步骤（下载约 1.6 GB，计数约 5 分钟，只用 Python 标准库；下载的文件放仓库外）：

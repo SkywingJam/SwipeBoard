@@ -6,6 +6,8 @@
 每个来源只取两个词都在 Resources/words-en.txt 里、次数至少 MIN_COUNT 的词对，
 算出 P(词2 | 词1) = 词对次数 / 该来源里词1 的次数，按权重加权平均（某个来源里没有这个词对就按 0 算），
 再按混合后的概率乘词1 的次数排序，取前 LIMIT 个。
+Tatoeba 的例句约定俗成用 Tom 和 Mary 当主角，这两个名字在里面多得不正常（不去掉时 "and mary" 在全部词对里排第 3，
+识别时 and 后面会偏向 mary），所以 Tatoeba 来源里含 tom、mary 的词对都不算（DROP_IN_SOURCE）。
 
 解码器按 P(词2 | 词1) = 文件里的次数 / words-en 里词1 的次数 算条件概率（PathDecoder.setBigrams），
 所以写出的次数是 混合概率 × words-en 里词1 的次数（可能带小数）。
@@ -28,6 +30,8 @@ if "--min-count" in args:
     min_count = int(args[i + 1])
     del args[i:i + 2]
 sources = [(a.rsplit(":", 1)[0], float(a.rsplit(":", 1)[1])) for a in args]
+# 来源文件名里带这个词时，去掉含这些词的词对。
+DROP_IN_SOURCE = {"tatoeba": {"tom", "mary"}}
 weight_sum = sum(w for _, w in sources)
 
 words = {}
@@ -49,6 +53,9 @@ for prefix, weight in sources:
         if c < min_count:
             break  # 输入按次数降序
         a, b = pair.split(" ")
+        drop = next((d for k, d in DROP_IN_SOURCE.items() if k in prefix.rsplit("/", 1)[-1]), set())
+        if a in drop or b in drop:
+            continue
         if a in words and b in words and uni.get(a):
             prob[(a, b)] += weight / weight_sum * c / uni[a]
             n += 1
