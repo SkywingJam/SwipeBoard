@@ -1,6 +1,6 @@
 # 语音输入按键
 
-**现状（2026-11-29）**：macOS 听写和 Handy 已实现（`Sources/SwipeBoard/Dictation.swift`），候选栏右端的麦克风按钮（最初放在底行 🌐 旁边，左下角太挤、空格不居中，改到这里），点一下开始、再点一下结束，听写中变红；设置窗口“通用”里选用哪个（默认 macOS 听写）。出错（Handy 没装或没运行、前台 App 没有“开始听写”菜单项）时候选栏显示原因。开始听写前断开输入上下文。**macOS 听写用户已实测能用**（2026-11-29，TextEdit）；Handy 通过按钮触发、中文模式（系统拼音开着时）、Chrome / Electron 应用里还没实测（下面“实现时要验证的”1、2、4）。Wispr Flow 暂不做。
+**现状（2026-11-29）**：macOS 听写和 Handy 已实现（`Sources/SwipeBoard/Dictation.swift`），候选栏右端的麦克风按钮（最初放在底行 🌐 旁边，左下角太挤、空格不居中，改到这里），点一下开始、再点一下结束，听写中变红；设置窗口“通用”里选用哪个（默认 macOS 听写）。出错（Handy 没装或没运行、前台 App 没有“开始听写”菜单项）时候选栏显示原因。开始听写前断开输入上下文。**macOS 听写用户已实测能用**（2026-11-29，TextEdit）；Handy 通过按钮触发、中文模式（系统拼音开着时）、Chrome / Electron 应用里还没实测（下面“实现时要验证的”1、2、4）。**Wispr Flow 已接入（2026-11-28）**：模拟按一次它的“免手持”快捷键（`WisprShortcut` 从它的配置文件 `~/Library/Application Support/Wispr Flow/config.json` 的 `prefs.user.shortcuts` 里找值为 `popo` 的那一项，键码用“+”连接），按一次开始、再按一次结束。用户在场实测两次都打出了说的话：`--probe-wispr` 直接发快捷键（“这是 Wispr 的测试。”），`--probe-dictation-press` 配 `-dictationEngine wispr` 走麦克风按钮的同一段代码（“键盘、麦克风按钮测试。”）。所以“Wispr 能不能收到模拟按键”（下面第 3 条）的答案是能（至少普通组合键能；按住右 Control 说话那种没测，也没用）。用户要先在 Wispr Flow 里设一个免手持快捷键，没设、没装、没运行时设置里和候选栏都会提示。
 
 **macOS 听写的坑（2026-11-29 在 TextEdit 实测，用 `--probe-dictation-press`）**：
 - 听写中，菜单项“开始听写”（`startDictation:`）会变成“停止听写”（`stopDictation:`），停下后有时显示“取消听写”（也是 `stopDictation:`）。最初只找“开始听写”，结果停不下来。

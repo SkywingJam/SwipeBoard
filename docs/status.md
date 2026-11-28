@@ -34,7 +34,7 @@
   - 副作用：Chrome 系和 Electron 应用要先被告知“有辅助工具在用”才建辅助功能树（`AXManualAccessibility`，Chrome 系浏览器还设 `AXEnhancedUserInterface`）。VS Code 因此会提示“检测到屏幕阅读器”并切到屏幕阅读器优化模式（可在 VS Code 里设 `editor.accessibilitySupport: off`）。只在打开这个设置后才设。
 
 **语音输入**
-- 候选栏右端的麦克风按钮：点一下开始听写、再点一下结束，听写中变红（底行保持 5 个键、空格居中，2026-11-29 用户选的方案）。设置里选 macOS 听写（按前台 App 菜单里的“开始听写”）或 Handy（`handy --toggle-transcription`），没装 Handy 时设置里标“未安装”并给下载地址。macOS 听写用户已实测能用（2026-11-29）；Handy 通过按钮触发、中文模式、浏览器里还没实测，见 [voice-input.md](voice-input.md)。
+- 候选栏右端的麦克风按钮：点一下开始听写、再点一下结束，听写中变红（底行保持 5 个键、空格居中，2026-11-29 用户选的方案）。设置里选 macOS 听写（按前台 App 菜单里的“开始听写”）、Handy（`handy --toggle-transcription`）或 Wispr Flow（模拟它的“免手持”快捷键，2026-11-28 用户在场实测能用），没装 Handy 时设置里标“未安装”并给下载地址。macOS 听写用户已实测能用（2026-11-29）；Handy 通过按钮触发、中文模式、浏览器里还没实测，见 [voice-input.md](voice-input.md)。
 
 **界面语言**
 - 界面中英双语，跟随系统语言；README 英文为默认，另有中文版。

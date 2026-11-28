@@ -132,7 +132,8 @@ struct SettingsView: View {
                 }
                 Picker(tr("语音输入（候选栏的 🎤）", "Voice input (🎤 in the candidate bar)"), selection: $model.dictationEngine) {
                     ForEach(Dictation.Engine.allCases, id: \.self) { e in
-                        Text(e.title + (e == .handy && !Dictation.handyInstalled ? tr("（未安装）", " (not installed)") : "")).tag(e)
+                        Text(e.title + ((e == .handy && !Dictation.handyInstalled) || (e == .wispr && !Dictation.wisprInstalled)
+                                        ? tr("（未安装）", " (not installed)") : "")).tag(e)
                     }
                 }
                 if model.dictationEngine == .handy {
@@ -146,6 +147,19 @@ struct SettingsView: View {
                         Text(tr("Handy 没在运行，用之前先打开它。", "Handy isn't running — open it before using voice input."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
+                }
+                if model.dictationEngine == .wispr {
+                    Group {
+                        if !Dictation.wisprInstalled {
+                            Text(tr("还没有安装 Wispr Flow。", "Wispr Flow isn't installed."))
+                        } else if !Dictation.wisprHandsFreeSet {
+                            Text(tr("在 Wispr Flow 的设置里给“免手持”设一个快捷键，键盘按这个快捷键开始、结束听写。",
+                                    "Set a hands-free shortcut in Wispr Flow's settings; the keyboard presses it to start and stop dictation."))
+                        } else if !Dictation.wisprRunning {
+                            Text(tr("Wispr Flow 没在运行，用之前先打开它。", "Wispr Flow isn't running — open it before using voice input."))
+                        }
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(tr("显示 / 隐藏：⌃⌥Space、菜单栏图标", "Show / hide: ⌃⌥Space, the menu bar icon")

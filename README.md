@@ -25,7 +25,7 @@ A large keyboard floats on screen. Swipe across the letters of a word in one str
 **Editing**
 - Hold space and slide to move the cursor.
 - Hold backspace and slide left to pick words to delete. They are highlighted in the text field, and you release to delete. An undo button (then redo) sits at the left end of the candidate bar.
-- Microphone button for dictation with macOS Dictation or [Handy](https://handy.computer).
+- Microphone button for dictation with macOS Dictation, [Handy](https://handy.computer) or [Wispr Flow](https://wisprflow.ai).
 
 **Made for the TV**
 - Big-screen mode: the key under the pointer lifts up, a bubble shows the current guess while you swipe, tapped letters pop up, text can be larger, and there is a high-contrast style.

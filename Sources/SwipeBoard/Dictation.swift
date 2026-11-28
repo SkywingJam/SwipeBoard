@@ -7,16 +7,19 @@ import ApplicationServices
 ///   听写中这一项变成“停止听写”（`stopDictation:`），再按它结束。
 ///   有的 App（Chrome、Electron 系）没有这个菜单项，这时提示换用 Handy。
 /// - Handy：运行 `handy --toggle-transcription`，让正在运行的 Handy 开始或停止转写。
+/// - Wispr Flow：模拟按一次它的“免手持”快捷键（从它的配置文件读，见 WisprShortcut），按一次开始、再按一次结束。
+///   2026-11-28 用户在场实测：右Control+Option+D，TextEdit 里打出了说的话。
 ///
 /// 键盘不知道工具的真实状态（工具自己因为没声音停了、用户用别的办法停了），“听写中”可能对不上；对不上时再按一次：
 /// macOS 听写每次按下都按菜单里最新的那一项（开始或停止）来，会自己纠正；Handy 只能按发过的开始、停止算。
 final class Dictation {
     enum Engine: String, CaseIterable {
-        case system, handy
+        case system, handy, wispr
         var title: String {
             switch self {
             case .system: return tr("macOS 听写", "macOS Dictation")
             case .handy: return "Handy"
+            case .wispr: return "Wispr Flow"
             }
         }
     }
@@ -31,6 +34,11 @@ final class Dictation {
             && NSWorkspace.shared.urlForApplication(withBundleIdentifier: handyBundleID) != nil
     }
     static var handyRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: handyBundleID).isEmpty }
+    static let wisprBundleID = "com.electron.wispr-flow"
+    static var wisprInstalled: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: wisprBundleID) != nil }
+    static var wisprRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: wisprBundleID).isEmpty }
+    /// Wispr Flow 设了“免手持”快捷键（没设时只能按住它自己的键说话，键盘触发不了）。
+    static var wisprHandsFreeSet: Bool { WisprShortcut.handsFree() != nil }
 
     var engine: Engine {
         get { Engine(rawValue: UserDefaults.standard.string(forKey: Self.engineKey) ?? "") ?? .system }
@@ -69,6 +77,19 @@ final class Dictation {
                 if ok { p.waitUntilExit() }
                 DispatchQueue.main.async { [weak self] in
                     guard ok, p.terminationStatus == 0 else { done(tr("Handy 没有响应", "Handy didn't respond")); return }
+                    self?.setActive(starting)
+                    done(nil)
+                }
+            }
+        case .wispr:
+            guard Self.wisprInstalled else { done(tr("没有安装 Wispr Flow", "Wispr Flow isn't installed")); return }
+            guard Self.wisprRunning else { done(tr("Wispr Flow 没在运行，先打开它", "Wispr Flow isn't running — open it first")); return }
+            guard Self.wisprHandsFreeSet else {
+                done(tr("先在 Wispr Flow 里设一个“免手持”快捷键", "Set a hands-free shortcut in Wispr Flow first")); return
+            }
+            queue.async {
+                WisprShortcut.press()
+                DispatchQueue.main.async { [weak self] in
                     self?.setActive(starting)
                     done(nil)
                 }

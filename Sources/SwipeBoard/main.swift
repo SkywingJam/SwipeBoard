@@ -486,6 +486,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 }
             }
         }
+        // 调试：--probe-wispr <文件> 读 Wispr Flow 配置里“免手持”的快捷键，启动 2 秒后模拟按一次（开始），
+        // 再过 PROBE_TALK 秒（默认 6）按一次（结束），过 3 秒写结果后退出。开始后写标记 <文件>.mark。会开麦克风。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-wispr"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            let talk = Double(ProcessInfo.processInfo.environment["PROBE_TALK"] ?? "") ?? 6
+            var log = "快捷键：\(WisprShortcut.handsFree().map { "\($0)" } ?? "没找到")\n"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                log += "按下（开始）：\(WisprShortcut.press())\n"
+                FileManager.default.createFile(atPath: out + ".mark", contents: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + talk) {
+                    log += "按下（结束）：\(WisprShortcut.press())\n"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
         // 调试：--probe-hold <键> 显示键盘 1.5 秒后按住这个键不松开（看真实窗口里按下、弹出放大字母的样子，截图量颜色用）。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-hold"), i + 1 < CommandLine.arguments.count {
             let label = CommandLine.arguments[i + 1]
@@ -549,8 +567,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                         NSApp.terminate(nil)
                         return
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        log += "3 秒后前台 \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\n"
+                    // PROBE_TALK=秒：两次之间等多久（默认 3）。
+                    let talk = Double(ProcessInfo.processInfo.environment["PROBE_TALK"] ?? "") ?? 3
+                    DispatchQueue.main.asyncAfter(deadline: .now() + talk) {
+                        log += "\(talk) 秒后前台 \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\n"
                         self.dictation.toggle { err in
                             log += "第二次：错误=\(err ?? "无") 结果码=\(Dictation.lastPressResult) 听写中=\(self.dictation.active)\n"
                             try? log.write(toFile: out, atomically: true, encoding: .utf8)
