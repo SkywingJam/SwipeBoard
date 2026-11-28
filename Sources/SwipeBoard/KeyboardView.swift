@@ -1016,11 +1016,30 @@ final class KeyboardView: NSView {
                 let rad = Self.windowRadiusUnits * u - Self.cornerInsetUnits * u
                 NSBezierPath(roundedRect: box, xRadius: rad, yRadius: rad).fill()
             }
-            if let sym = symbol(name, size: u * 0.22, weight: .semibold, color: color) {
+            if b == .grip {
+                drawResizeArc(in: box, color: color, u: u)
+            } else if let sym = symbol(name, size: u * 0.22, weight: .semibold, color: color) {
                 let sz = sym.size
                 sym.draw(in: CGRect(x: box.midX - sz.width / 2, y: box.midY - sz.height / 2, width: sz.width, height: sz.height))
             }
         }
+    }
+
+    /// 右上角的缩放手柄：一段和窗口圆角同向的四分之一圆弧（类似 iPadOS 窗口角上的缩放弧）。
+    /// 弧线所占范围的中心放在方块中心，和左上角“−”的中心左右对称、高度一致（视觉重心对齐）；
+    /// 圆心在窗口圆角圆心的同一条对角线上，弧线和窗口边缘的距离大致均匀。
+    private func drawResizeArc(in box: CGRect, color: NSColor, u: CGFloat) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let r = u * 0.17
+        // 视图是翻转坐标（y 向下）：圆弧从正上方（-90°）到正右方（0°），外接框是 (圆心.x, 圆心.y - r) 到 (圆心.x + r, 圆心.y)。
+        let center = CGPoint(x: box.midX - r / 2, y: box.midY + r / 2)
+        ctx.saveGState()
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(u * 0.04)
+        ctx.setLineCap(.round)
+        ctx.addArc(center: center, radius: r, startAngle: -.pi / 2, endAngle: 0, clockwise: false)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     private func drawCandidates(_ u: CGFloat) {
