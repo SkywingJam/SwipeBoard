@@ -57,7 +57,9 @@ struct KeyboardTheme: Equatable {
     var liftText = NSColor(white: 0.07, alpha: 1)
     /// 大屏模式：点键时弹出的放大字母（类似 iOS）的底色和文字色。
     /// 不透明（盖住下面那排键的字），比按键亮一档；细边让它从键上浮出来。
-    var popupFill = NSColor(srgbRed: 0.31, green: 0.32, blue: 0.34, alpha: 1)
+    /// 真实窗口里毛玻璃底约 24、按键约 39（2026-11-28 实测，截图原始值），弹出框取 56 左右；
+    /// 原来的 79 比按键亮一倍，显得发白（离屏截图的底是不透明近似色，比真实毛玻璃亮，看不出来）。
+    var popupFill = NSColor(srgbRed: 56 / 255, green: 57 / 255, blue: 62 / 255, alpha: 1)
     var popupText: NSColor = .white
     var popupBorder: NSColor? = NSColor(white: 1, alpha: 0.12)
     /// 大屏模式：实时首选气泡。

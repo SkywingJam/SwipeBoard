@@ -481,6 +481,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 }
             }
         }
+        // 调试：--probe-hold <键> 显示键盘 1.5 秒后按住这个键不松开（看真实窗口里按下、弹出放大字母的样子，截图量颜色用）。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-hold"), i + 1 < CommandLine.arguments.count {
+            let label = CommandLine.arguments[i + 1]
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in panel.keyboardView.pressForSnapshot(label) }
+        }
         // 调试：--probe-focus <文件> 启动后（PROBE_DELAY 秒，默认 2）读前台 App 获得焦点的输入框和光标位置，写进文件，
         // 并在屏幕上把读到的位置画出来（红框是输入框，蓝框是光标）3 秒，方便截图对照；画好后写标记文件 <文件>.mark。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-focus"), i + 1 < CommandLine.arguments.count {
