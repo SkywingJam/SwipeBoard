@@ -205,9 +205,6 @@ public final class InputController {
                 onLanguageChange?(language)
                 onEvent?(.language(language.label))
             }
-        case .dictation:
-            // 语音输入键由 App 处理（触发听写工具），不经过这里打字。
-            break
         }
         onChange?()
     }

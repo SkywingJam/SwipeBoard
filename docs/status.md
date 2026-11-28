@@ -27,7 +27,7 @@
 - 前台 App 全屏时自动隐藏，退出全屏恢复（菜单里可关）。只在切换桌面、切换 App、唤醒时检查，不定时查询。
 
 **语音输入**
-- 底行 🌐 旁边的麦克风键：点一下开始听写、再点一下结束，听写中变红。设置里选 macOS 听写（按前台 App 菜单里的“开始听写”）或 Handy（`handy --toggle-transcription`）。还没实际说话测过，见 [voice-input.md](voice-input.md)。
+- 候选栏右端的麦克风按钮：点一下开始听写、再点一下结束，听写中变红（底行保持 5 个键、空格居中，2026-11-29 用户选的方案）。设置里选 macOS 听写（按前台 App 菜单里的“开始听写”）或 Handy（`handy --toggle-transcription`）。还没实际说话测过，见 [voice-input.md](voice-input.md)。
 
 **界面语言**
 - 界面中英双语，跟随系统语言；README 英文为默认，另有中文版。

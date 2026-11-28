@@ -14,6 +14,7 @@ A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or thr
 - **Editing gestures** (like Gboard):
   - Hold space and slide left or right to move the cursor.
   - Hold backspace and slide left to select words to delete (highlighted live in the text field); release to delete, with one-tap undo.
+- **Voice input**: the microphone button at the right end of the candidate bar starts and stops dictation with macOS Dictation or [Handy](https://handy.computer) (choose in Settings). SwipeBoard only triggers the tool; it never records audio itself.
 - **Look**: follows the system appearance — dark frosted glass in Dark Mode, a light keyboard in Light Mode.
 - **Big-screen mode** (for TVs, off by default): the key under the pointer lifts up, a bubble shows the current top suggestion while you swipe, tapped letters pop up enlarged, text can be made larger, and there is a high-contrast style (black, bold, yellow accents). It remembers its own keyboard size and position.
 - **Show and hide**:
@@ -52,6 +53,7 @@ Signing: the script prefers a self-signed code-signing certificate named "SwipeB
 | Tap a candidate | Replace the word with it (in Chinese mode the large row shows system candidates) |
 | Number keys 1–0 | Pick the numbered system candidate while typing Chinese |
 | 🌐 key | Switch EN / 中 (the system input source switches too) |
+| 🎤 button (candidate bar) | Start / stop dictation |
 | Tap backspace | Delete the word just swiped, otherwise one character |
 | Hold backspace and slide left | Select words to delete; release to delete, slide back to cancel |
 | Hold space and slide | Move the cursor |
