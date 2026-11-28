@@ -18,7 +18,7 @@ A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or thr
 - **Look**: follows the system appearance — dark frosted glass in Dark Mode, a light keyboard in Light Mode.
 - **Big-screen mode** (for TVs, off by default): the key under the pointer lifts up, a bubble shows the current top suggestion while you swipe, tapped letters pop up enlarged, text can be made larger, and there is a high-contrast style (black, bold, yellow accents). It remembers its own keyboard size and position.
 - **Show and hide**:
-  - `⌃⌥Space`, a four-finger tap on the trackpad, or the menu bar icon.
+  - `⌃⌥Space`, a four-finger tap on the trackpad, the menu bar icon, or the ⌄ button at the keyboard's top-left (hide only).
   - Drag the keyboard past the left or right edge of the screen, or flick it sideways, to tuck it into a small edge icon; click the icon to bring it back.
   - Hides automatically while the front app is full screen (e.g. watching a video) and comes back afterwards.
 - **Size and position**: drag the top bar to move; drag the top-right grip to resize (the grip follows the pointer). Size presets from 25% to 80% of the screen width are in the menu. Stored as a fraction of the screen, so it carries over to a TV.
@@ -60,6 +60,7 @@ Signing: the script prefers a self-signed code-signing certificate named "SwipeB
 | Drag the top bar / top-right grip | Move / resize the keyboard |
 | Drag past the left or right edge, or flick sideways | Tuck into a small icon |
 | `⌃⌥Space`, four-finger tap | Show / hide (expands it when tucked away) |
+| ⌄ button (top-left) | Hide |
 
 Note: simulated key presses go to the frontmost app. Click the text field you want to type into first.
 

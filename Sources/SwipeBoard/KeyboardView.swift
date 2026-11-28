@@ -411,7 +411,7 @@ final class KeyboardView: NSView {
     /// 顶层（拖动条、候选栏）画出来的内容取决于的所有状态，变了才重画顶层。
     /// 漏了哪一项，测速里的漏画检查（staleForBench）会报出来。
     private var topSignature: String {
-        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag))", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
+        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed)", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
                                "\(controller.canUndoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
@@ -500,6 +500,14 @@ final class KeyboardView: NSView {
     private var resizeGrip: CGRect {
         CGRect(x: bounds.width - unit * 0.9, y: 0, width: unit * 0.9, height: candidateTop + unit * 0.1)
     }
+
+    /// 左上角隐藏按钮（和右上角缩放手柄对称）：点一下收起键盘，和 ⌃⌥Space 一样。
+    private var hideButton: CGRect {
+        CGRect(x: 0, y: 0, width: unit * 0.9, height: candidateTop + unit * 0.1)
+    }
+    /// 正按着隐藏按钮（松手时还在按钮上才收起，移开再松手就取消）。
+    private var hidePressed = false
+    var onHide: (() -> Void)?
 
     private enum WindowDrag { case move, resize }
     private var windowDrag: WindowDrag?
@@ -940,9 +948,18 @@ final class KeyboardView: NSView {
 
         let grip = resizeGrip
         let gripColor = windowDrag == .resize ? theme.grip.withAlphaComponent(0.9) : theme.grip
+        var midY = pad + u * 0.13
         if let sym = symbol("arrow.up.left.and.arrow.down.right", size: u * 0.22, weight: .semibold, color: gripColor) {
             let sz = sym.size
-            sym.draw(in: CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height))
+            let r = CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height)
+            sym.draw(in: r)
+            midY = r.midY
+        }
+        // 隐藏按钮：和手柄同样大小、颜色，左右对称，和手柄图标中线对齐。
+        let hideColor = hidePressed ? theme.grip.withAlphaComponent(0.9) : theme.grip
+        if let sym = symbol("chevron.down", size: u * 0.22, weight: .semibold, color: hideColor) {
+            let sz = sym.size
+            sym.draw(in: CGRect(x: hideButton.minX + pad + u * 0.05, y: midY - sz.height / 2, width: sz.width, height: sz.height))
         }
     }
 
@@ -1120,7 +1137,10 @@ final class KeyboardView: NSView {
         let tH = CACurrentMediaTime()
         defer { Self.handlerSeconds += CACurrentMediaTime() - tH }
         let p = convert(event.locationInWindow, from: nil)
-        if resizeGrip.contains(p) {
+        if hideButton.contains(p) {
+            hidePressed = true
+            needsDisplay = true
+        } else if resizeGrip.contains(p) {
             beginWindowDrag(.resize, at: screenPoint(event))
         } else if handleStrip.contains(p) {
             windowDrag = .move
@@ -1140,6 +1160,7 @@ final class KeyboardView: NSView {
         // 移动由系统拖动（KeyboardPanel.nativeMove），这里只把光标位置交给它算速度、查边缘，不挪窗口，
         // 否则两边会互相拉扯。
         if windowDrag == .move { (window as? KeyboardPanel)?.nativeTrack(time: event.timestamp); return }
+        if hidePressed { return }
         if windowDrag != nil {
             (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event), time: event.timestamp)
             return
@@ -1152,6 +1173,12 @@ final class KeyboardView: NSView {
         defer { Self.handlerSeconds += CACurrentMediaTime() - tH }
         // 系统拖动的收尾由 nativeMove 检测到松手后处理。
         if windowDrag == .move { return }
+        if hidePressed {
+            hidePressed = false
+            needsDisplay = true
+            if hideButton.contains(convert(event.locationInWindow, from: nil)) { onHide?() }
+            return
+        }
         if windowDrag != nil {
             (window as? KeyboardPanel)?.dragEnd(at: screenPoint(event), time: event.timestamp)
             windowDrag = nil

@@ -84,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
         }
         view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
+        view.onHide = { [weak self] in self?.hide() }
         // 语音输入键：触发听写工具。开始前断开输入上下文（听写插进去的字键盘不知道，不能再接着补空格、整词删除）。
         view.onDictation = { [weak self] in
             guard let self else { return }
@@ -257,10 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
             func reset() { panel.setPlacement(saved); mode = .shown; apply() }
             /// 从横条中间按下，用 duration 秒平滑拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
-            func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, grip: Bool = false, then: @escaping () -> Void) {
+            func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, grip: Bool = false, hideButton: Bool = false, then: @escaping () -> Void) {
                 let f = panel.frame
                 let h = NSScreen.screens[0].frame.height
-                let start = CGPoint(x: grip ? f.maxX - 12 : f.midX, y: h - (f.maxY - 6))
+                let start = CGPoint(x: grip ? f.maxX - 12 : hideButton ? f.minX + 12 : f.midX, y: h - (f.maxY - 6))
                 DispatchQueue.global().async {
                     func post(_ type: CGEventType, _ p: CGPoint) {
                         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -307,8 +308,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                                     + "键盘视图 \(kv.frame.size) 填满容器 \(kv.frame == panel.contentView!.bounds)，不透明度 \(kv.alphaValue)，"
                                     + "图层数 \(panel.contentView!.layer!.sublayers?.count ?? 0)（应为 1，快照已移除），保存的宽度比例 \(String(format: "%.3f", panel.placement.width))\n"
                                 reset()
-                                try? log.write(toFile: out, atomically: true, encoding: .utf8)
-                                NSApp.terminate(nil)
+                                // 左上角隐藏按钮：按下移开再松手不收起；原地点一下收起（mode 变 hidden）。
+                                drag(dx: 0, dy: 80, duration: 0.3, hold: 0.1, hideButton: true) { [self] in
+                                    log += "5. 按住隐藏按钮往下移开再松手：\(state())（应为 shown、可见）\n"
+                                    drag(dx: 0, duration: 0.05, hold: 0.05, hideButton: true) { [self] in
+                                        log += "6. 点一下隐藏按钮：\(state())（应为 hidden、不可见）\n"
+                                        reset()
+                                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                                        NSApp.terminate(nil)
+                                    }
+                                }
                             }
                         }
                         }
