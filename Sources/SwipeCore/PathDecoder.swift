@@ -75,6 +75,9 @@ public final class PathDecoder: StrokeRecognizer {
     static let sampleCount = 32
     /// 上一笔的首选也可能认错。第一单元把二元组代价与一元词频混合。
     private static let previousStrokeContextWeight = 0.65
+    private static let minPairConfirmations = 2
+    private static let pairContextWeight = 0.65
+    private static let pairPredictionBoost = 0.015
 
     /// 前缀树。children 按 a–z 存 26 个子节点下标，-1 表示没有。
     private var children: [Int32] = []
@@ -145,8 +148,37 @@ public final class PathDecoder: StrokeRecognizer {
 
     /// 下一个词推荐：word 后面最常接的词（最多 limit 个）。没有这个词或没有二元组数据时为空。
     public func nextWords(after word: String, limit: Int = 3) -> [String] {
-        guard let i = unitIndex[word.lowercased()], let f = followers[i] else { return [] }
-        return f.prefix(limit).map { units[$0].text }
+        nextWords(after: word, limit: limit, userLexicon: nil)
+    }
+
+    public func nextWords(after word: String, limit: Int = 3, userLexicon: UserLexicon?) -> [String] {
+        guard limit > 0 else { return [] }
+        let previous = word.lowercased()
+        let previousID = unitIndex[previous]
+        let corpus = previousID.flatMap { followers[$0] } ?? []
+        let learned = joiner.isEmpty ? [:] : userLexicon?.followers(after: previous) ?? [:]
+        guard learned.values.contains(where: { $0 >= Self.minPairConfirmations }) else {
+            return corpus.prefix(limit).map { units[$0].text }
+        }
+
+        func probability(_ next: Int) -> Double {
+            guard let previousID, let cost = bigramCost[Self.pairKey(previousID, next)] else { return 0 }
+            return exp(-cost)
+        }
+        var scores = Dictionary(uniqueKeysWithValues: corpus.map { (units[$0].text, probability($0)) })
+        for (next, count) in learned where count >= Self.minPairConfirmations {
+            let base = unitIndex[next].map(probability) ?? 0
+            scores[next] = base + Self.pairPredictionBoost * Double(count)
+        }
+        return scores.sorted {
+            if $0.value != $1.value { return $0.value > $1.value }
+            let a = unitIndex[$0.key] ?? Int.max, b = unitIndex[$1.key] ?? Int.max
+            return a == b ? $0.key < $1.key : a < b
+        }.prefix(limit).map(\.key)
+    }
+
+    private static func pairKey(_ previous: Int, _ next: Int) -> Int64 {
+        Int64(previous) << 32 | Int64(next)
     }
 
     @discardableResult
@@ -176,18 +208,33 @@ public final class PathDecoder: StrokeRecognizer {
         guard rawInput.count >= 2 else { return [] }
         let p = params
         let kind: Language.Kind = joiner.isEmpty ? .pinyin : .english
-        let counts = userLexicon?.counts(in: kind) ?? [:]
-        let learned = counts.isEmpty ? nil : LearnedUnits(counts, base: self, kind: kind)
-        let contextUnit = context.map { $0.lowercased() }.flatMap { unitIndex[$0] ?? learned?.index[$0] }
+        let personal = userLexicon?.snapshot(in: kind) ?? (words: [:], pairs: [:])
+        let learned = personal.words.isEmpty ? nil : LearnedUnits(personal.words, base: self, kind: kind)
+        func id(for word: String) -> Int? { unitIndex[word] ?? learned?.index[word] }
+        let contextUnit = context.flatMap { id(for: $0.lowercased()) }
+        var pairBonuses: [Int64: Double] = [:]
+        for (previous, followers) in personal.pairs {
+            guard let previousID = id(for: previous) else { continue }
+            for (next, count) in followers where count >= Self.minPairConfirmations {
+                guard let nextID = id(for: next) else { continue }
+                pairBonuses[Self.pairKey(previousID, nextID)] = Self.pairContextWeight * log(Double(count))
+            }
+        }
         func unit(_ id: Int) -> (text: String, cost: Double, hint: String?) {
             if id < units.count { return units[id] }
             return (learned!.words[id - units.count], -log(1e-6), nil)
         }
         let backoffCost = -log(backoff)
+        let useCorpusContext = hasBigrams
+        let usePersonalContext = !pairBonuses.isEmpty
         func cost(_ id: Int, after previousUnitInStroke: Int?) -> Double {
             let unigram = unit(id).cost
-            guard let prev = previousUnitInStroke ?? contextUnit, hasBigrams else { return unigram }
-            let conditional = bigramCost[Int64(prev) << 32 | Int64(id)] ?? (unigram + backoffCost)
+            guard let prev = previousUnitInStroke ?? contextUnit, useCorpusContext || usePersonalContext else { return unigram }
+            let key = Self.pairKey(prev, id)
+            let bonus = usePersonalContext ? pairBonuses[key] ?? 0 : 0
+            if !useCorpusContext, bonus == 0 { return unigram }
+            let corpus = useCorpusContext ? bigramCost[key] ?? (unigram + backoffCost) : unigram
+            let conditional = corpus - bonus
             guard previousUnitInStroke == nil else { return conditional }
             let weight = Self.previousStrokeContextWeight
             return (1 - weight) * unigram + weight * conditional

@@ -1011,6 +1011,7 @@ extension AppDelegate: NSMenuDelegate {
 
     private func refreshFocusSecure() {
         focusSecure = nil
+        if controller.language.kind == .english { controller.invalidateWordLearningContext() }
         focusSecureSeq += 1
         let mine = focusSecureSeq
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,

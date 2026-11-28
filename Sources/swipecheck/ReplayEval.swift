@@ -15,6 +15,7 @@ struct RecordedStroke {
     /// 前一个词（FUTO 数据集里同一句话的上一个词）。
     var context: String? = nil
     var labelUnits: [String]? = nil
+    var session: Int = 0
 }
 
 struct RecordedSubmit {
@@ -40,14 +41,17 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
     }
     var strokes: [RecordedStroke] = []
     var submits: [RecordedSubmit] = []
+    var session = 0
     for f in files {
         guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
+        session += 1
         var sessionLang = "EN"
         for line in text.split(separator: "\n") {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
             switch type {
             case "session":
+                session += 1
                 sessionLang = obj["language"] as? String ?? sessionLang
             case "stroke":
                 let raw = obj["points"] as? [[Double]] ?? []
@@ -61,7 +65,8 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
                     label: obj["label"] as? String,
                     recorded: cands,
                     context: obj["context"] as? String,
-                    labelUnits: obj["units"] as? [String]))
+                    labelUnits: obj["units"] as? [String],
+                    session: session))
             case "submit":
                 submits.append(RecordedSubmit(
                     language: sessionLang,

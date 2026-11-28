@@ -79,6 +79,7 @@ public final class InputController {
     /// 下一个词推荐（英文）：点了空格或逗号、分号、冒号之后，按前一个词给出最常接的几个词；
     /// 候选栏没有替换候选时显示。点一下插入（pickPrediction），接着推荐再下一个。
     public private(set) var predictions: [String] = []
+    private var predictionsUseLearning = false
     /// 插入推荐的词前要不要先补空格（标点后、点过推荐后要补；点空格后不用）。
     private var predictionsNeedSpace = false
     /// 和 candidates 一一对应：显示用的拆分（如 “wo de”）和汉字提示。
@@ -96,15 +97,17 @@ public final class InputController {
     public var onEvent: ((InputEvent) -> Void)?
     /// 为 true 时只识别、不往外发字（采样模式用）。
     public var suppressOutput = false {
-        didSet { if suppressOutput != oldValue { learningLabeler.handle(.contextBreak) } }
+        didSet { if suppressOutput != oldValue { invalidateWordLearningContext() } }
     }
     /// App 提供当前焦点的安全状态。只有明确返回 false（普通输入）才读写个人词库。
     /// 密码框、安全输入开启或焦点未知时返回 true 或 nil。未接入时关闭学习。
     public var wordLearningIsSecure: (() -> Bool?)? {
-        didSet { learningLabeler.handle(.contextBreak) }
+        didSet { invalidateWordLearningContext() }
     }
     private let userLexicon = UserLexicon()
     private let learningLabeler = ImplicitLabeler()
+    /// 最近确认的英文词。整词退格时保留，供随后的重滑或手打改正使用。
+    private var confirmedLearningWord: String?
     private var canLearn: Bool { !suppressOutput && wordLearningIsSecure?() == false }
     /// 识别在哪里跑。为空时在调用线程上同步识别（自检）；App 里放到后台队列，done 回主线程调用。
     /// 识别期间到来的操作（点键、下一笔、切换语言、收起等）按顺序排队，识别结果出字后再依次执行，
@@ -147,7 +150,7 @@ public final class InputController {
     /// 开始输入前载入。文件不存在时使用空词库。
     public func loadLearnedWords(from url: URL = UserLexicon.defaultURL) throws {
         try userLexicon.load(from: url)
-        learningLabeler.handle(.contextBreak)
+        invalidateWordLearningContext()
     }
 
     /// 可在后台队列调用，退出前等这次保存结束。
@@ -159,13 +162,23 @@ public final class InputController {
     public var learnedWordCount: Int { userLexicon.learnedCount }
 
     public func clearLearnedWords() {
-        learningLabeler.handle(.contextBreak)
+        invalidateWordLearningContext()
         userLexicon.clear()
     }
 
     public func forgetLearnedWord(_ word: String, in kind: Language.Kind) {
-        learningLabeler.handle(.contextBreak)
+        invalidateWordLearningContext()
         userLexicon.forget(word, in: kind)
+    }
+
+    /// 焦点重新判定前丢掉未确认的输入，也撤下已显示的个人推荐。
+    public func invalidateWordLearningContext() {
+        learningLabeler.handle(.contextBreak)
+        if predictionsUseLearning {
+            predictions = []
+            predictionsUseLearning = false
+            onChange?()
+        }
     }
 
     /// 发起系统拼音候选点选前取回调。成功上屏后在主线程调用回调，须在 breakContext 前。
@@ -191,7 +204,7 @@ public final class InputController {
             if allowLearning, canLearn {
                 learningLabeler.handle(event)
             } else {
-                learningLabeler.handle(.contextBreak)
+                invalidateWordLearningContext()
             }
         }
         onEvent?(event)
@@ -199,14 +212,26 @@ public final class InputController {
 
     private func learn(_ evidence: ImplicitLabeler.LearningEvidence) {
         guard let decoder = language.recognizer as? PathDecoder else { return }
+        let units: [String]
         switch evidence {
-        case let .confirmed(label, units):
-            userLexicon.learn(decoder.learningUnits(for: label, units: units), in: language.kind)
-        case let .deleted(label, units):
-            userLexicon.reject(decoder.learningUnits(for: label, units: units), in: language.kind)
+        case let .confirmed(label, parts):
+            units = decoder.learningUnits(for: label, units: parts)
+        case let .deleted(label, parts):
+            userLexicon.reject(decoder.learningUnits(for: label, units: parts), in: language.kind,
+                               after: confirmedLearningWord)
+            return
         case let .typed(label):
-            guard UserLexicon.isUnit(label) else { return }
-            userLexicon.learn(decoder.learningUnits(for: label), in: language.kind)
+            guard UserLexicon.isUnit(label) else { confirmedLearningWord = nil; return }
+            units = decoder.learningUnits(for: label)
+        case .boundary:
+            confirmedLearningWord = nil
+            return
+        }
+        userLexicon.learn(units, in: language.kind, after: confirmedLearningWord)
+        if language.kind == .english, let last = units.last?.lowercased(), UserLexicon.isUnit(last) {
+            confirmedLearningWord = last
+        } else {
+            confirmedLearningWord = nil
         }
     }
 
@@ -331,10 +356,12 @@ public final class InputController {
         isRecognizing = true
         recognitionGeneration += 1
         let generation = recognitionGeneration
+        let learningRevision = learningLabeler.revision
         run(work) { [weak self] info in
             guard let self, generation == self.recognitionGeneration else { return }
             self.isRecognizing = false
-            self.finishSwipe(points, times: times, info: info, allowLearning: useLearning)
+            self.finishSwipe(points, times: times, info: info,
+                             allowLearning: useLearning && self.learningLabeler.revision == learningRevision)
             self.drainDeferred()
         }
     }
@@ -376,6 +403,7 @@ public final class InputController {
         candidateInfo = info
         selectedCandidate = 0
         predictions = []
+        predictionsUseLearning = false
         contextWord = info.first?.units.last
         swipedWord = top
         lastWasWordChar = true
@@ -399,13 +427,17 @@ public final class InputController {
     /// 句子还在继续的标点：点了之后照样推荐下一个词。
     static let continuingPunctuation: Set<Character> = [",", ";", ":"]
 
-    /// 按 contextWord 算下一个词推荐（只在英文、有二元组数据时）。大小写跟 Shift。
+    /// 按 contextWord 算下一个英文词推荐。大小写跟 Shift。
     private func showPredictions(needSpace: Bool) {
         guard language.kind == .english, let word = contextWord, let decoder = language.recognizer as? PathDecoder else {
             predictions = []
+            predictionsUseLearning = false
             return
         }
-        predictions = decoder.nextWords(after: word, limit: 3).map { applyShift($0) }
+        let corpus = decoder.nextWords(after: word)
+        let words = canLearn ? decoder.nextWords(after: word, userLexicon: userLexicon) : corpus
+        predictionsUseLearning = words != corpus
+        predictions = words.map { applyShift($0) }
         predictionsNeedSpace = needSpace
     }
 
@@ -413,6 +445,10 @@ public final class InputController {
     /// 再接着推荐它后面的词。
     public func pickPrediction(_ index: Int) {
         guard !busy, index < predictions.count else { return }
+        if predictionsUseLearning, !canLearn {
+            invalidateWordLearningContext()
+            return
+        }
         let word = predictions[index]
         publish(.predict(word))
         if predictionsNeedSpace { sink.insert(" ") }
@@ -587,6 +623,7 @@ public final class InputController {
 
     private func clearSwipe() {
         predictions = []
+        predictionsUseLearning = false
         spaceAfterWord = false
         canUndoDelete = false
         canRedoDelete = false

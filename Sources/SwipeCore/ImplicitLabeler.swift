@@ -34,6 +34,7 @@ public final class ImplicitLabeler {
         case confirmed(String, [String]?)
         case deleted(String, [String]?)
         case typed(String)
+        case boundary
     }
     // 和日常记录分开。同一次改正可能标注多笔，只给个人词库记一次。
     var onLearningEvidence: ((LearningEvidence) -> Void)?
@@ -120,9 +121,14 @@ public final class ImplicitLabeler {
             }
         } else if key == "space" || key == "⏎" || (ch.map { $0.isPunctuation } ?? false) {
             finishTyping()
+            if key != "space", ch.map({ !InputController.continuingPunctuation.contains($0) }) ?? true {
+                onLearningEvidence?(.boundary)
+            }
         } else if onLearningEvidence != nil, let ch, ch.isNumber {
             // 解码器只收字母，整项含数字时不学习其中的字母片段。
             if typed.count <= UserLexicon.maxLength { typed.append(ch) }
+        } else if ch != nil {
+            onLearningEvidence?(.boundary)
         }
     }
 
@@ -167,5 +173,6 @@ public final class ImplicitLabeler {
         pending = nil
         rejected = []
         typed = ""
+        onLearningEvidence?(.boundary)
     }
 }

@@ -89,10 +89,25 @@ D="${SWIPEBOARD_EVAL_DIR:-$HOME/Working Bench/SwipeBoard-data}"
 - 日常数据已打乱，按文件里的顺序回放，结果会随文件顺序变动。答案也可能来自首选推断。数据仓库有 `daily/train`、`daily/test` 时可分别传这两个路径。FUTO 子集已随机抽样，也没有作者编号，整个 dev 回放共用一份词库，用来看混合作者时的影响。
 - `--trace 答案` 可重复传入。每次出现在数据里时会列出两种首选，以及单独预先确认该答案 8 次后的首选。预学用另一份词库，数字不计入准确率。回放把每笔答案当作一次确认，文件里的标签无法还原每次退格、确认的时机和同一次改正标注了几笔。
 
+英文词对用按会话抽样的 FUTO 回放。原始文件和转换结果放在评测数据目录，`RAW` 指向原始 `dev.jsonl`、`test.jsonl` 所在目录。
+
+```sh
+nice -n 10 swift build -c release -j 4
+nice -n 10 python3 scripts/futo-to-sessions.py "$RAW/dev.jsonl" "$D/futo/futo-pairs-dev.jsonl" 2000 1 --by-session
+nice -n 10 .build/release/swipecheck --learn-replay --pairs --context "$D/futo/futo-pairs-dev.jsonl"
+nice -n 10 python3 scripts/futo-to-sessions.py "$RAW/test.jsonl" "$D/futo/futo-pairs-test.jsonl" 3000 1 --by-session
+nice -n 10 .build/release/swipecheck --learn-replay --pairs --context "$D/futo/futo-pairs-test.jsonl"
+```
+
+- `--by-session` 固定种子选会话，按时间排好，同一句里词序相邻且间隔少于 20 秒时才保留上一词。`--pairs` 每个会话用两份空词库，分别只学单词、同时学单词和词对。当前笔先评分，再用答案确认一次。预测命中率只统计有标注上一词的英文笔画，匹配当前笔的第一个词。用户采样没有上一词标注，可用来测笔内词对。
+
 ### 个人词库在 App 里怎么接的
 
-- 启动时 `loadLearnedWords()`；收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。路径 `~/Library/Application Support/SwipeBoard/learning/words.json`，JSON 只存中英分开的词和计数。
+- 启动时 `loadLearnedWords()`。收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。`~/Library/Application Support/SwipeBoard/learning/words.json` 的 v2 格式保留 `english`、`pinyin` 原计数，新增 `englishPairs`。旧文件载入后从空词对开始，下次保存写 v2。
+- 英文用已确认的上一词接当前笔首词，也学同一笔内相邻的词。两端都要符合原来单词学习的格式。一次确认里的同一对只记一次，紧接着整词退格扣一次，计数范围 0–8。每次确认刷新顺序，超过 512 对时淘汰最久未确认的一对。清除词库清除所有词对，忘词也会移除相关词对。
+- 词对至少确认两次才参与解码和预测。解码从二元组代价减去 `0.65 × ln(次数)`，首词仍按 65% 二元组和 35% 一元词频混合。推荐按语料条件概率排序，已达门槛的词对增加 `0.015 × 次数`，第二次增加 0.03，最高 0.12。
 - `wordLearningIsSecure`：设置里关了、系统安全输入开着、焦点是密码框、焦点状态还没读出来或读失败，都返回“不安全”（不学也不用）。焦点状态缓存在 `AppDelegate.focusSecure`，焦点变化、切换 App、点鼠标、显示键盘时清空并在后台重读（和日常记录共用 `DailyRecorder.focusedIsSecure`）。测试平台运行期间换成恒为“不安全”，结束时恢复。
+- 重新判定英文输入焦点时，丢弃未确认的输入、清空学习的上一词，并撤下已显示的个人推荐。密码框和未知焦点只使用通用语料推荐。
 - 选系统拼音候选：点选前取 `systemCandidateConfirmation()`，系统确认上屏后调用，再 `breakContext()`。
 - 探针（`--probe-*`、`--bench-*`）运行时不学，免得测试词进用户词库。验证学习时用环境变量 `SWIPEBOARD_LEXICON=临时文件` 换一个词库文件（这时探针照常学）：`--probe-frames` 往 TextEdit 滑完，临时文件里应有 hello、world、this；往密码框滑应什么都没学。不要动用户的 `words.json`。
 - 读词库失败（文件坏了、版本不认识）时本次运行不写回，原文件保留。
