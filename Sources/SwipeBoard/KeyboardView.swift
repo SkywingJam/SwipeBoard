@@ -550,9 +550,12 @@ final class KeyboardView: NSView {
     func showLiveTrailForSnapshot() { trailFaded = false }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
     func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
-    /// 悬浮底色：深色主题是浅白，浅色主题是浅灰（跟着按键文字色走）。
+    /// 角上两个按钮的悬停效果：不画底色，只把图标调亮（2026-11-28 用户定：角上的底色和窗口圆角对不齐）。
+    /// 深色主题是纯白，浅色主题是纯黑（按键文字色去掉透明度）。
+    private var hoverIcon: NSColor { theme.keyText.withAlphaComponent(1) }
+    /// 候选栏两端按钮（撤销、麦克风）的悬停底色：深色主题是浅白，浅色主题是浅灰。
     private var hoverFill: NSColor { theme.keyText.withAlphaComponent(0.14) }
-    /// 以 c 为中心画悬浮底（size 是边长）。
+    /// 以 c 为中心画悬停底（size 是边长）。
     private func drawHover(_ b: TopButton, center c: CGPoint, size: CGFloat) {
         guard hoverButton == b else { return }
         hoverFill.setFill()
@@ -1037,20 +1040,12 @@ final class KeyboardView: NSView {
         let pill = CGRect(x: bounds.midX - u * 0.6, y: pad + u * 0.08, width: u * 1.2, height: u * 0.09)
         NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
 
-        // 两个角上的按钮（右上缩放、左上隐藏）：图标放在贴着窗口圆角的小方块中间，方块离顶边和侧边一样远，
-        // 圆角 = 窗口圆角 − 这个距离（和窗口圆角同心），中线和拖动条对齐。
-        let gripColor = windowDrag == .resize ? theme.grip.withAlphaComponent(0.9) : theme.grip
-        let hideColor = hidePressed ? theme.grip.withAlphaComponent(0.9) : theme.grip
+        // 两个角上的按钮（右上缩放、左上隐藏）：图标放在角上小方块的中间，中线和拖动条对齐。
+        // 悬停、按着时图标变亮（不画底色）。
+        let gripColor = windowDrag == .resize || hoverButton == .grip ? hoverIcon : theme.grip
+        let hideColor = hidePressed || hoverButton == .hide ? hoverIcon : theme.grip
         for (b, name, color) in [(TopButton.grip, "arrow.up.left.and.arrow.down.right", gripColor), (.hide, "minus", hideColor)] {
             let box = cornerBox(right: b == .grip)
-            if hoverButton == b {
-                // 贴着窗口的那个外角和窗口圆角同心（半径 = 窗口圆角 − 离边距离），其余三个角用小圆角：
-                // 方块只有 0.39 键宽，四个角都用外角半径会变成圆，圆心对不上窗口圆角的圆心。
-                hoverFill.setFill()
-                let outer = Self.windowRadiusUnits * u - Self.cornerInsetUnits * u
-                let inner = max(0, min(outer, box.width - outer))
-                cornerPath(box, outer: outer, inner: inner, right: b == .grip).fill()
-            }
             if b == .grip {
                 drawResizeArc(in: box, color: color, u: u)
             } else if let sym = symbol(name, size: u * 0.22, weight: .semibold, color: color) {
@@ -1058,23 +1053,6 @@ final class KeyboardView: NSView {
                 sym.draw(in: CGRect(x: box.midX - sz.width / 2, y: box.midY - sz.height / 2, width: sz.width, height: sz.height))
             }
         }
-    }
-
-    /// 圆角方块：贴窗口的外角（左上或右上，视图是翻转坐标，上边 y 小）半径 outer，其余三个角 inner。
-    private func cornerPath(_ r: CGRect, outer: CGFloat, inner: CGFloat, right: Bool) -> NSBezierPath {
-        let tl = right ? inner : outer, tr = right ? outer : inner
-        let p = NSBezierPath()
-        p.move(to: CGPoint(x: r.minX + tl, y: r.minY))
-        p.line(to: CGPoint(x: r.maxX - tr, y: r.minY))
-        p.appendArc(withCenter: CGPoint(x: r.maxX - tr, y: r.minY + tr), radius: tr, startAngle: 270, endAngle: 360)
-        p.line(to: CGPoint(x: r.maxX, y: r.maxY - inner))
-        p.appendArc(withCenter: CGPoint(x: r.maxX - inner, y: r.maxY - inner), radius: inner, startAngle: 0, endAngle: 90)
-        p.line(to: CGPoint(x: r.minX + inner, y: r.maxY))
-        p.appendArc(withCenter: CGPoint(x: r.minX + inner, y: r.maxY - inner), radius: inner, startAngle: 90, endAngle: 180)
-        p.line(to: CGPoint(x: r.minX, y: r.minY + tl))
-        p.appendArc(withCenter: CGPoint(x: r.minX + tl, y: r.minY + tl), radius: tl, startAngle: 180, endAngle: 270)
-        p.close()
-        return p
     }
 
     /// 右上角的缩放手柄：一段和窗口圆角同向的四分之一圆弧（类似 iPadOS 窗口角上的缩放弧）。
