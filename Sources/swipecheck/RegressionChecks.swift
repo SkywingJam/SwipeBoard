@@ -2,13 +2,19 @@ import Foundation
 import SwipeCore
 
 func checkPackedData(_ only: String? = nil) {
-    let bigrams = Data("SBBG\u{1}".utf8)
+    let bigrams = Data("SBBG\u{2}".utf8)
     // 三个词 a、b、c。每个词的前缀长度为 0，其余部分长 1 字节。
     let vocabulary = bigrams + Data([3, 0, 1, 97, 0, 1, 98, 0, 1, 99])
     let maxDelta = Data(Array(repeating: UInt8(0xff), count: 8) + [0x7f])
     let almostMaxDelta = Data([0xfe]) + maxDelta.dropFirst()
-    let valid = vocabulary + Data([1, 0, 1, 1, 1, 64])
-    func group(_ bytes: [UInt8], delta: Data = Data()) -> Data { vocabulary + Data(bytes) + delta }
+    func group(_ bytes: [UInt8], delta: Data = Data()) -> Data {
+        var data = vocabulary + Data(bytes) + delta
+        PackedChecksum.append(to: &data)
+        return data
+    }
+    let valid = group([1, 0, 1, 1, 1, 64])
+    var invalidWord = valid
+    invalidWord[vocabulary.count - 1] = 0xff // 最后一个词依然排在 b 后面。
     let samples: [(String, Data)] = [
         ("previous-max", group([1], delta: maxDelta)),
         ("previous-sum", group([2, 1, 1, 0], delta: almostMaxDelta)),
@@ -16,7 +22,8 @@ func checkPackedData(_ only: String? = nil) {
         ("next-sum", group([1, 0, 2, 1], delta: almostMaxDelta)),
         ("truncated", Data(valid.dropLast())),
         ("bad-header", Data([0]) + valid.dropFirst()),
-        ("empty-group", vocabulary + Data([1, 0, 0])),
+        ("empty-group", group([1, 0, 0])),
+        ("invalid-utf8", invalidWord),
     ]
     var exercised = false
     func rejects(_ name: String, _ work: () throws -> Void) {
@@ -33,12 +40,6 @@ func checkPackedData(_ only: String? = nil) {
     }
     for (name, bytes) in samples {
         rejects(name) { _ = try PackedBigrams.unpack(bytes) }
-    }
-    // 无效 UTF-8 不报错（逐字校验会让读入慢一倍），只要不崩溃、坏字节换成替代字符。
-    if only == nil || only == "invalid-utf8" {
-        exercised = true
-        let words = try? PackedBigrams.unpack(bigrams + Data([1, 0, 1, 0xff, 1, 0, 1, 0, 1, 64]))
-        check(words != nil, "紧凑格式遇到无效 UTF-8 不崩溃，换成替代字符")
     }
     rejects("duplicate-whitespace") {
         _ = try PackedBigrams.pack(text: "a b\t1\na  b\t2\n")
@@ -200,9 +201,38 @@ func checkResourceFallback() throws {
     try Data("bundled\t10\n".utf8).write(to: bundledText)
     let bundled = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
     check(bundled.first?.word == "bundled", "包内 txt 优先于源码仓库的 txt")
-    try PackedLexicon.pack(text: "packed\t10\n").write(to: bad)
+    let fixture = "ab\t5.99701e+06\nnihao\t174.415\t你好\n"
+    let valid = try PackedLexicon.pack(text: fixture)
+    try valid.write(to: bad)
     let packed = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
-    check(packed.first?.word == "packed", "可读取的包内 bin 优先于 txt")
+    check(packed.map(\.word) == ["ab", "nihao"], "完好的包内 bin 优先于 txt")
+    let fixtureURL = folder.appendingPathComponent("expected.txt")
+    try Data(fixture.utf8).write(to: fixtureURL)
+    check(try lexiconMismatch(packed, Lexicon.loadEntries(from: fixtureURL)) == 0, "完好的 bin 和文本逐条一致")
+
+    func fallsBack(_ data: Data) throws -> Bool {
+        try data.write(to: bad)
+        let rows = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
+        return lexiconMismatch(rows, bundled) == 0
+    }
+    var missed: [Int] = []
+    for i in valid.indices {
+        var mutated = valid
+        mutated[i] ^= 0xff
+        if try !fallsBack(mutated) { missed.append(i) }
+    }
+    check(missed.isEmpty, "逐个字节改坏 bin 都回退到包内 txt，漏过的字节位置：\(missed)")
+    var invalidUTF8 = valid
+    if let word = valid.range(of: Data("ab".utf8)) {
+        invalidUTF8[word.lowerBound] = 0xff
+        check(try fallsBack(invalidUTF8), "bin 的词含非法 UTF-8 时回退到包内 txt")
+    } else {
+        check(false, "在 bin 测试数据里找不到 ab")
+    }
+    check(try fallsBack(Data(valid.dropLast())), "截断的 bin 回退到包内 txt")
+    var oldVersion = Data(valid.dropLast(4))
+    oldVersion[4] = 1
+    check(try fallsBack(oldVersion), "旧版 bin 回退到包内 txt")
     try Data("broken packed resource".utf8).write(to: bad)
     try FileManager.default.removeItem(at: bundledText)
     try FileManager.default.removeItem(at: text)

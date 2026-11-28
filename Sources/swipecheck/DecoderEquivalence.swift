@@ -209,15 +209,15 @@ func runDecoderEquivalence(paths: [String], extended: Bool) throws -> Bool {
         }
     }
     for path in paths {
-        let (recorded, _, files) = loadSessions([path])
-        guard !files.isEmpty, !recorded.isEmpty,
-              recorded.allSatisfy({ $0.points.count >= 2 && ($0.language == "EN" || $0.language == "中") }) else {
+        let filename = URL(fileURLWithPath: path).lastPathComponent
+        let fixed = fixedReplayDatasets.first { $0.name == "futo/\(filename)" }
+        let sessions = loadSessions([path], requireLabels: fixed != nil)
+        let recorded = sessions.strokes
+        guard !recorded.isEmpty, sessions.skippedLines == 0, sessions.readFailures == 0 else {
             print("没有有效评测数据，或轨迹格式有误：\(path)")
             return false
         }
-        if let expected = ["futo-dev-1000.jsonl": 1000, "futo-test-3000.jsonl": 3000][URL(fileURLWithPath: path).lastPathComponent],
-           recorded.count != expected {
-            print("评测数据笔数不符：\(recorded.count) / \(expected)")
+        if let fixed, !checkReplayCoverage(path, sessions: sessions, english: fixed.english, chinese: fixed.chinese) {
             return false
         }
         for (language, pair, fallback) in [("EN", en, "the"), ("中", zh, "wo")] {

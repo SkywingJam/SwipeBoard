@@ -1133,8 +1133,9 @@ extension AppDelegate: NSMenuDelegate {
 
 /// `SwipeBoard --snapshot out.png [word]`：离屏画一张键盘截图（含一次模拟滑动），不需要任何权限。
 enum Snapshot {
-    final class NullSink: TextSink {
-        var text = ""
+    final class RecordingTextSink: TextSink {
+        private(set) var text = ""
+        func reset() { text = "" }
         func insert(_ s: String) { text += s }
         func deleteBackward(_ n: Int) { text.removeLast(min(n, text.count)) }
         func pressReturn() {}
@@ -1160,7 +1161,7 @@ enum Snapshot {
                               style: ((NSColor, NSColor, CGFloat, CGFloat)) -> Void = { _ in }) -> NSBitmapImageRep? {
         let langs = AppDelegate.loadLanguages()
         guard !langs.isEmpty else { return nil }
-        let sink = NullSink()
+        let sink = RecordingTextSink()
         let controller = InputController(sink: sink, languages: langs)
         if chinese {
             guard langs.count > 1 else { print("没有中文（系统拼音未启用或缺词表）"); return nil }
@@ -1310,7 +1311,7 @@ final class BenchClock: PrewarmClock {
 /// - draw_full：整块重画（第一次显示、缩放松手，没有缓存时）：顶层和按键底图各画一张。
 /// - draw_prewarm_miss：切换语言、第一次使用这些帧里，没用提前画好的图、现画了大图的帧数（见 targetStep）。
 ///   提前画图由窗口里的调度代码在虚拟时钟（BenchClock）下完成。
-/// - release_incomplete：松手到出字的各笔里，没识别完或候选栏没出新候选的笔数。
+/// - release_incomplete：松手到出字的各笔里，没识别完、没提交首选或候选栏没画出新候选的笔数。
 /// - draw_stale_px：每个操作之后，把各层图层里的图拼起来，和按现在的状态整块现画的比较，最多有几个像素不同；
 ///   另外把键盘切到每种样子，比较缓存的按键底图和现画的。不是 0 说明有该更新的没更新。
 enum DrawBench {
@@ -1320,7 +1321,8 @@ enum DrawBench {
         let langs = AppDelegate.loadLanguages()
         // 要有两种语言，切换语言、另一种语言的底图缓存才检查得到（没启用系统拼音时会只有英文）。
         guard langs.count >= 2 else { print("测速需要中英两种语言（系统“拼音 - 简体”没启用？）"); return 1 }
-        let controller = InputController(sink: Snapshot.NullSink(), languages: langs)
+        let sink = Snapshot.RecordingTextSink()
+        let controller = InputController(sink: sink, languages: langs)
         var recognitions: [(work: () -> [SwipeCandidate], done: ([SwipeCandidate]) -> Void)] = []
         controller.runRecognition = { work, done in recognitions.append((work, done)) }
         let view = KeyboardView(controller: controller)
@@ -1607,7 +1609,7 @@ enum DrawBench {
         // 松手到出字（候选栏画好）：松手那一帧 + 识别（窗口里在后台队列，这里在本线程跑，计入）+ 出字、候选栏重画。
         // 中英文各滑一组词，每笔之间不留空闲（和连续滑动一样）。
         var releaseLatency: [String: [Double]] = [:]
-        // 每一笔都要识别完、候选栏出了新候选（不然测的是空跑），做不到的计入 release_incomplete（门禁要求为 0）。
+        // 每一笔都要识别完、提交首选并画出新候选，做不到的计入 release_incomplete（门禁要求为 0）。
         var releaseIncomplete = 0
         var releaseSamples = 0
         for (lang, words) in [("en", ["the", "people", "would", "about", "think", "really", "something", "because", "world", "little",
@@ -1620,6 +1622,7 @@ enum DrawBench {
                 _ = step { view.beginForBench(units: units) }
                 for p in units.dropFirst() { _ = step { view.moveForBench(unit: p) } }
                 let before = controller.candidates
+                sink.reset()
                 let t = CACurrentMediaTime()
                 view.endForBench(unit: units.last!)
                 view.commitForBench()
@@ -1633,10 +1636,14 @@ enum DrawBench {
                 view.commitForBench()
                 let ms = (CACurrentMediaTime() - t) * 1000
                 releaseSamples += 1
+                let submitted = controller.candidates.first.map {
+                    sink.text == $0 || (lang == "en" && sink.text == " " + $0)
+                } ?? false
+                let painted = autoreleasepool { view.candidatesPaintedForBench() }
                 if ran == 0 || empty > 0 || !recognitions.isEmpty || controller.isRecognizing
-                    || controller.candidates.isEmpty || controller.candidates == before {
+                    || controller.candidates == before || !submitted || !painted {
                     releaseIncomplete += 1
-                    print("松手到出字（\(lang) \(w)）没有完成：识别 \(ran) 次，空结果 \(empty) 次，候选 \(controller.candidates)")
+                    print("松手到出字（\(lang) \(w)）没有完成：识别 \(ran) 次，空结果 \(empty) 次，提交 \(sink.text.debugDescription)，候选 \(controller.candidates)，已画 \(painted)")
                 }
                 if n > 0 { releaseLatency[lang, default: []].append(ms) }   // 第一笔预热
             }
