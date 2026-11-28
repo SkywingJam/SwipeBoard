@@ -1157,7 +1157,7 @@ final class KeyboardView: NSView {
                 NSRect(x: r.minX, y: r.minY + r.height * 0.2, width: max(1, u * 0.02), height: r.height * 0.6).fill()
             }
             guard i < preds.count else { continue }
-            drawCentered(preds[i], attrs: [.font: NSFont.systemFont(ofSize: u * 0.42), .foregroundColor: theme.candidateText], in: r)
+            drawFitted(preds[i], attrs: [.font: NSFont.systemFont(ofSize: u * 0.42), .foregroundColor: theme.candidateText], in: r)
         }
     }
 
@@ -1176,20 +1176,20 @@ final class KeyboardView: NSView {
             if small {
                 // 次候选行：拼音 + 对应的常用字，一行小字。
                 let text = controller.label(at: i) + (controller.hint(at: i).map { "  " + ($0.split(separator: "/").first.map(String.init) ?? $0) } ?? "")
-                drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.24, weight: selected ? .semibold : .regular),
+                drawFitted(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.24, weight: selected ? .semibold : .regular),
                                            .foregroundColor: color], in: r)
             } else if let hint = controller.hint(at: i) {
                 // 拼音候选（读不到系统候选时）：上面是常用汉字，下面是拼音。
                 let top = r.divided(atDistance: r.height * 0.62, from: .minYEdge)
-                drawCentered(hint.replacingOccurrences(of: "/", with: " · "), attrs: [
+                drawFitted(hint.replacingOccurrences(of: "/", with: " · "), attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.32, weight: selected ? .bold : .regular), .foregroundColor: color],
                     in: top.slice.offsetBy(dx: 0, dy: u * 0.05))
-                drawCentered(controller.label(at: i), attrs: [
+                drawFitted(controller.label(at: i), attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.2), .foregroundColor: color.withAlphaComponent(0.75)],
                     in: top.remainder.offsetBy(dx: 0, dy: -u * 0.03))
             } else {
                 // 选中的候选：系统蓝的文字（中英文一样，2026-11-28 用户定），不加底色。
-                drawCentered(cands[i], attrs: [
+                drawFitted(cands[i], attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .semibold : .regular),
                     .foregroundColor: selected ? theme.selectedText : theme.candidateText], in: r)
             }
@@ -1239,6 +1239,28 @@ final class KeyboardView: NSView {
             if w(prefix + String(chars[..<mid]) + "…") <= width { lo = mid } else { hi = mid - 1 }
         }
         return prefix + String(chars[..<lo]) + "…"
+    }
+
+    /// 候选格子里画一段文字：放得下照常居中；放不下先缩小字号（最多到 70%），还放不下就截断、末尾加“…”。
+    /// 长候选（如一笔滑出三个词）不会挤出格子、和旁边的候选叠在一起。左右各留 0.08 键宽。
+    private func drawFitted(_ s: String, attrs: [NSAttributedString.Key: Any], in r: CGRect) {
+        let room = r.width - unit * 0.16
+        guard room > 0, let font = attrs[.font] as? NSFont else { drawCentered(s, attrs: attrs, in: r); return }
+        var a = attrs
+        var str = NSAttributedString(string: s, attributes: a)
+        if str.size().width > room {
+            let k = max(0.7, room / str.size().width)
+            a[.font] = NSFontManager.shared.convert(font, toSize: font.pointSize * k)
+            str = NSAttributedString(string: s, attributes: a)
+        }
+        guard str.size().width > room else { drawCentered(s, attrs: a, in: r); return }
+        var text = s
+        while text.count > 1 {
+            text.removeLast()
+            let t = text.trimmingCharacters(in: .whitespaces) + "…"
+            if NSAttributedString(string: t, attributes: a).size().width <= room { drawCentered(t, attrs: a, in: r); return }
+        }
+        drawCentered("…", attrs: a, in: r)
     }
 
     private func drawCentered(_ s: String, attrs: [NSAttributedString.Key: Any], in r: CGRect) {
