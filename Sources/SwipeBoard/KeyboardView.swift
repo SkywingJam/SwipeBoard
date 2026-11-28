@@ -1553,9 +1553,7 @@ final class TrailView: NSView {
 
     private func updatePath() {
         guard points.count > 1 else { shape.path = nil; return }
-        let path = CGMutablePath()
-        path.addLines(between: points)
-        shape.path = path
+        shape.path = Self.smoothPath(points)
     }
 
     /// 测速比较用：按图层上实际的路径和颜色画（检查图层状态有没有跟上）。
@@ -1565,9 +1563,32 @@ final class TrailView: NSView {
     /// 和 drawLayerState 用同一段描边代码，两边只差在路径、颜色从哪来。
     override func draw(_ dirtyRect: NSRect) {
         guard points.count > 1 else { return }
+        stroke(Self.smoothPath(points), color: strokeColor.cgColor, width: lineWidth)
+    }
+
+    /// 画出来的轨迹（只影响显示，识别用原始的点）：先对每个点取前后各 2 个点的平均，去掉手抖和触控板采样的锯齿
+    /// （两端的点不动，起点、终点不缩回去）；再用经过相邻两点中点的二次曲线连起来，拐角变成圆弧。
+    static func smoothPath(_ raw: [CGPoint]) -> CGPath {
+        let n = raw.count
+        var pts = raw
+        if n > 4 {
+            for i in 1..<(n - 1) {
+                let k = min(2, i, n - 1 - i)   // 靠近两端时窗口缩小，保持对称
+                var x: CGFloat = 0, y: CGFloat = 0
+                for j in (i - k)...(i + k) { x += raw[j].x; y += raw[j].y }
+                let c = CGFloat(2 * k + 1)
+                pts[i] = CGPoint(x: x / c, y: y / c)
+            }
+        }
         let path = CGMutablePath()
-        path.addLines(between: points)
-        stroke(path, color: strokeColor.cgColor, width: lineWidth)
+        path.move(to: pts[0])
+        guard n > 2 else { path.addLine(to: pts[n - 1]); return path }
+        for i in 1..<(n - 1) {
+            let mid = CGPoint(x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: pts[i])
+        }
+        path.addLine(to: pts[n - 1])
+        return path
     }
 
     private func stroke(_ path: CGPath?, color: CGColor?, width: CGFloat) {
