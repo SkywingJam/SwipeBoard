@@ -1728,6 +1728,20 @@ enum DrawBench {
         view.commitForBench()
         if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏后和整张图不一样" }
 
+        // 预画调度和图片缓存的回归检查（缩放时停、收起时按着键、换像素倍数、打开放大字母），见 DrawRegressions。
+        let reg = DrawRegressions.run(view: view, clock: clock, controller: controller) {
+            var ran = 0
+            while !recognitions.isEmpty, ran < 8 {
+                let jobs = recognitions
+                recognitions = []
+                for j in jobs { j.done(j.work()); ran += 1 }
+            }
+            return ran
+        }
+        for m in reg.prewarm { print("预画回归检查没通过：\(m)") }
+        for m in reg.stale { print("绘制回归检查没通过：\(m)") }
+        prewarmMiss += reg.prewarm.count
+        if !reg.stale.isEmpty { stale = max(stale, reg.stale.count); staleAt = "绘制回归检查：\(reg.stale[0])" }
 
         print(String(format: "缓存的图最多 %.1f MB（%@）", Double(cacheMax) / 1_048_576, cacheMaxAt))
         print("要靠提前画好的图的 \(targetFrames) 帧里，\(prewarmMiss) 帧现画了大图；松手到出字 \(releaseSamples) 笔里 \(releaseIncomplete) 笔没完成")
