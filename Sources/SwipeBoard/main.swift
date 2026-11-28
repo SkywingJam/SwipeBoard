@@ -53,8 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = KeyboardView(controller: controller)
         controller.onChange = { [weak view] in view?.needsDisplay = true }
         controller.onLanguageChange = { [weak self] lang in
-            guard let self, self.panel.isVisible else { return }
-            self.switchInputSource(to: lang.kind)
+            // 切换系统输入法在主线程上要 10–20 ms（接口只能在主线程调用），先让键盘画完新的语言标签，过一帧再切，
+            // 卡的那一下屏幕上没有要变的东西，看不出来（2026-11-29 实测）。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
+                guard let self, self.panel.isVisible else { return }
+                self.switchInputSource(to: lang.kind)
+            }
         }
         panel = KeyboardPanel(view: view)
 
@@ -255,6 +259,122 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 调试：--probe-frames <结果文件> 在真实窗口里发真实鼠标事件：滑词、滑完马上点空格和标点、Shift、
+        // 符号层、切换语言，同时用显示器刷新回调记下每一帧的时间，统计掉帧；另外记下出字顺序是否正确。
+        // 前台要有一个空白文本框（如 TextEdit 新文档），字会打进去。环境变量 PROBE_BLOCK_MS=毫秒：每次滑动松手后
+        // 故意让主线程卡这么久（反向验证：这时应该测出掉帧）。
+        if #available(macOS 14, *), let i = CommandLine.arguments.firstIndex(of: "--probe-frames"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            show()
+            let block = Double(ProcessInfo.processInfo.environment["PROBE_BLOCK_MS"] ?? "") ?? 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                let view = panel.keyboardView
+                let frames = FrameRecorder()
+                frames.start(on: view)
+                var committed: [String] = []
+                let savedOnEvent = controller.onEvent
+                controller.onEvent = { e in
+                    if case let .stroke(_, _, _, _, c) = e { committed.append(c ?? "-") }
+                    savedOnEvent?(e)
+                }
+                func center(_ a: KeyAction, _ layer: Layer = .letters) -> CGPoint {
+                    view.eventPoint(forUnit: KeyboardLayout.keys(for: layer).first { $0.action == a }!.center)!
+                }
+                func char(_ c: String) -> CGPoint { view.eventPoint(forUnit: KeyboardLayout.keys(for: .letters).first { $0.label == c }!.center)! }
+                func path(_ w: String) -> [CGPoint] { SwipeRecognizer.keyPath(for: w).map { view.eventPoint(forUnit: $0)! } }
+                let (space, shift, globe) = (center(.space), center(.shift), center(.globe))
+                let (toSymbols, toLetters) = (center(.toggleLayer), center(.toggleLayer, .symbols))
+                let period = char(".")
+                let lock = NSLock()
+                var marks: [(CFTimeInterval, String)] = []
+                func mark(_ s: String) { lock.lock(); marks.append((CACurrentMediaTime(), s)); lock.unlock() }
+                let rounds = 3
+                DispatchQueue.global(qos: .userInitiated).async {
+                    func post(_ type: CGEventType, _ p: CGPoint) {
+                        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    }
+                    func tap(_ p: CGPoint, _ name: String, after: Double = 0.15) {
+                        mark(name); post(.mouseMoved, p); usleep(20_000)
+                        post(.leftMouseDown, p); usleep(40_000); post(.leftMouseUp, p)
+                        usleep(useconds_t(after * 1_000_000))
+                    }
+                    /// 按 120 Hz、每秒约 8 个键宽的速度滑过这些点。
+                    func swipe(_ pts: [CGPoint], _ name: String) {
+                        mark("滑 \(name)")
+                        post(.mouseMoved, pts[0]); usleep(30_000)
+                        post(.leftMouseDown, pts[0])
+                        let step = max(1, Double(view.bounds.width) / 10.3 * 8 / 120)
+                        for (a, b) in zip(pts, pts.dropFirst()) {
+                            let n = max(1, Int((hypot(b.x - a.x, b.y - a.y) / step).rounded()))
+                            for k in 1...n {
+                                let t = CGFloat(k) / CGFloat(n)
+                                post(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                                usleep(8_333)
+                            }
+                        }
+                        mark("松手 \(name)")
+                        post(.leftMouseUp, pts.last!)
+                        if block > 0 { DispatchQueue.main.async { usleep(useconds_t(block * 1000)) } }
+                    }
+                    usleep(300_000)
+                    // PROBE_IDLE=1：不发任何事件，只记 12 秒（看没有操作时系统本身的掉帧）。
+                    if ProcessInfo.processInfo.environment["PROBE_IDLE"] != nil { usleep(12_000_000) }
+                    else { for _ in 0..<rounds {
+                        // 滑完 10 ms 内就点空格 / 标点：这时识别多半还没完，检查排队顺序。
+                        swipe(path("hello"), "hello"); usleep(10_000); tap(space, "空格")
+                        swipe(path("world"), "world"); usleep(10_000); tap(period, "句号"); tap(space, "空格")
+                        tap(shift, "Shift"); swipe(path("this"), "this"); usleep(10_000); tap(space, "空格", after: 0.3)
+                        tap(toSymbols, "符号层", after: 0.3); tap(toLetters, "字母层", after: 0.3)
+                        tap(globe, "切到中文", after: 0.8); tap(globe, "切回英文", after: 0.8)
+                    } }
+                    usleep(500_000)
+                    DispatchQueue.main.async { [self] in
+                        frames.stop()
+                        controller.onEvent = savedOnEvent
+                        lock.lock(); let ms = marks; lock.unlock()
+                        var expected = ""
+                        for r in 0..<rounds where committed.count >= 3 * (r + 1) {
+                            let w = committed[(3 * r)..<(3 * r + 3)].map { $0 }
+                            expected += "\(w[0]) \(w[1]). \(w[2]) "
+                        }
+                        var log = "键盘 \(Int(panel.frame.width))×\(Int(panel.frame.height)) pt，缩放 \(panel.backingScaleFactor)，"
+                            + "故意卡顿 \(block) ms\n" + frames.report(marks: ms)
+                        log += "识别出的词：\(committed)\n应打出的文字：\(expected.debugDescription)\n"
+                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
+        // 调试：--probe-fullscreen <结果文件> 用本程序的辅助功能权限把前台 App 的焦点窗口设成全屏、再退出，
+        // 记下键盘有没有自动隐藏和恢复。前台要有一个普通窗口（如 TextEdit）。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-fullscreen"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+                var log = ""
+                guard let front = NSWorkspace.shared.frontmostApplication else { return }
+                let app = AXUIElementCreateApplication(front.processIdentifier)
+                var w: CFTypeRef?
+                AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w)
+                guard let win = w else {
+                    try? "前台 \(front.localizedName ?? "?") 没有焦点窗口\n".write(toFile: out, atomically: true, encoding: .utf8)
+                    NSApp.terminate(nil); return
+                }
+                func set(_ on: Bool) -> AXError { AXUIElementSetAttributeValue(win as! AXUIElement, "AXFullScreen" as CFString, on as CFBoolean) }
+                log += "前台：\(front.localizedName ?? "?")；开始时键盘可见 \(panel.isVisible)\n"
+                log += "设为全屏：\(set(true).rawValue)\n"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
+                    log += "全屏 4 秒后：键盘可见 \(panel.isVisible)，因全屏隐藏 \(suppressedByFullscreen)（应为 false、true）\n"
+                    log += "退出全屏：\(set(false).rawValue)\n"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
+                        log += "退出 4 秒后：键盘可见 \(panel.isVisible)，因全屏隐藏 \(suppressedByFullscreen)（应为 true、false）\n"
+                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
         // 调试：--probe-daily <结果文件> 检查日常记录：正常接受、点候选、密码框里、罕见词四种情况。
         // 要配环境变量 SWIPEBOARD_DAILY_DIR（open --env）把记录写到别的文件夹；结束后恢复记录开关。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-daily"), i + 1 < CommandLine.arguments.count,
@@ -389,6 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.orderFrontRegardless()
         } else if !wantKeyboard && panel.isVisible {
             panel.orderOut(nil)
+            panel.keyboardView.releaseCaches()
             systemCandidates.clear()
             controller.reset()
             inputSource.restore()
@@ -583,166 +704,199 @@ enum Snapshot {
     }
 }
 
-/// `SwipeBoard --bench-draw 输出.json`：离屏测键盘重画的耗时，并检查分层重画有没有漏画。
-/// 宽 2380 pt、1 倍缩放，像素数相当于 4K 电视上 62% 宽的键盘（1190 pt × 2 倍）。
+/// 记下显示器每次刷新时主线程有没有跟上（探针用）。主线程卡住时刷新回调会被跳过，相邻两次的间隔变成几倍。
+@available(macOS 14, *)
+final class FrameRecorder: NSObject {
+    private var link: CADisplayLink?
+    private var stamps: [CFTimeInterval] = []
+
+    private var observer: CFRunLoopObserver?
+    /// 主线程一轮事件循环超过 8 ms 的：开始时间、时长、其中画图的时长、处理鼠标事件的时长。
+    private var busy: [(CFTimeInterval, Double, Double, Double, Double)] = []
+
+    func start(on view: NSView) {
+        let l = view.displayLink(target: self, selector: #selector(tick))
+        l.add(to: .main, forMode: .common)
+        link = l
+        var t0: CFTimeInterval = 0, d0: CFTimeInterval = 0, h0: CFTimeInterval = 0, top0: CFTimeInterval = 0
+        // 排在最后（order 最大），这样一轮的时长包含系统在休眠前做的重画和提交。
+        let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { [weak self] _, act in
+            let now = CACurrentMediaTime()
+            if act == .afterWaiting { t0 = now; d0 = KeyboardView.drawSeconds; h0 = KeyboardView.handlerSeconds; top0 = KeyboardView.topDrawSeconds; return }
+            guard t0 > 0, now - t0 > 0.008 else { return }
+            self?.busy.append((t0, (now - t0) * 1000, (KeyboardView.drawSeconds - d0) * 1000, (KeyboardView.handlerSeconds - h0) * 1000,
+                               (KeyboardView.topDrawSeconds - top0) * 1000))
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+        observer = obs
+    }
+    func stop() {
+        link?.invalidate(); link = nil
+        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+    }
+    @objc private func tick(_ l: CADisplayLink) { stamps.append(l.timestamp) }
+
+    /// 统计：帧间隔中位数（即刷新率）、掉了几帧、最长的几次卡顿发生在哪个操作附近。
+    func report(marks: [(CFTimeInterval, String)]) -> String {
+        guard stamps.count > 10 else { return "刷新回调只有 \(stamps.count) 次\n" }
+        let gaps = zip(stamps, stamps.dropFirst()).map { ($1 - $0, $1) }
+        let nominal = gaps.map(\.0).sorted()[gaps.count / 2]
+        var dropped = 0
+        var worst: [(Double, String)] = []
+        for (g, t) in gaps where g > nominal * 1.5 {
+            dropped += Int((g / nominal).rounded()) - 1
+            let near = marks.last { $0.0 <= t }?.1 ?? "开始前"
+            worst.append((g * 1000, near))
+        }
+        worst.sort { $0.0 > $1.0 }
+        var s = String(format: "刷新 %d 次，每帧 %.2f ms（%.0f Hz），掉帧 %d 帧（%.2f%%）\n",
+                       gaps.count, nominal * 1000, 1 / nominal, dropped, Double(dropped) * 100 / Double(gaps.count + dropped))
+        for (ms, near) in worst.prefix(8) { s += String(format: "  间隔 %.1f ms，前一个操作：%@\n", ms, near) }
+        s += "主线程一轮超过 8 ms 的有 \(busy.count) 次（最长的几次：时长 / 其中画图（顶层）/ 处理鼠标事件）：\n"
+        for (t, ms, draw, handler, top) in busy.sorted(by: { $0.1 > $1.1 }).prefix(12) {
+            s += String(format: "  %.1f ms / 画图 %.1f（顶层 %.1f）/ 鼠标 %.1f，前一个操作：%@\n", ms, draw, top, handler, marks.last { $0.0 <= t }?.1 ?? "开始前")
+        }
+        return s
+    }
+}
+
+/// `SwipeBoard --bench-draw 输出.json`：离屏测键盘每个操作在主线程上的耗时，并检查有没有漏画。
+/// 宽 2380 pt、1 倍缩放，像素数相当于 MacBook Pro 上默认大小的键盘（约 1070 pt × 2 倍）或 4K 电视上 62% 宽的键盘。
 ///
-/// 键盘分成几层，每层只重画被要求重画的范围（见 KeyboardView “分层重画”）。这里按窗口里的做法模拟：
-/// 每层留一张“屏幕上的图”，每个事件之后只把被要求重画的范围清空再画，计时。结果：
-/// - draw_frame：滑动时每移动一步的重画耗时（模拟滑 “weather”）。
+/// 每个操作计的是窗口里那一帧主线程要做的事：处理事件，加上给要重画的层生成新图（KeyboardView.commitForBench）。
+/// 不含系统提交画面。识别在后台，这里手动在计时之外完成。离屏连续跑时 CPU 是热的，比真实使用时快不少
+/// （2026-11-29 实测真实窗口里同样的画图慢 5–10 倍），真实帧率用 --probe-frames 测。结果：
+/// - draw_frame：滑动时每移动一步。
 /// - draw_tap：点一个键，按下和松开各算一次。
-/// - draw_toggle：切换大小写、符号层、语言后的那一次重画（松开键时）。
-/// - draw_release：滑动松手、候选栏出新候选时的那一次重画（不含识别，识别在后台）。
-/// - draw_full：整块键盘重画一次（第一次显示、缩放松手时），即每层各整层重画一次的总和。
-/// - draw_stale_px：每个事件之后，把每层“屏幕上的图”和整层重画的结果逐像素比较，最多有几个像素不同。
-///   不是 0 说明有该重画的地方没通知重画（比如旧轨迹没擦掉、按下的高亮没消失）。
+/// - draw_toggle：切换大小写、符号层、语言后松开的那一次（按键底图已提前画好）。
+/// - draw_release：滑动松手那一次，加上识别结果回来、候选栏出新候选那一次，取较大的。
+/// - draw_full：整块重画（第一次显示、缩放松手，没有缓存时）：顶层和按键底图各画一张。
+/// - draw_stale_px：每个操作之后，把各层图层里的图拼起来，和按现在的状态整块现画的比较，最多有几个像素不同；
+///   另外把键盘切到每种样子，比较缓存的按键底图和现画的。不是 0 说明有该更新的没更新。
 enum DrawBench {
     static func run(path: String) -> Int32 {
         let langs = AppDelegate.loadLanguages()
         guard !langs.isEmpty else { return 1 }
         let controller = InputController(sink: Snapshot.NullSink(), languages: langs)
+        var recognitions: [(work: () -> [SwipeCandidate], done: ([SwipeCandidate]) -> Void)] = []
+        controller.runRecognition = { work, done in recognitions.append((work, done)) }
         let view = KeyboardView(controller: controller)
         controller.onChange = { [weak view] in view?.needsDisplay = true }
+        PaintView.fallbackScale = 1
         let w = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_DRAW_WIDTH"] ?? "") ?? 2380)
-        // 高度取整：位图按整像素分配，带小数的高度翻转后会让所有内容错开不到一个像素。
+        // 高度取整：位图按整像素分配。
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w).rounded())
-        let layers: [NSView] = [view] + view.paintLayers
-        let size = view.bounds.size
+        view.commitForBench()
 
-        func bitmap() -> NSBitmapImageRep {
-            NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
-                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        /// 做一个操作并生成要重画的图，返回毫秒。
+        func step(_ f: () -> Void) -> Double {
+            let t = CACurrentMediaTime()
+            f()
+            view.commitForBench()
+            return (CACurrentMediaTime() - t) * 1000
         }
-        /// 在 rep 上画 v 的 rects 范围（先清空）。视图是上下翻转的坐标，画之前把上下翻过来。
-        func paint(_ v: NSView, _ rects: [CGRect], into rep: NSBitmapImageRep) {
-            let ctx = NSGraphicsContext(bitmapImageRep: rep)!
-            let flipped = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = flipped
-            flipped.cgContext.translateBy(x: 0, y: size.height)
-            flipped.cgContext.scaleBy(x: 1, y: -1)
-            for r in rects {
-                flipped.saveGraphicsState()
-                NSColor.clear.set()
-                r.fill(using: .copy)
-                NSBezierPath(rect: r).setClip()
-                v.draw(r)
-                flipped.restoreGraphicsState()
-            }
-            flipped.flushGraphics()
-            NSGraphicsContext.restoreGraphicsState()
-        }
-        /// 每层“屏幕上的图”。
-        let shown = layers.map { _ in bitmap() }
-
-        /// 把记下的重画范围按层合并后画到“屏幕上的图”上，返回耗时（毫秒）。
-        func flush() -> Double {
-            let pending = PaintView.pending
-            PaintView.pending = []
-            var total = 0.0
-            for (i, v) in layers.enumerated() {
-                let rects = pending.filter { $0.view === v }.map(\.rect)
-                guard let first = rects.first else { continue }
-                // 窗口里 AppKit 会把重画范围扩到整像素，这里同样处理（1 倍缩放，点即像素）。
-                let u = rects.dropFirst().reduce(first) { $0.union($1) }.integral
-                let t = Date()
-                paint(v, [u], into: shown[i])
-                total += Date().timeIntervalSince(t) * 1000
-            }
-            return total
+        /// 识别结果回来（在计时内：出字、候选栏重画）。
+        func finishRecognition() -> Double {
+            let jobs = recognitions.map { ($0.done, $0.work()) }   // 识别本身在后台，不计时
+            recognitions = []
+            return step { for (done, r) in jobs { done(r) } }
         }
 
         var stale = 0
         var staleAt = ""
-        /// 每层“屏幕上的图”和整层重画逐像素比较。
-        func check(_ step: String) {
-            for (i, v) in layers.enumerated() {
-                let fresh = bitmap()
-                paint(v, [v.bounds], into: fresh)
-                let a = shown[i].bitmapData!, b = fresh.bitmapData!
-                var diff = 0
-                for k in Swift.stride(from: 0, to: shown[i].bytesPerRow * shown[i].pixelsHigh, by: 4) {
-                    if abs(Int(a[k]) - Int(b[k])) > 8 || abs(Int(a[k + 1]) - Int(b[k + 1])) > 8
-                        || abs(Int(a[k + 2]) - Int(b[k + 2])) > 8 || abs(Int(a[k + 3]) - Int(b[k + 3])) > 8 { diff += 1 }
-                }
-                if diff > stale { stale = diff; staleAt = "\(step)（第 \(i) 层）" }
-            }
+        func check(_ name: String) {
+            let n = view.staleForBench()
+            if n > stale || n < 0 { stale = max(stale, n < 0 ? Int.max / 2 : n); staleAt = name }
         }
 
-        PaintView.recording = true
-        view.needsDisplay = true
-        for (i, v) in layers.enumerated() { paint(v, [v.bounds], into: shown[i]) }
-        PaintView.pending = []
-
         var rng = SeededRandom(seed: 9)
-        let units = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng)
         var frame: [Double] = []
         var release: [Double] = []
-        for round in 0..<3 {
-            view.beginForBench(units: units)
-            _ = flush(); check("滑动按下")
+        // 每轮滑不同的词，候选栏每次都要重画。
+        for (round, word) in ["weather", "people", "keyboard", "morning"].enumerated() {
+            let units = SwipeSynth.path(for: word, noise: 0.2, rng: &rng)
+            _ = step { view.beginForBench(units: units) }; check("滑动按下")
             for (k, p) in units.dropFirst().enumerated() {
-                view.moveForBench(unit: p)
-                let ms = flush()
+                let ms = step { view.moveForBench(unit: p) }
                 if round > 0 { frame.append(ms) }   // 第一轮预热
                 if round == 0, k % 5 == 0 { check("滑动中") }
             }
-            view.endForBench(unit: units.last!)
-            let ms = flush()
-            if round > 0 { release.append(ms) }
+            let up = step { view.endForBench(unit: units.last!) }
             check("滑动松手")
+            let done = finishRecognition()
+            check("识别结果出来")
+            if round > 0 { release.append(max(up, done)) }
+            _ = step { view.tapCandidateForBench(1) }
+            check("点第 2 个候选")
         }
 
         var tap: [Double] = []
         for round in 0..<2 {
             for c in "qwertyuiopasdfghjkl" {
                 guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
-                view.beginForBench(units: [k.center])
-                let down = flush()
+                let down = step { view.beginForBench(units: [k.center]) }
                 if round == 0 { check("按下 \(c)") }
-                view.endForBench(unit: k.center)
-                let up = flush()
+                let up = step { view.endForBench(unit: k.center) }
                 if round == 0 { check("松开 \(c)") }
                 if round > 0 { tap += [down, up] }
             }
         }
 
-        // 其他手势：Shift、退格左滑删词再滑回、空格滑动移动光标，只检查漏画。
+        // 退格左滑删词再滑回、空格滑动移动光标，只检查漏画。
         func center(_ a: KeyAction) -> CGPoint { KeyboardLayout.keys(for: controller.layer).first { $0.action == a }!.center }
-        let shift = center(.shift)
-        view.beginForBench(units: [shift]); view.endForBench(unit: shift); _ = flush(); check("点 Shift")
         let bs = center(.backspace)
-        view.beginForBench(units: [bs]); _ = flush()
-        for k in 1...20 { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)); _ = flush(); check("退格左滑") }
-        for k in (0...19).reversed() { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)); _ = flush(); check("退格滑回") }
-        view.endForBench(unit: bs); _ = flush(); check("退格松手")
+        _ = step { view.beginForBench(units: [bs]) }
+        for k in 1...20 { _ = step { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)) }; check("退格左滑") }
+        for k in (0...19).reversed() { _ = step { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(k) * 0.1, y: bs.y)) }; check("退格滑回") }
+        _ = step { view.endForBench(unit: bs) }; check("退格松手")
         let sp = center(.space)
-        view.beginForBench(units: [sp]); _ = flush()
-        for k in 1...10 { view.moveForBench(unit: CGPoint(x: sp.x + CGFloat(k) * 0.1, y: sp.y)); _ = flush(); check("空格滑动") }
-        view.endForBench(unit: CGPoint(x: sp.x + 1, y: sp.y)); _ = flush(); check("空格松手")
-        // 切换大小写、符号层、语言：按键层整体换样子。
+        _ = step { view.beginForBench(units: [sp]) }
+        for k in 1...10 { _ = step { view.moveForBench(unit: CGPoint(x: sp.x + CGFloat(k) * 0.1, y: sp.y)) }; check("空格滑动") }
+        _ = step { view.endForBench(unit: CGPoint(x: sp.x + 1, y: sp.y)) }; check("空格松手")
+
+        // 切换大小写、符号层、语言（窗口里底图在空闲时已提前画好）。
+        view.prewarmKeysForBench(scale: 1)
         var toggle: [Double] = []
         for round in 0..<3 {
             for (a, name) in [(KeyAction.shift, "Shift"), (.shift, "Shift"), (.toggleLayer, "符号层"), (.toggleLayer, "字母层"),
                               (.globe, "切换语言"), (.globe, "切换语言")] {
                 let k = center(a)
-                view.beginForBench(units: [k]); _ = flush()
-                view.endForBench(unit: k)
-                let ms = flush()
+                _ = step { view.beginForBench(units: [k]) }
+                let ms = step { view.endForBench(unit: k) }
                 if round > 0 { toggle.append(ms) }
+                if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil { print(String(format: "  %@ %.2f ms", name, ms)) }
                 if round == 0 { check(name) }
+                view.prewarmKeysForBench(scale: 1)
             }
         }
 
-        PaintView.recording = false
-        // 整块重画（第一次显示、缩放松手）：窗口里每层各自整层重画，加起来。背景由图层合成，不算在内。
-        var full: [Double] = []
-        let reps = layers.map { _ in bitmap() }
-        for _ in 0..<5 {
-            let t = Date()
-            for (i, v) in layers.enumerated() { paint(v, [v.bounds], into: reps[i]) }
-            full.append(Date().timeIntervalSince(t) * 1000)
+        // 按键底图的缓存：把键盘依次切到每种样子，比较缓存的图和现画的。
+        view.prewarmKeysForBench(scale: 1)
+        var checkedLooks = 0
+        func checkCache(_ name: String) {
+            guard let n = view.staleKeysCachePixels() else { return }
+            checkedLooks += 1
+            if n > stale { stale = n; staleAt = "按键底图缓存：\(name)（\(controller.layer)、Shift \(controller.shift)、\(controller.currentLanguage)）" }
         }
+        func press(_ a: KeyAction, _ now: Date = Date()) {
+            controller.tap(KeyboardLayout.keys(for: controller.layer).first { $0.action == a }!, now: now)
+        }
+        let t0 = Date()
+        if controller.shift != .off { press(.shift, t0.addingTimeInterval(-5)) }
+        if controller.shift != .off { press(.shift, t0.addingTimeInterval(-4)) }
+        checkCache("小写")
+        press(.shift, t0); checkCache("Shift")
+        press(.shift, t0.addingTimeInterval(0.1)); checkCache("大写锁定")
+        press(.shift, t0.addingTimeInterval(1)); checkCache("回到小写")
+        press(.toggleLayer); checkCache("符号层")
+        press(.toggleLayer); press(.globe); checkCache("另一种语言")
+        press(.globe); checkCache("切回语言")
+        print("按键底图缓存检查了 \(checkedLooks) 种样子")
+        if checkedLooks < 5 { stale = max(stale, 1); staleAt = "按键底图缓存检查不到 5 种样子" }
+
+        var full: [Double] = []
+        for _ in 0..<5 { full.append(view.fullRenderForBench()) }
+
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
