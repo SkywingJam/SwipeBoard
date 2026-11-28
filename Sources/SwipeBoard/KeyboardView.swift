@@ -875,7 +875,7 @@ final class KeyboardView: NSView {
     /// 弹出的放大字母（新版 iOS 的样子）：一块单独的圆角块，比键宽、高，底边贴在被按的键上方一点，盖住上一排的键。
     private func popupHead(for key: Key) -> CGRect {
         let r = keyRect(key)
-        let w = r.width * 1.7, h = r.height * 1.55
+        let w = r.width * 1.35, h = r.height * 1.55
         var x = r.midX - w / 2
         x = min(max(x, pad * 0.5), bounds.width - pad * 0.5 - w)
         return CGRect(x: x, y: r.minY - unit * 0.06 - h, width: w, height: h)
@@ -903,8 +903,14 @@ final class KeyboardView: NSView {
             b.stroke()
         }
         let text = look.shift != .off ? String(c).uppercased() : String(c)
-        drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: unit * 0.82 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular),
-                                   .foregroundColor: theme.popupText], in: head)
+        let font = NSFont.systemFont(ofSize: unit * 0.82 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular)
+        let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: theme.popupText])
+        // 按字形本身居中（按整行高度居中时，下伸部分的空间让字母看起来偏下）：小写字母按 x 高度，
+        // 大写字母、数字、标点按大写高度，让这段高度的中间落在方块中间。视图是翻转坐标，draw(at:) 的点是行的左上角。
+        let lower = text.first.map { $0.isLowercase } ?? false
+        let inkHeight = lower ? font.xHeight : font.capHeight
+        let baseline = head.midY + inkHeight / 2
+        str.draw(at: CGPoint(x: head.midX - str.size().width / 2, y: baseline - font.ascender))
     }
 
     /// 弹出的键变了：换位置、重画；没有就藏起来。
