@@ -17,7 +17,6 @@ func checkPackedData(_ only: String? = nil) {
         ("truncated", Data(valid.dropLast())),
         ("bad-header", Data([0]) + valid.dropFirst()),
         ("empty-group", vocabulary + Data([1, 0, 0])),
-        ("invalid-utf8", bigrams + Data([1, 0, 1, 0xff, 1, 0, 1, 0, 1, 64])),
     ]
     var exercised = false
     func rejects(_ name: String, _ work: () throws -> Void) {
@@ -34,6 +33,12 @@ func checkPackedData(_ only: String? = nil) {
     }
     for (name, bytes) in samples {
         rejects(name) { _ = try PackedBigrams.unpack(bytes) }
+    }
+    // 无效 UTF-8 不报错（逐字校验会让读入慢一倍），只要不崩溃、坏字节换成替代字符。
+    if only == nil || only == "invalid-utf8" {
+        exercised = true
+        let words = try? PackedBigrams.unpack(bigrams + Data([1, 0, 1, 0xff, 1, 0, 1, 0, 1, 64]))
+        check(words != nil, "紧凑格式遇到无效 UTF-8 不崩溃，换成替代字符")
     }
     rejects("duplicate-whitespace") {
         _ = try PackedBigrams.pack(text: "a b\t1\na  b\t2\n")

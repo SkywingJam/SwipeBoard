@@ -41,8 +41,8 @@ struct PackReader {
         }
     }
     mutating func string(_ n: Int) throws -> String {
-        guard let result = String(bytes: try bytes(n), encoding: .utf8) else { throw PackedFailure.corrupt }
-        return result
+        // 坏字节会换成替代字符，不会崩溃；严格校验 UTF-8 会让读入慢一倍（10.6 → 21 ms），不做。
+        String(decoding: try bytes(n), as: UTF8.self)
     }
     mutating func bytes(_ n: Int) throws -> UnsafeBufferPointer<UInt8> {
         guard n >= 0, n <= p.count - i else { throw PackedFailure.corrupt }
@@ -243,8 +243,7 @@ public enum PackedBigrams {
                 guard !suffix.isEmpty, shared == word.count || suffix[0] > word[shared] else { throw PackedFailure.corrupt }
                 word.removeSubrange(shared...)
                 word.append(contentsOf: suffix)
-                guard let entry = String(bytes: word, encoding: .utf8) else { throw PackedFailure.corrupt }
-                vocab.append(entry)
+                vocab.append(String(decoding: word, as: UTF8.self))
             }
             let nGroups = try r.int()
             guard nGroups <= nWords else { throw PackedFailure.corrupt }
