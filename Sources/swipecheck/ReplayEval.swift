@@ -14,6 +14,7 @@ struct RecordedStroke {
     let recorded: [String]
     /// 前一个词（FUTO 数据集里同一句话的上一个词）。
     var context: String? = nil
+    var labelUnits: [String]? = nil
 }
 
 struct RecordedSubmit {
@@ -50,6 +51,7 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
                 sessionLang = obj["language"] as? String ?? sessionLang
             case "stroke":
                 let raw = obj["points"] as? [[Double]] ?? []
+                guard raw.allSatisfy({ $0.count >= 2 && $0[0].isFinite && $0[1].isFinite }) else { continue }
                 let cands = (obj["candidates"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
                 strokes.append(RecordedStroke(
                     file: (f as NSString).lastPathComponent,
@@ -58,7 +60,8 @@ func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [Re
                     times: raw.map { $0.count > 2 ? $0[2] : 0 },
                     label: obj["label"] as? String,
                     recorded: cands,
-                    context: obj["context"] as? String))
+                    context: obj["context"] as? String,
+                    labelUnits: obj["units"] as? [String]))
             case "submit":
                 submits.append(RecordedSubmit(
                     language: sessionLang,
@@ -79,18 +82,20 @@ struct Recognizers {
     let old: [String: SwipeRecognizer]
     var vocab: [String: Set<String>] = [:]
 
-    static func load() throws -> Recognizers {
+    static func load(includeOld: Bool = true) throws -> Recognizers {
         var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:], v: [String: Set<String>] = [:]
         for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
             guard let url = Lexicon.url(named: name) else { continue }
-            let e = try Lexicon.loadEntries(from: url)
             d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
             // 调试：SWIPE_PAUSE_WEIGHT=0 关掉停顿判断，或试别的权重。
             if let w = ProcessInfo.processInfo.environment["SWIPE_PAUSE_WEIGHT"].flatMap(Double.init) { d[lang]?.params.pauseWeight = w }
             if let v = ProcessInfo.processInfo.environment["SWIPE_SAMPLES_PER_KEY"].flatMap(Double.init) { d[lang]?.params.samplesPerKey = v }
             if let v = ProcessInfo.processInfo.environment["SWIPE_BACK_WEIGHT"].flatMap(Double.init) { d[lang]?.params.backWeight = v }
-            o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
-            v[lang] = Set(e.map(\.word))
+            if includeOld {
+                let e = try Lexicon.loadEntries(from: url)
+                o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
+                v[lang] = Set(e.map(\.word))
+            }
         }
         return Recognizers(decoder: d, old: o, vocab: v)
     }

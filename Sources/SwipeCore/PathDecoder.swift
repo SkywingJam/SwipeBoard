@@ -161,9 +161,33 @@ public final class PathDecoder: StrokeRecognizer {
 
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
                           times: [Double]? = nil) -> [SwipeCandidate] {
+        recognize(rawInput, limit: limit, context: context, times: times, userLexicon: nil)
+    }
+
+    public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
+                          times: [Double]? = nil, userLexicon: UserLexicon?) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
         let p = params
-        let contextUnit = context.flatMap { unitIndex[$0.lowercased()] }
+        let kind: Language.Kind = joiner.isEmpty ? .pinyin : .english
+        let counts = userLexicon?.counts(in: kind) ?? [:]
+        let learned = counts.isEmpty ? nil : LearnedUnits(counts, base: self, kind: kind)
+        let contextUnit = context.map { $0.lowercased() }.flatMap { unitIndex[$0] ?? learned?.index[$0] }
+        func unit(_ id: Int) -> (text: String, cost: Double, hint: String?) {
+            if id < units.count { return units[id] }
+            return (learned!.words[id - units.count], -log(1e-6), nil)
+        }
+        func cost(_ id: Int, after prev: Int?) -> Double {
+            if id < units.count { return unitCost(id, after: prev) }
+            let unigram = unit(id).cost
+            return prev == nil || !hasBigrams ? unigram : unigram - log(backoff)
+        }
+        func child(_ edge: Int) -> Int {
+            let base = edge < children.count ? Int(children[edge]) : -1
+            return base >= 0 ? base : learned?.children[edge] ?? -1
+        }
+        func canJoin(_ id: Int) -> Bool {
+            id < p.phraseVocab || id >= units.count
+        }
         let length = Double(Geometry.pathLength(rawInput))
         let n = p.samplesPerKey > 0
             ? min(p.maxSamples, max(p.minSamples, Int(min(length * p.samplesPerKey, Double(p.maxSamples))) + 1))
@@ -223,7 +247,7 @@ public final class PathDecoder: StrokeRecognizer {
             var out: [State] = []
             let base = s.node * 26
             for l in 0..<26 {
-                let child = Int(children[base + l])
+                let child = child(base + l)
                 guard child >= 0 else { continue }
                 // 连续相同字母（hello 的 ll、is so 的 s s）不增加新键。
                 let row = l == s.lastKey ? s.row : advance(s.row, from: s.lastKey, to: l)
@@ -237,7 +261,7 @@ public final class PathDecoder: StrokeRecognizer {
         var beam: [State] = []
         let startR2 = Double(p.startRadius * p.startRadius)
         for k in 0..<26 {
-            let child = Int(children[k])
+            let child = child(k)
             guard child >= 0, keyDist[k * n] < startR2 else { continue }
             var row = [Double](repeating: inf, count: n)
             row[0] = p.keyWeight * keyDist[k * n]
@@ -252,11 +276,14 @@ public final class PathDecoder: StrokeRecognizer {
             var next: [State] = []
             for s in beam {
                 // 走到词尾：记录完整结果，或从树根接下一个词。
-                let u = Int(unitAt[s.node])
+                let baseUnit = s.node < unitAt.count ? Int(unitAt[s.node]) : -1
+                let u = baseUnit >= 0 ? baseUnit : learned?.terminal[s.node] ?? -1
                 // 词表按词频排序，下标就是名次。
-                let usable = u >= 0 && (s.units.isEmpty || u < p.phraseVocab)
+                let usable = u >= 0 && (s.units.isEmpty || canJoin(u))
                 if usable {
-                    let lm = s.lm + p.freqWeight * unitCost(u, after: s.units.last ?? contextUnit)
+                    // 一笔里同一个单元只加一次，避免重复词凭个人词频占优。
+                    let bonus = learned?.bonus[u].map { s.units.contains(u) ? 0 : $0 } ?? 0
+                    let lm = s.lm + p.freqWeight * cost(u, after: s.units.last ?? contextUnit) - bonus
                         + (s.units.isEmpty ? 0 : p.wordPenalty)
                     let end = s.row[n - 1]
                     if end < inf {
@@ -264,7 +291,7 @@ public final class PathDecoder: StrokeRecognizer {
                         finished.append((s.units + [u], total))
                         bestFinished = min(bestFinished, total)
                     }
-                    if s.units.count + 1 < p.maxUnits, u < p.phraseVocab {
+                    if s.units.count + 1 < p.maxUnits, canJoin(u) {
                         next.append(contentsOf: expand(State(node: 0, lastKey: s.lastKey, units: s.units + [u],
                                                              lm: lm, row: s.row, best: s.best)))
                     }
@@ -294,7 +321,7 @@ public final class PathDecoder: StrokeRecognizer {
                     if top.count == 30 { break }
                 }
                 finished = top.map { f in
-                    let letters = f.units.flatMap { units[$0].text.utf8.map { Int($0) - 97 } }.filter { $0 >= 0 && $0 < 26 }
+                    let letters = f.units.flatMap { unit($0).text.utf8.map { Int($0) - 97 } }.filter { $0 >= 0 && $0 < 26 }
                     var penalty = 0.0
                     for s in stops {
                         let d = letters.map { keyCenters[$0].distance(to: s) }.min() ?? 0
@@ -308,17 +335,78 @@ public final class PathDecoder: StrokeRecognizer {
         var seen = Set<String>()
         var result: [SwipeCandidate] = []
         for f in finished {
-            let parts = f.units.map { units[$0].text }
+            let parts = f.units.map { unit($0).text }
             let text = parts.joined(separator: joiner)
             guard seen.insert(text).inserted else { continue }
-            let hints = f.units.map { units[$0].hint?.split(separator: "/").first.map(String.init) }
+            let hints = f.units.map { unit($0).hint?.split(separator: "/").first.map(String.init) }
             let hint: String? = hints.allSatisfy({ $0 != nil })
-                ? (f.units.count == 1 ? units[f.units[0]].hint : hints.compactMap { $0 }.joined())
+                ? (f.units.count == 1 ? unit(f.units[0]).hint : hints.compactMap { $0 }.joined())
                 : nil
             result.append(SwipeCandidate(text: text, units: parts, hint: hint, score: -f.score))
             if result.count == limit { break }
         }
         return result
+    }
+
+    /// 词表外的英文词只加到本次识别的前缀树分支，底层词表和二元组保持原样。
+    private struct LearnedUnits {
+        var bonus: [Int: Double] = [:]
+        var children: [Int: Int] = [:]
+        var terminal: [Int: Int] = [:]
+        var index: [String: Int] = [:]
+        var words: [String] = []
+
+        init(_ counts: [String: Int], base: PathDecoder, kind: Language.Kind) {
+            var nextNode = base.unitAt.count
+            let weight = kind == .english ? 0.18 : 0.65
+            for (word, count) in counts.sorted(by: { $0.key < $1.key }) {
+                let u: Int
+                if let existing = base.unitIndex[word] {
+                    u = existing
+                } else {
+                    guard kind == .english, count >= 2 else { continue }
+                    u = base.units.count + words.count
+                    words.append(word)
+                    index[word] = u
+                    var node = 0
+                    for letter in word.utf8 {
+                        let edge = node * 26 + Int(letter) - 97
+                        if edge < base.children.count, base.children[edge] >= 0 {
+                            node = Int(base.children[edge])
+                        } else if let child = children[edge] {
+                            node = child
+                        } else {
+                            children[edge] = nextNode
+                            node = nextNode
+                            nextNode += 1
+                        }
+                    }
+                    terminal[node] = u
+                }
+                bonus[u] = weight * log1p(Double(count))
+            }
+        }
+    }
+
+    /// 有候选拆分时用原拆分。连写拼音优先取词表中的整项，其次取最少单元的拆法。
+    public func learningUnits(for label: String, units: [String]? = nil) -> [String] {
+        if let units, !units.isEmpty { return units }
+        let text = label.lowercased()
+        if !joiner.isEmpty { return text.split(separator: " ").map(String.init) }
+        guard UserLexicon.isUnit(text) else { return [] }
+        if unitIndex[text] != nil { return [text] }
+        let letters = Array(text)
+        var best = [[String]?](repeating: nil, count: letters.count + 1)
+        best[0] = []
+        for end in 1...letters.count {
+            for start in 0..<end {
+                guard let prefix = best[start], prefix.count < params.maxUnits,
+                      best[end].map({ prefix.count + 1 < $0.count }) ?? true else { continue }
+                let part = String(letters[start..<end])
+                if unitIndex[part] != nil { best[end] = prefix + [part] }
+            }
+        }
+        return best[letters.count] ?? []
     }
 }
 
