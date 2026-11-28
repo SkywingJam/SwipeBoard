@@ -528,20 +528,17 @@ final class KeyboardView: NSView {
                width: r.width * unit, height: r.height * unit)
     }
 
-    /// 主候选行（大字）和次候选行（小字）。
-    /// 两行都在右端让出语音输入按钮的位置。
+    /// 主候选行（大字）和次候选行（小字）。左右各让出语音输入按钮的宽度：候选、提示都居中在整个键盘上
+    /// （只让右边的话会偏左半个按钮），也不压到按钮。
     private var mainRow: CGRect {
-        CGRect(x: pad, y: candidateTop, width: bounds.width - 2 * pad - Self.micUnits * unit, height: Self.mainCandidateUnits * unit)
-    }
-    private var subRow: CGRect {
-        CGRect(x: pad, y: mainRow.maxY, width: mainRow.width, height: Self.subCandidateUnits * unit)
-    }
-    /// 候选栏里居中显示的一句提示（删除预览、撤销删除、出错提示）：左右各让出语音输入按钮的宽度，
-    /// 文字居中在整个键盘上（只让右边的话会偏左），也不压到按钮。
-    private var messageRow: CGRect {
         CGRect(x: pad + Self.micUnits * unit, y: candidateTop, width: bounds.width - 2 * (pad + Self.micUnits * unit),
                height: Self.mainCandidateUnits * unit)
     }
+    private var subRow: CGRect {
+        CGRect(x: mainRow.minX, y: mainRow.maxY, width: mainRow.width, height: Self.subCandidateUnits * unit)
+    }
+    /// 候选栏里居中显示的一句提示（删除预览、撤销删除、出错提示）。
+    private var messageRow: CGRect { mainRow }
     /// 候选栏右端的语音输入按钮（占的宽度，键宽为单位）和它的范围。
     static let micUnits: CGFloat = 1.0
     private var micRect: CGRect {
@@ -1004,24 +1001,32 @@ final class KeyboardView: NSView {
         }
     }
 
-    /// 系统候选：从左到右排，带编号（和数字键对应），放不下的不画。
+    /// 系统候选：从左到右排，带编号（和数字键对应），放不下的不画；放得下的一组整体居中。
     private func drawSystemCandidates(_ u: CGFloat) {
         let row = mainRow
-        var x = row.minX + u * 0.1
         let font = NSFont.systemFont(ofSize: u * 0.42)
         let numFont = NSFont.systemFont(ofSize: u * 0.22, weight: .semibold)
-        for (i, text) in systemCandidates.enumerated() {
-            let num = NSAttributedString(string: i < 9 ? "\(i + 1)" : (i == 9 ? "0" : ""), attributes: [
+        let gap = u * 0.35
+        var items: [(num: NSAttributedString, word: NSAttributedString, w: CGFloat)] = []
+        var total: CGFloat = 0
+        for (i, text) in systemCandidates.enumerated() where i < 10 {
+            let num = NSAttributedString(string: i < 9 ? "\(i + 1)" : "0", attributes: [
                 .font: numFont, .foregroundColor: theme.systemNumber])
             let word = NSAttributedString(string: text, attributes: [
                 .font: font, .foregroundColor: i == 0 ? theme.accentText : theme.systemText])
-            let w = num.size().width + u * 0.08 + word.size().width + u * 0.35
-            guard x + w <= row.maxX, i < 10 else { break }
-            let r = CGRect(x: x, y: row.minY, width: w, height: row.height)
-            num.draw(at: CGPoint(x: x, y: row.midY - word.size().height / 2 + u * 0.04))
-            word.draw(at: CGPoint(x: x + num.size().width + u * 0.08, y: row.midY - word.size().height / 2))
-            systemRects.append(r)
-            x += w
+            let w = num.size().width + u * 0.08 + word.size().width
+            guard total + (items.isEmpty ? 0 : gap) + w <= row.width else { break }
+            total += (items.isEmpty ? 0 : gap) + w
+            items.append((num, word, w))
+        }
+        var x = row.midX - total / 2
+        for it in items {
+            // 点击范围包括右边的间隔一半和左边的一半，相邻的候选之间没有空隙。
+            systemRects.append(CGRect(x: x - gap / 2, y: row.minY, width: it.w + gap, height: row.height))
+            let wh = it.word.size().height
+            it.num.draw(at: CGPoint(x: x, y: row.midY - wh / 2 + u * 0.04))
+            it.word.draw(at: CGPoint(x: x + it.num.size().width + u * 0.08, y: row.midY - wh / 2))
+            x += it.w + gap
         }
     }
 
