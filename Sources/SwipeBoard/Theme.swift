@@ -59,7 +59,7 @@ struct KeyboardTheme: Equatable {
     var popupFill = NSColor(srgbRed: 0.42, green: 0.42, blue: 0.44, alpha: 1)
     var popupText: NSColor = .white
     /// 大屏模式：实时首选气泡。
-    var bubbleFill = NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.95)
+    var bubbleFill = NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1)
     var bubbleText: NSColor = .white
 
     static func == (a: Self, b: Self) -> Bool { a.name == b.name }
@@ -71,15 +71,15 @@ struct KeyboardTheme: Equatable {
         snapshotFill: NSColor(srgbRed: 30 / 255, green: 30 / 255, blue: 34 / 255, alpha: 0.96),
         keyFill: NSColor(white: 1, alpha: 0.13), fnFill: NSColor(white: 1, alpha: 0.07), keyText: .white,
         keyTopHighlight: NSColor(white: 1, alpha: 0.18), keyShadow: (NSColor(white: 0, alpha: 0.25), 1, 2), keyOutline: nil,
-        pressedOverlay: NSColor(white: 1, alpha: 0.15), pressedRing: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.9),
+        pressedOverlay: NSColor(white: 1, alpha: 0.15), pressedRing: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         shiftOnFill: NSColor(white: 0.92, alpha: 1), shiftOnText: NSColor(white: 0.1, alpha: 1),
         pill: NSColor(white: 1, alpha: 0.28), grip: NSColor(white: 1, alpha: 0.5),
         candidateText: NSColor(white: 1, alpha: 0.85), separator: NSColor(white: 1, alpha: 0.15),
-        selectedText: .white, selectedPill: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.9),
-        accentText: NSColor(srgbRed: 100 / 255, green: 181 / 255, blue: 1, alpha: 1),
+        selectedText: .white, selectedPill: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
+        accentText: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         systemText: NSColor(white: 1, alpha: 0.9), systemNumber: NSColor(white: 1, alpha: 0.45),
         subtext: NSColor(white: 1, alpha: 0.55),
-        trail: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.85))
+        trail: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.9))
 
     static let macLight: KeyboardTheme = {
         var t = macLightBase
@@ -96,15 +96,15 @@ struct KeyboardTheme: Equatable {
         keyFill: .white, fnFill: NSColor(srgbRed: 211 / 255, green: 212 / 255, blue: 218 / 255, alpha: 1),
         keyText: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1),
         keyTopHighlight: nil, keyShadow: (NSColor(white: 0, alpha: 0.18), 1, 0), keyOutline: NSColor(white: 0, alpha: 0.06),
-        pressedOverlay: NSColor(white: 0, alpha: 0.04), pressedRing: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
+        pressedOverlay: NSColor(white: 0, alpha: 0.04), pressedRing: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         shiftOnFill: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), shiftOnText: .white,
         pill: NSColor(white: 0, alpha: 0.2), grip: NSColor(white: 0, alpha: 0.5),
         candidateText: NSColor(srgbRed: 58 / 255, green: 58 / 255, blue: 60 / 255, alpha: 1), separator: NSColor(white: 0, alpha: 0.12),
-        selectedText: NSColor(srgbRed: 10 / 255, green: 111 / 255, blue: 214 / 255, alpha: 1), selectedPill: nil,
-        accentText: NSColor(srgbRed: 10 / 255, green: 111 / 255, blue: 214 / 255, alpha: 1),
+        selectedText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1), selectedPill: nil,
+        accentText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         systemText: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), systemNumber: NSColor(white: 0, alpha: 0.4),
         subtext: NSColor(white: 0, alpha: 0.5),
-        trail: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.7))
+        trail: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 0.75))
 
     /// C. 高对比（大屏模式里的选项）：纯黑底、描边键、粗体字、黄色强调，远看最清楚。不跟随系统外观。
     static let highContrast: KeyboardTheme = {

@@ -1023,7 +1023,7 @@ final class KeyboardView: NSView {
         let row = mainRow
         let font = NSFont.systemFont(ofSize: u * 0.42)
         let numFont = NSFont.systemFont(ofSize: u * 0.22, weight: .semibold)
-        let gap = u * 0.35
+        let minGap = u * 0.35
         var items: [(num: NSAttributedString, word: NSAttributedString, w: CGFloat)] = []
         var total: CGFloat = 0
         for (i, text) in systemCandidates.enumerated() where i < 10 {
@@ -1032,13 +1032,17 @@ final class KeyboardView: NSView {
             let word = NSAttributedString(string: text, attributes: [
                 .font: font, .foregroundColor: i == 0 ? theme.accentText : theme.systemText])
             let w = num.size().width + u * 0.08 + word.size().width
-            guard total + (items.isEmpty ? 0 : gap) + w <= row.width else { break }
-            total += (items.isEmpty ? 0 : gap) + w
+            guard total + (items.isEmpty ? 0 : minGap) + w <= row.width else { break }
+            total += (items.isEmpty ? 0 : minGap) + w
             items.append((num, word, w))
         }
-        // 视觉居中：最左边是浅色小号的编号，看上去不占地方，只按汉字的范围居中（整组往左挪半个编号宽）。
-        let lead = items.first.map { $0.num.size().width + u * 0.08 } ?? 0
-        var x = max(row.minX, row.midX - total / 2 - lead / 2)
+        // 放得下的候选均匀铺满整行（间隔相等，两头贴着撤销和麦克风按钮让出的位置），和下面三等分的小字行一样整齐；
+        // 候选少时间隔最多 1.2 个键宽，整组居中。
+        let words = items.reduce(0) { $0 + $1.w }
+        let spread = items.count > 1 ? min(u * 1.2, (row.width - words) / CGFloat(items.count - 1)) : 0
+        let used = words + spread * CGFloat(max(0, items.count - 1))
+        var x = row.midX - used / 2
+        let gap = spread
         for it in items {
             // 点击范围包括右边的间隔一半和左边的一半，相邻的候选之间没有空隙。
             systemRects.append(CGRect(x: x - gap / 2, y: row.minY, width: it.w + gap, height: row.height))
