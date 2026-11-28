@@ -82,7 +82,10 @@ final class DailyRecorder {
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let el = focused else { return true }
         var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        let err = AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        // 没有子角色（普通文本框常见）是正常的；其他错误（超时、App 没响应）判断不出来，当成是。
+        if err == .noValue || err == .attributeUnsupported { return false }
+        guard err == .success else { return true }
         return (sub as? String) == kAXSecureTextFieldSubrole
     }
 

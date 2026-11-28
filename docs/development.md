@@ -76,9 +76,11 @@ D="${SWIPEBOARD_EVAL_DIR:-$HOME/Working Bench/SwipeBoard-data}"
 ### 个人词库在 App 里怎么接的
 
 - 启动时 `loadLearnedWords()`；收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。路径 `~/Library/Application Support/SwipeBoard/learning/words.json`，JSON 只存中英分开的词和计数。
-- `wordLearningIsSecure`：设置里关了、系统安全输入开着、焦点是密码框、焦点状态还没读出来，都返回“不安全”（不学也不用）。焦点状态缓存在 `AppDelegate.focusSecure`，切换 App、点鼠标、显示键盘时清空并在后台重读（和日常记录共用 `DailyRecorder.focusedIsSecure`）。测试平台运行期间换成恒为“不安全”，结束时恢复。
+- `wordLearningIsSecure`：设置里关了、系统安全输入开着、焦点是密码框、焦点状态还没读出来或读失败，都返回“不安全”（不学也不用）。焦点状态缓存在 `AppDelegate.focusSecure`，焦点变化、切换 App、点鼠标、显示键盘时清空并在后台重读（和日常记录共用 `DailyRecorder.focusedIsSecure`）。测试平台运行期间换成恒为“不安全”，结束时恢复。
 - 选系统拼音候选：点选前取 `systemCandidateConfirmation()`，系统确认上屏后调用，再 `breakContext()`。
-- 验证：`--probe-frames` 往 TextEdit 滑完，`words.json` 里应有 hello、world、this；往密码框滑应什么都没学。测完删掉这个文件，免得测试的词留在用户词库里。
+- 探针（`--probe-*`、`--bench-*`）运行时不学，免得测试词进用户词库。验证学习时用环境变量 `SWIPEBOARD_LEXICON=临时文件` 换一个词库文件（这时探针照常学）：`--probe-frames` 往 TextEdit 滑完，临时文件里应有 hello、world、this；往密码框滑应什么都没学。不要动用户的 `words.json`。
+- 读词库失败（文件坏了、版本不认识）时本次运行不写回，原文件保留。
+- 焦点监听（`FocusFollower`）一直开着，每次焦点变化都重读“是不是密码框”（按 Tab 换进密码框也能察觉）；只有打开“跟着输入框”才弹出、挪动、隐藏键盘，也才让 Chrome、Electron 打开辅助功能支持。换到别的 App 时作废上下文（撤销 / 重做删词不会发到新 App）。
 
 ### 日常记录
 

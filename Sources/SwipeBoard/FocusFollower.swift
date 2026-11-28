@@ -21,6 +21,14 @@ final class FocusFollower {
     /// 每次焦点变化加一，只用最新一次读到的结果。
     private var seq = 0
 
+    /// 每次焦点变化（不管能不能输入、是不是同一个元素）都通知：App 用它重读“焦点是不是密码框”。主线程。
+    var onAnyChange: (() -> Void)?
+    /// 让 Chrome 系和 Electron 应用打开辅助功能支持（读得到网页里的输入框，但 VS Code 会提示检测到屏幕阅读器）。
+    /// 只在打开“跟着输入框”时设；只用来察觉焦点变化（密码框判断）时不设。
+    var enhanced = false {
+        didSet { if enhanced, !oldValue, let front = NSWorkspace.shared.frontmostApplication { FocusReader.enableAccessibility(for: front) } }
+    }
+
     var enabled = false {
         didSet {
             guard enabled != oldValue else { return }
@@ -62,7 +70,7 @@ final class FocusFollower {
         guard pid != observedPID, pid != ProcessInfo.processInfo.processIdentifier else { return }
         detach()
         current = nil
-        FocusReader.enableAccessibility(for: app)
+        if enhanced { FocusReader.enableAccessibility(for: app) }
         var obs: AXObserver?
         let callback: AXObserverCallback = { _, element, _, refcon in
             guard let refcon else { return }
@@ -106,6 +114,7 @@ final class FocusFollower {
 
     /// 焦点变了：在后台读元素的信息（辅助功能调用可能要等目标 App 几十毫秒，不能卡住键盘），读完回主线程。
     private func focusChanged(_ element: AXUIElement) {
+        onAnyChange?()
         if let last = lastElement, CFEqual(last, element) { return }
         lastElement = element
         seq += 1

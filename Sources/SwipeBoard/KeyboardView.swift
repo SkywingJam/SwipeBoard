@@ -412,7 +412,7 @@ final class KeyboardView: NSView {
     /// 顶层（拖动条、候选栏）画出来的内容取决于的所有状态，变了才重画顶层。
     /// 漏了哪一项，测速里的漏画检查（staleForBench）会报出来。
     private var topSignature: String {
-        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-")", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
+        var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-")", "\(deleteMode) \(deleteCount) \(deletePreview.map { "预览:" + $0 } ?? "未读到")",
                                "\(controller.canUndoDelete) \(controller.canRedoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
