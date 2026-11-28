@@ -7,8 +7,10 @@ cd "$(dirname "$0")/.."
 swift build -c release --product SwipeBoard
 # swipecheck 用来把二元组打包成紧凑格式。
 swift build -c release --product swipecheck
-APP=build/SwipeBoard.app
-rm -rf "$APP"
+# 先在 build/.staging 里装好、签好，全部成功后再替换 build/SwipeBoard.app：中途失败时保留上一份可用的包。
+FINAL=build/SwipeBoard.app
+APP=build/.staging/SwipeBoard.app
+rm -rf build/.staging
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/SwipeBoard "$APP/Contents/MacOS/SwipeBoard"
 # 去掉本地符号表（1.9 MB → 1.1 MB），要在签名之前。
@@ -47,5 +49,8 @@ else
   echo "警告：没找到 SwipeBoard Dev 证书，改用临时签名"
   codesign --force --sign - "$APP"
 fi
-echo "已生成 $APP"
-if [[ "${1:-}" == "--open" ]]; then open "$APP" --args --show; fi
+rm -rf "$FINAL"
+mv "$APP" "$FINAL"
+rmdir build/.staging
+echo "已生成 $FINAL"
+if [[ "${1:-}" == "--open" ]]; then open "$FINAL" --args --show; fi

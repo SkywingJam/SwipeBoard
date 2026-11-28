@@ -59,6 +59,8 @@ final class DailyRecorder {
 
     func handle(_ e: InputEvent) {
         guard enabled else { return }
+        // 词表还没读好时不收笔画：否则密码框检查会排在读词表后面，等它执行时焦点可能已经换了（审核 2026-11-28）。
+        guard allowed != nil else { loadAllowed(); labeler.handle(.contextBreak); return }
         if case let .stroke(_, _, _, _, committed) = e, committed != nil { checkSecure(id: labeler.upcomingID) }
         labeler.handle(e)
     }
