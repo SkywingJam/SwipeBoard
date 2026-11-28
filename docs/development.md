@@ -136,7 +136,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-dictation-press 文件` | **会开麦克风**，要用户同意。启动 2 秒后按一次语音输入，3 秒后再按一次，写下每次的结果；第一次按下后写标记文件 `文件.mark`（方便截图）。`PROBE_ONCE=1` 只按一次，`PROBE_ACTIVE=1` 当作已经在听写（用来停掉开着的听写） |
 | 环境变量 `SWIPEBOARD_FAKE_NO_HANDY=1` | 当作没装 Handy（检查设置里的提示） |
 | `--probe-focus 文件` | 读前台 App 获得焦点的元素：角色、输入框和光标的位置写进文件，并在屏幕上画出来（红框输入框、蓝框光标）3 秒供截图对照；画好后写 `文件.mark`。`PROBE_DELAY=秒` 改启动后的等待（默认 2） |
-| 环境变量 `SWIPEBOARD_FOCUSLOG=文件` | 跟着输入框：每次焦点变化后追加一行（App、角色、光标、输入框、键盘位置、是否盖住）。配 `-followFocus YES` 启动参数临时打开这个设置（不改保存的设置） |
+| 环境变量 `SWIPEBOARD_FOCUSLOG=文件`（探针运行时不学用词，免得测试词进用户词库） | 跟着输入框：每次焦点变化后追加一行（App、角色、光标、输入框、键盘位置、是否盖住）。配 `-followFocus YES` 启动参数临时打开这个设置（不改保存的设置） |
 | 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | 环境变量 `SNAP_HOVER=hide\|grip\|undo\|mic`（配 `--snapshot`） | 截图里画指针停在这个按钮上的悬浮效果 |
 | `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |

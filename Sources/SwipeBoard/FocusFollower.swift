@@ -52,10 +52,11 @@ final class FocusFollower {
     /// 换成监听这个 App（自己的窗口，如设置窗口，不跟）。
     private func observe(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
-        guard pid != observedPID else { return }
+        // 自己被激活不算换 App：切到拼音时本程序会短暂激活再把焦点还回去（见 switchInputSource），
+        // 当成换了 App 的话，还回去时会重读焦点、把键盘重新摆一次（用户看到键盘被“挤”一下）。
+        guard pid != observedPID, pid != ProcessInfo.processInfo.processIdentifier else { return }
         detach()
         current = nil
-        guard pid != ProcessInfo.processInfo.processIdentifier else { return }
         FocusReader.enableAccessibility(for: app)
         var obs: AXObserver?
         let callback: AXObserverCallback = { _, element, _, refcon in

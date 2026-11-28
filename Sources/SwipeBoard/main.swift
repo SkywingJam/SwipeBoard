@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
     private let focusFollower = FocusFollower()
+    /// 跟着输入框：键盘上次是按哪个输入框摆的（屏幕坐标）。
+    private var placedField: CGRect?
     private let learningQueue = DispatchQueue(label: "SwipeBoard.Learning", qos: .utility)
     /// 焦点是不是密码框：nil 表示还不知道（刚换了焦点、正在读）。切换 App、点鼠标、显示键盘时在后台重读。
     private var focusSecure: Bool?
@@ -716,7 +718,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         controller.breakContext()
         switch mode {
         case .hidden: mode = .shown; apply()
-        case .shown: if let f = focusFollower.current { panel.placeNear(f) }
+        case .shown:
+            // 还是同一个输入框（位置没变）、键盘也没盖住它：不挪。打拼音时输入框和光标会变、有的 App 还会重发焦点通知，
+            // 每次都重摆的话键盘会跳。
+            if let f = focusFollower.current {
+                let vf = (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+                let sameField = placedField.flatMap { a in f.field.map { b in
+                    abs(a.minX - b.minX) < 4 && abs(a.minY - b.minY) < 4 && abs(a.width - b.width) < 4 } } ?? false
+                let covered = f.target(in: vf).map { panel.frame.intersects($0) } ?? false
+                if !sameField || covered { panel.placeNear(f); placedField = f.field }
+            }
         case .docked: break
         }
         // 调试：SWIPEBOARD_FOCUSLOG=文件 记下每次焦点变化后键盘的位置，和有没有盖住光标 / 输入框。
@@ -740,7 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             panel.keyboardView.prepareToShow()
             refreshFocusSecure()
             panel.placeOnCurrentScreen()
-            if followFocus, let f = focusFollower.current { panel.placeNear(f) }
+            if followFocus, let f = focusFollower.current { panel.placeNear(f); placedField = f.field }
             panel.orderFrontRegardless()
         } else if !wantKeyboard && panel.isVisible {
             panel.orderOut(nil)
@@ -903,8 +914,10 @@ extension AppDelegate: NSMenuDelegate {
 
     private func setUpWordLearning() {
         do { try controller.loadLearnedWords() } catch { NSLog("SwipeBoard: 读不到个人词库：\(error)") }
+        // 调试探针（--probe-*、--bench-*）运行时不学：探针打的测试词会进用户的词库。
+        let probing = CommandLine.arguments.contains { $0.hasPrefix("--probe") || $0.hasPrefix("--bench") }
         controller.wordLearningIsSecure = { [weak self] in
-            guard let self, self.wordLearning else { return true }
+            guard let self, self.wordLearning, !probing else { return true }
             if IsSecureEventInputEnabled() { return true }
             return self.focusSecure
         }
