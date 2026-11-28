@@ -528,6 +528,12 @@ final class KeyboardView: NSView {
     private var subRow: CGRect {
         CGRect(x: pad, y: mainRow.maxY, width: mainRow.width, height: Self.subCandidateUnits * unit)
     }
+    /// 候选栏里居中显示的一句提示（删除预览、撤销删除、出错提示）：左右各让出语音输入按钮的宽度，
+    /// 文字居中在整个键盘上（只让右边的话会偏左），也不压到按钮。
+    private var messageRow: CGRect {
+        CGRect(x: pad + Self.micUnits * unit, y: candidateTop, width: bounds.width - 2 * (pad + Self.micUnits * unit),
+               height: Self.mainCandidateUnits * unit)
+    }
     /// 候选栏右端的语音输入按钮（占的宽度，键宽为单位）和它的范围。
     static let micUnits: CGFloat = 1.0
     private var micRect: CGRect {
@@ -944,7 +950,7 @@ final class KeyboardView: NSView {
         systemRects = []
         drawMicButton()
         if let notice, !deleteMode {
-            drawCentered(notice, attrs: [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: theme.subtext], in: mainRow)
+            drawCentered(notice, attrs: [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: theme.subtext], in: messageRow)
             return
         }
         if deleteMode {
@@ -961,16 +967,16 @@ final class KeyboardView: NSView {
             } else if let p = deletePreview {
                 // 按候选栏的宽度截断，保留开头（往左滑时变化的是删除范围的起点）。
                 let body = p.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
-                text = Self.fit(tr("将删除：", "Delete: "), body, width: mainRow.width - u * 0.4, font: font)
+                text = Self.fit(tr("将删除：", "Delete: "), body, width: messageRow.width - u * 0.4, font: font)
             } else {
                 text = tr("将删除 \(deleteCount) 个词", deleteCount == 1 ? "Delete 1 word" : "Delete \(deleteCount) words")
             }
-            drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: mainRow)
+            drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: messageRow)
             return
         }
         if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
             drawCentered(tr("↩︎  撤销删除", "↩︎  Undo delete"), attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
-                                              .foregroundColor: NSColor.systemOrange], in: mainRow)
+                                              .foregroundColor: NSColor.systemOrange], in: messageRow)
             return
         }
         if showsSystem {
