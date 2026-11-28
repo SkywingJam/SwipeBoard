@@ -301,6 +301,11 @@ final class KeyboardPanel: NSPanel {
     static let flingSettle: TimeInterval = 0.08
     /// 停下多久以内松手还算甩（更久就当成拖到这里停住了）。
     static let flingMaxHold: TimeInterval = 1.2
+    /// 甩的惯性：键盘按停下前的速度再滑这么久（秒），会超出屏幕边缘（和拖出边缘同一标准）才算甩出去。
+    /// 只看速度时，快速挪个位置、中途停住也会被收起（用户反馈，2026-11-29）。
+    /// 0.2 秒的依据（--probe-native-drag 实测，1920 宽的屏、25% 宽的键盘）：从中间往左甩 400 pt、约 2900 pt/秒要收起；
+    /// 往右快挪 200 pt、约 2500 pt/秒要留下。
+    static let flingCoast: TimeInterval = 0.2
     private var flingCheck: DispatchWorkItem?
 
     func dragBegin(resize: Bool, at mouse: CGPoint) {
@@ -388,14 +393,21 @@ final class KeyboardPanel: NSPanel {
         return CGVector(dx: (last.p.x - first.p.x) / dt, dy: (last.p.y - first.p.y) / dt)
     }
 
-    /// 是不是甩出去：停下前那一下横向够快、主要是横向、整次拖得够远、停下没太久。是的话返回方向。
+    /// 是不是甩出去：停下前那一下横向够快、主要是横向、整次拖得够远、停下没太久，
+    /// 而且键盘按这个速度再滑 flingCoast 秒会出屏幕边缘。是的话返回方向。
     private func flingEdge(now: TimeInterval) -> Edge? {
         guard let d = drag, !d.resize, let last = recent.last, now - last.t <= Self.flingMaxHold else { return nil }
         let v = lastMoveVelocity()
         let moved = hypot(last.p.x - d.mouse.x, last.p.y - d.mouse.y)
         lastRelease = (v, moved)
-        guard abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance else { return nil }
-        return v.dx < 0 ? .left : .right
+        guard abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance,
+              let vf = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
+        // 停下时键盘的位置（按光标推算，系统拖动时窗口位置的通知太稀），再按速度往前滑。
+        let f = d.frame.offsetBy(dx: last.p.x - d.mouse.x + v.dx * CGFloat(Self.flingCoast), dy: 0)
+        let edge: Edge = v.dx < 0 ? .left : .right
+        let out = edge == .left ? f.minX < vf.minX - f.width / 4 : f.maxX > vf.maxX + f.width / 4
+        dragLog.append(String(format: "甩：速度 %.0f，滑到左边 %.0f、右边 %.0f，%@", v.dx, f.minX, f.maxX, out ? "出边缘" : "没出边缘"))
+        return out ? edge : nil
     }
 
     private func checkFling(now: TimeInterval) {
@@ -442,7 +454,13 @@ final class KeyboardPanel: NSPanel {
             if self.drag != nil { self.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) }
             self.dragLog.append("结束时速度 \(String(describing: self.lastRelease))")
             if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_DRAGLOG"] {
-                try? self.dragLog.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+                // 追加：一次运行里的每次拖动都留下来（探针连续拖好几次）。
+                let text = self.dragLog.joined(separator: "\n") + "\n\n"
+                if let h = FileHandle(forWritingAtPath: path) {
+                    h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close()
+                } else {
+                    try? text.write(toFile: path, atomically: true, encoding: .utf8)
+                }
             }
             done()
         }

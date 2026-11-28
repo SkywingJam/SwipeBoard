@@ -283,8 +283,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 drag(dx: -150, duration: 1.0, hold: 0.3) { [self] in
                     log += "1. 慢拖 150pt（1 秒）停 0.3 秒松手：原左边 \(x0)，\(state())（应为 shown、可见、左移约 150）\n"
                     reset()
-                    drag(dx: -250, duration: 0.1, hold: 0.6) { [self] in
-                        log += "2. 快甩 250pt（0.1 秒），停 0.6 秒才松手：\(state())（应为 docked）\n"
+                    drag(dx: -400, duration: 0.12, hold: 0.6) { [self] in
+                        log += "2. 从中间往左快甩 400pt（0.12 秒），停 0.6 秒才松手：\(state())（应为 docked）\n"
+                        reset()
+                        let x1 = Int(panel.frame.minX)
+                        drag(dx: 200, duration: 0.07, hold: 0.3) { [self] in
+                        log += "2b. 快速往右挪 200pt（0.07 秒）中途停住：原左边 \(x1)，\(state())（应为 shown、可见、右移约 200）\n"
                         reset()
                         drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
                             log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
@@ -306,6 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                                 try? log.write(toFile: out, atomically: true, encoding: .utf8)
                                 NSApp.terminate(nil)
                             }
+                        }
                         }
                     }
                 }
