@@ -222,6 +222,32 @@ if !evalOnly {
     print("\n[输入逻辑]")
     let enDecoder = try PathDecoder.load("words-en")!
     do {
+        // 下一个词推荐。
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: enDecoder)
+        c.swipe(idealPath("thank"))
+        check(c.predictions.isEmpty, "刚滑完一个词：候选栏是替换候选，没有推荐")
+        c.tap(special(.space))
+        check(c.predictions.contains("you"), "thank 后点空格：推荐里有 you：\(c.predictions)")
+        let i = c.predictions.firstIndex(of: "you") ?? 0
+        c.pickPrediction(i)
+        check(sink.text == "thank you", "点推荐：空格后直接插入：\(sink.text.debugDescription)")
+        check(!c.predictions.isEmpty, "点推荐后接着推荐下一个：\(c.predictions)")
+        let next = c.predictions[0]
+        c.pickPrediction(0)
+        check(sink.text == "thank you " + next, "接着点推荐：先补空格：\(sink.text.debugDescription)")
+        c.tap(special(.backspace))
+        check(sink.text == "thank you ", "推荐的词退格整个删掉（补的空格留着，和滑出来的词一样）：\(sink.text.debugDescription)")
+        c.swipe(idealPath("very"))
+        check(sink.text == "thank you very" && c.predictions.isEmpty, "推荐出现后照常滑动：补空格、推荐消失：\(sink.text.debugDescription)")
+        c.tap(key(",", .symbols))
+        check(!c.predictions.isEmpty, "逗号后也推荐：\(c.predictions)")
+        c.pickPrediction(0)
+        check(sink.text.hasPrefix("thank you very, ") , "逗号后点推荐先补空格：\(sink.text.debugDescription)")
+        c.tap(key(".", .letters))
+        check(c.predictions.isEmpty, "句号后不推荐（新句子）")
+    }
+    do {
         let sink = RecordingSink()
         let c = InputController(sink: sink, recognizer: enDecoder)
         c.swipe(idealPath("hello"))

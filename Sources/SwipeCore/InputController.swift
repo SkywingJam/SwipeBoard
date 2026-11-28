@@ -59,6 +59,8 @@ public enum InputEvent {
     case cursor(steps: Int)
     /// 按住退格往左滑，一次删掉几个词。
     case deleteWords(count: Int)
+    /// 点了下一个词推荐（插入的词）。
+    case predict(String)
     /// 点了“撤销删除”。
     case undo
     /// 撤销后又点了“重做”（再删一次）。
@@ -74,6 +76,11 @@ public final class InputController {
     public private(set) var layer: Layer = .letters
     public private(set) var shift: ShiftState = .off
     public private(set) var candidates: [String] = []
+    /// 下一个词推荐（英文）：点了空格或逗号、分号、冒号之后，按前一个词给出最常接的几个词；
+    /// 候选栏没有替换候选时显示。点一下插入（pickPrediction），接着推荐再下一个。
+    public private(set) var predictions: [String] = []
+    /// 插入推荐的词前要不要先补空格（标点后、点过推荐后要补；点空格后不用）。
+    private var predictionsNeedSpace = false
     /// 和 candidates 一一对应：显示用的拆分（如 “wo de”）和汉字提示。
     private var candidateInfo: [SwipeCandidate] = []
     public private(set) var selectedCandidate: Int?
@@ -178,7 +185,7 @@ public final class InputController {
 
     private func publish(_ event: InputEvent, allowLearning: Bool = true) {
         switch event {
-        case .cursor, .deleteWords, .undo, .redo, .language, .contextBreak:
+        case .cursor, .deleteWords, .undo, .redo, .language, .contextBreak, .predict:
             learningLabeler.handle(.contextBreak)
         default:
             if allowLearning, canLearn {
@@ -258,7 +265,13 @@ public final class InputController {
             sink.insert(s)
             consumeShift()
             lastWasWordChar = true
+            // 逗号、分号、冒号后句子还在继续：保留前一个词，推荐下一个词（插入时先补空格）。
+            let keep = Self.continuingPunctuation.contains(c) ? contextWord : nil
             clearSwipe()
+            if let keep {
+                contextWord = keep
+                showPredictions(needSpace: true)
+            }
         case .space:
             sink.insert(" ")
             let afterWord = lastWasWordChar && language.kind == .english
@@ -268,6 +281,7 @@ public final class InputController {
             clearSwipe()
             contextWord = keep
             spaceAfterWord = afterWord
+            showPredictions(needSpace: false)
         case .enter:
             sink.pressReturn()
             lastWasWordChar = false
@@ -361,6 +375,7 @@ public final class InputController {
         candidates = found
         candidateInfo = info
         selectedCandidate = 0
+        predictions = []
         contextWord = info.first?.units.last
         swipedWord = top
         lastWasWordChar = true
@@ -378,6 +393,36 @@ public final class InputController {
         sink.insert(word)
         swipedWord = word
         selectedCandidate = index
+        onChange?()
+    }
+
+    /// 句子还在继续的标点：点了之后照样推荐下一个词。
+    static let continuingPunctuation: Set<Character> = [",", ";", ":"]
+
+    /// 按 contextWord 算下一个词推荐（只在英文、有二元组数据时）。大小写跟 Shift。
+    private func showPredictions(needSpace: Bool) {
+        guard language.kind == .english, let word = contextWord, let decoder = language.recognizer as? PathDecoder else {
+            predictions = []
+            return
+        }
+        predictions = decoder.nextWords(after: word, limit: 3).map { applyShift($0) }
+        predictionsNeedSpace = needSpace
+    }
+
+    /// 点下一个词推荐：插入这个词（需要时先补空格），当成刚打完一个词（退格整个删掉、下一笔自动补空格），
+    /// 再接着推荐它后面的词。
+    public func pickPrediction(_ index: Int) {
+        guard !busy, index < predictions.count else { return }
+        let word = predictions[index]
+        publish(.predict(word))
+        if predictionsNeedSpace { sink.insert(" ") }
+        sink.insert(word)
+        consumeShift()
+        clearSwipe()
+        swipedWord = word
+        contextWord = word.lowercased()
+        lastWasWordChar = true
+        showPredictions(needSpace: true)
         onChange?()
     }
 
@@ -541,6 +586,7 @@ public final class InputController {
     }
 
     private func clearSwipe() {
+        predictions = []
         spaceAfterWord = false
         canUndoDelete = false
         canRedoDelete = false

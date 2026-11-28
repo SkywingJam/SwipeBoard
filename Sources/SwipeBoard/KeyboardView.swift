@@ -417,6 +417,7 @@ final class KeyboardView: NSView {
                                "\(controller.canUndoDelete) \(controller.canRedoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
+        parts.append("推荐 " + controller.predictions.joined(separator: " "))
         return parts.joined(separator: "\u{1}")
     }
     private var drawnTop: String?
@@ -1104,6 +1105,8 @@ final class KeyboardView: NSView {
         if showsSystem {
             drawSystemCandidates(u)
             drawOwnCandidates(u, in: subRow, small: true)
+        } else if controller.candidates.isEmpty, !controller.predictions.isEmpty {
+            drawPredictions(u)
         } else {
             drawOwnCandidates(u, in: mainRow, small: false)
         }
@@ -1141,6 +1144,20 @@ final class KeyboardView: NSView {
             it.num.draw(at: CGPoint(x: x, y: row.midY - wh / 2 + u * 0.04))
             it.word.draw(at: CGPoint(x: x + it.num.size().width + u * 0.08, y: row.midY - wh / 2))
             x += it.w + gap
+        }
+    }
+
+    /// 下一个词推荐：和候选一样三等分，都用普通的候选文字颜色（没有“选中”的）。
+    private func drawPredictions(_ u: CGFloat) {
+        let preds = controller.predictions
+        for i in 0..<3 {
+            let r = slot(i, in: mainRow)
+            if i > 0 {
+                theme.separator.setFill()
+                NSRect(x: r.minX, y: r.minY + r.height * 0.2, width: max(1, u * 0.02), height: r.height * 0.6).fill()
+            }
+            guard i < preds.count else { continue }
+            drawCentered(preds[i], attrs: [.font: NSFont.systemFont(ofSize: u * 0.42), .foregroundColor: theme.candidateText], in: r)
         }
     }
 
@@ -1435,6 +1452,8 @@ final class KeyboardView: NSView {
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { onPickSystem?(i); return }
                 for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }
+            } else if controller.candidates.isEmpty, !controller.predictions.isEmpty {
+                for i in 0..<3 where slot(i, in: mainRow).contains(p) { controller.pickPrediction(i) }
             } else {
                 for i in 0..<3 where slot(i, in: mainRow).contains(p) { controller.pickCandidate(i) }
             }

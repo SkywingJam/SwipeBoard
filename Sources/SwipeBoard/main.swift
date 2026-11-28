@@ -1133,6 +1133,8 @@ enum Snapshot {
         }
         // SNAP_LIVE_TRAIL=1：轨迹按滑动中的样子画（README 配图用）。
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
+        // SNAP_SPACE=1：滑完再点一下空格（看下一个词推荐）。
+        if env["SNAP_SPACE"] != nil, let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .space }) { controller.tap(k) }
         // SNAP_PRESS=字母：最后按住这个键不松开（大屏模式下会弹出放大字母）。
         if let k = env["SNAP_PRESS"] { view.pressForSnapshot(k) }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。

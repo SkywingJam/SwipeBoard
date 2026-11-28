@@ -86,6 +86,8 @@ public final class PathDecoder: StrokeRecognizer {
     /// 没有二元组时退回单词词频，再乘这个系数（“stupid backoff”）。
     public var backoff: Double = 0.4
     public var hasBigrams: Bool { !bigramCost.isEmpty }
+    /// 每个词后面最常接的几个词（按 P(后 | 前) 从高到低），下一个词推荐用。
+    private var followers: [Int: [Int]] = [:]
     private let joiner: String
     private let keyCenters: [CGPoint]
 
@@ -133,6 +135,15 @@ public final class PathDecoder: StrokeRecognizer {
             map[Int64(i) << 32 | Int64(j)] = -log(p)
         }
         bigramCost = map
+        var lists: [Int: [(Int, Double)]] = [:]
+        for (key, cost) in map { lists[Int(key >> 32), default: []].append((Int(key & 0xffff_ffff), cost)) }
+        followers = lists.mapValues { l in l.sorted { $0.1 < $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }.prefix(8).map(\.0) }
+    }
+
+    /// 下一个词推荐：word 后面最常接的词（最多 limit 个）。没有这个词或没有二元组数据时为空。
+    public func nextWords(after word: String, limit: Int = 3) -> [String] {
+        guard let i = unitIndex[word.lowercased()], let f = followers[i] else { return [] }
+        return f.prefix(limit).map { units[$0].text }
     }
 
     /// 单元 u 接在 prev 后面的语言模型代价。

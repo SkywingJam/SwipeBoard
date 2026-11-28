@@ -15,6 +15,7 @@ A large keyboard floats on screen. Swipe across the letters of a word in one str
 **Typing**
 - One word per stroke, or several at once (`whatis` → `what is`, `wode` → 我的).
 - Three suggestions after each stroke; tap one to swap it in. Backspace removes the whole word you just swiped.
+- After a space or a comma, the candidate bar suggests the next word; tap one to keep going.
 - English uses the previous word to guess the next one. On the public FUTO swipe dataset (3,000 strokes) the first suggestion is right 83% of the time.
 - Learns the words you use, including names and other words missing from its list (can be turned off).
 

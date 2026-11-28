@@ -120,6 +120,8 @@ final class SessionRecorder {
             write(["type": "undo"])
         case .redo:
             write(["type": "redo"])
+        case let .predict(text):
+            write(["type": "predict", "text": text])
         case .contextBreak:
             write(["type": "contextBreak"])
         }
