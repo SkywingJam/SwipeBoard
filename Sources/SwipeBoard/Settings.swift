@@ -107,6 +107,8 @@ final class SettingsModel: ObservableObject {
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    /// “远看提示”展开着。
+    @State private var aidsExpanded = false
 
     var body: some View {
         Form {
@@ -168,16 +170,19 @@ struct SettingsView: View {
                         ForEach(BigScreenOptions.fontScales, id: \.1) { name, scale in Text(name).tag(scale) }
                     }
                     .pickerStyle(.segmented)
-                    DisclosureGroup {
+                    DisclosureGroup(isExpanded: $aidsExpanded) {
                         Toggle(tr("光标所在的键浮起", "Lift the key under the pointer"), isOn: $model.bigScreen.focus)
                         Toggle(tr("滑动时显示实时首选", "Show the top suggestion while swiping"), isOn: $model.bigScreen.liveTop)
                         Toggle(tr("点键时弹出放大的字母", "Pop up an enlarged letter on tap"), isOn: $model.bigScreen.popup)
                     } label: {
+                        // 整行都能点开 / 收起（系统的 DisclosureGroup 只有左边的小箭头能点，太难点中）。
                         HStack {
                             Text(tr("远看提示", "Viewing aids"))
                             Spacer()
                             Text(tr("已开 \(model.aidsOn)/3 项", "\(model.aidsOn) of 3 on")).foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation { aidsExpanded.toggle() } }
                     }
                 }
             } header: {

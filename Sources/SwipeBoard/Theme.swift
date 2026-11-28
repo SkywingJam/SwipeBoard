@@ -1,7 +1,8 @@
 import AppKit
 
-/// 键盘的配色和质感。方向见 docs/plan.md“界面风格”，样子见 docs/design/ui-mockups-2026-11-28.html 的 A、D。
-/// 跟随系统外观：深色用 A（macOS 深色毛玻璃），浅色用 D（macOS 浅色）。
+/// 键盘的配色和质感。方向见 docs/plan.md“界面风格”，样子见 docs/design/ui-mockups-2026-11-28.html。
+/// 跟随系统外观：深色、浅色都用 B（tvOS 焦点）的扁平按键（2026-11-28 用户定：原来 A 的键有顶部亮边和投影，
+/// 像老版本 iOS）：键是半透明的平块、没有亮边和投影，按下或光标所在的键整键变成白色（浅色外观是深色）。
 struct KeyboardTheme: Equatable {
     let name: String
     /// 毛玻璃用深色还是浅色外观。
@@ -63,13 +64,13 @@ struct KeyboardTheme: Equatable {
 
     static func == (a: Self, b: Self) -> Bool { a.name == b.name }
 
-    static let macDark = KeyboardTheme(
-        name: "A 深色", darkGlass: true,
-        panelTint: NSColor(srgbRed: 28 / 255, green: 28 / 255, blue: 32 / 255, alpha: 0.58),
-        panelBorder: NSColor(white: 1, alpha: 0.18),
-        snapshotFill: NSColor(srgbRed: 30 / 255, green: 30 / 255, blue: 34 / 255, alpha: 0.96),
-        keyFill: NSColor(white: 1, alpha: 0.13), fnFill: NSColor(white: 1, alpha: 0.07), keyText: .white,
-        keyTopHighlight: NSColor(white: 1, alpha: 0.18), keyShadow: (NSColor(white: 0, alpha: 0.25), 1, 2), keyOutline: nil,
+    private static let macDarkBase = KeyboardTheme(
+        name: "B 深色", darkGlass: true,
+        panelTint: NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 24 / 255, alpha: 0.72),
+        panelBorder: NSColor(white: 1, alpha: 0.1),
+        snapshotFill: NSColor(srgbRed: 26 / 255, green: 26 / 255, blue: 30 / 255, alpha: 0.97),
+        keyFill: NSColor(white: 1, alpha: 0.08), fnFill: NSColor(white: 1, alpha: 0.05), keyText: NSColor(white: 1, alpha: 0.92),
+        keyTopHighlight: nil, keyShadow: (.clear, 0, 0), keyOutline: nil,
         pressedOverlay: NSColor(white: 1, alpha: 0.15), pressedRing: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         shiftOnFill: NSColor(white: 0.92, alpha: 1), shiftOnText: NSColor(white: 0.1, alpha: 1),
         pill: NSColor(white: 1, alpha: 0.28), grip: NSColor(white: 1, alpha: 0.5),
@@ -80,21 +81,31 @@ struct KeyboardTheme: Equatable {
         subtext: NSColor(white: 1, alpha: 0.55),
         trail: NSColor(white: 1, alpha: 0.65))
 
+    static let macDark: KeyboardTheme = {
+        var t = macDarkBase
+        t.labelWeight = .medium
+        t.fnText = NSColor(white: 1, alpha: 0.7)
+        t.pressedSolid = (.white, NSColor(white: 0.07, alpha: 1))
+        return t
+    }()
+
     static let macLight: KeyboardTheme = {
         var t = macLightBase
+        t.labelWeight = .medium
+        t.pressedSolid = (NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), .white)
         t.popupFill = .white
         t.popupText = NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1)
         return t
     }()
 
     private static let macLightBase = KeyboardTheme(
-        name: "D 浅色", darkGlass: false,
+        name: "B 浅色", darkGlass: false,
         panelTint: NSColor(srgbRed: 236 / 255, green: 236 / 255, blue: 240 / 255, alpha: 0.72),
         panelBorder: NSColor(white: 0, alpha: 0.12),
         snapshotFill: NSColor(srgbRed: 232 / 255, green: 232 / 255, blue: 236 / 255, alpha: 0.97),
         keyFill: .white, fnFill: NSColor(srgbRed: 211 / 255, green: 212 / 255, blue: 218 / 255, alpha: 1),
         keyText: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1),
-        keyTopHighlight: nil, keyShadow: (NSColor(white: 0, alpha: 0.18), 1, 0), keyOutline: NSColor(white: 0, alpha: 0.06),
+        keyTopHighlight: nil, keyShadow: (.clear, 0, 0), keyOutline: NSColor(white: 0, alpha: 0.06),
         pressedOverlay: NSColor(white: 0, alpha: 0.04), pressedRing: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         shiftOnFill: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), shiftOnText: .white,
         pill: NSColor(white: 0, alpha: 0.2), grip: NSColor(white: 0, alpha: 0.5),

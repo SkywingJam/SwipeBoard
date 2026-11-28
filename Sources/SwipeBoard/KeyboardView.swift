@@ -441,8 +441,9 @@ final class KeyboardView: NSView {
         return rep
     }
 
-    /// 窗口圆角（键宽为单位）。
-    static let windowRadiusUnits: CGFloat = 0.3
+    /// 窗口和按键的圆角（键宽为单位），照方案 B。
+    static let windowRadiusUnits: CGFloat = 0.4
+    static let keyRadiusUnits: CGFloat = 0.2
     /// 角上按钮的小方块离顶边、侧边的距离和边长（键宽为单位）：中心 0.08 + 0.39 / 2 = 0.275，和拖动条中线一样。
     static let cornerInsetUnits: CGFloat = 0.08
     static let cornerBoxUnits: CGFloat = 0.39
@@ -697,7 +698,7 @@ final class KeyboardView: NSView {
     private func drawKey(_ key: Key, look: KeysLook, state: String?, u: CGFloat) {
         let t = theme
         let r = keyRect(key)
-        let radius = u * 0.14
+        let radius = u * Self.keyRadiusUnits
         if state != nil {
             let cursor = cursorMode && key.action == .space
             let deleting = deleteMode && key.action == .backspace
@@ -871,7 +872,7 @@ final class KeyboardView: NSView {
         let radius = unit * 0.2
         // 头和键连成一个形状：头、键本身，中间用梯形接上（类似 iOS）。
         let path = NSBezierPath(roundedRect: head, xRadius: radius, yRadius: radius)
-        path.append(NSBezierPath(roundedRect: r, xRadius: unit * 0.14, yRadius: unit * 0.14))
+        path.append(NSBezierPath(roundedRect: r, xRadius: unit * Self.keyRadiusUnits, yRadius: unit * Self.keyRadiusUnits))
         let neck = NSBezierPath()
         neck.move(to: CGPoint(x: head.minX, y: head.maxY - radius))
         neck.line(to: CGPoint(x: head.maxX, y: head.maxY - radius))
