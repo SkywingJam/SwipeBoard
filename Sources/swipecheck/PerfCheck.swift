@@ -17,6 +17,32 @@ func runPerf(jsonPath: String?) throws {
     m["load_ms"] = Date().timeIntervalSince(t0) * 1000
     m["footprint_mb"] = physFootprintMB()
 
+    // App 包里的词表和二元组是打包时生成的紧凑格式（PackedLexicon、PackedBigrams）：比较读文本和读紧凑格式的耗时
+    // （三个文件各读 3 遍取最快的一遍），并用紧凑格式另建中英文解码器，下面每笔都和用文本建的比，
+    // 结果（文字、单元、提示、分数）必须一模一样。
+    let urls = ["words-en", "pinyin-zh", "bigrams-en"].map { Lexicon.url(named: $0)! }
+    let texts = try urls.map { try String(contentsOf: $0, encoding: .utf8) }
+    let packedEn = try PackedLexicon.pack(text: texts[0]), packedZh = try PackedLexicon.pack(text: texts[1])
+    let packedBi = try PackedBigrams.pack(text: texts[2])
+    var txtMs = Double.infinity, packedMs = Double.infinity
+    var mismatch = 0
+    for round in 0..<3 {
+        var s = Date()
+        let te = try Lexicon.loadEntries(from: urls[0]), tz = try Lexicon.loadEntries(from: urls[1]), tb = try Lexicon.loadBigrams(from: urls[2])
+        txtMs = min(txtMs, Date().timeIntervalSince(s) * 1000)
+        s = Date()
+        let pe = try PackedLexicon.unpack(packedEn), pz = try PackedLexicon.unpack(packedZh), pb = try PackedBigrams.unpack(packedBi)
+        packedMs = min(packedMs, Date().timeIntervalSince(s) * 1000)
+        if round == 0 { mismatch = lexiconMismatch(pe, te) + lexiconMismatch(pz, tz) + bigramMismatch(pb, tb) }
+    }
+    m["resources_txt_ms"] = txtMs
+    m["resources_packed_ms"] = packedMs
+    let enEntries = try PackedLexicon.unpack(packedEn)
+    let enPacked = PathDecoder(entries: enEntries.map { ($0.word, $0.count, $0.hint) }, joiner: " ")
+    enPacked.setBigrams(try PackedBigrams.unpack(packedBi))
+    let zhPacked = PathDecoder(entries: try PackedLexicon.unpack(packedZh).map { ($0.word, $0.count, $0.hint) }, joiner: "")
+    for (w, _, _) in enEntries where en.nextWords(after: w, limit: 8) != enPacked.nextWords(after: w, limit: 8) { mismatch += 1 }
+
     for (lang, decoder, name, joiner) in [("en", en, "words-en", " "), ("zh", zh, "pinyin-zh", "")] {
         // 合成集抽样用的词单固定在 perf/synthetic-words-*.txt（第一次运行时从当时词表的前 5000 个生成）：
         // 以前每次从当前词表抽，改词表就换了一批样本，前后数字不能比（2026-11-28 清理缩写时 75.0% → 69.3% 就是这样）。
@@ -56,12 +82,21 @@ func runPerf(jsonPath: String?) throws {
             ms.append(Date().timeIntervalSince(s) * 1000)
             if r.first?.text == c.0 { top1 += 1 }
         }
+        // 用紧凑格式建的解码器：没有上下文和（英文）有上下文（用到二元组，上一笔的最后一个词）都要一样。
+        let packedDecoder = lang == "en" ? enPacked : zhPacked
+        for (k, c) in cases.enumerated() {
+            let context = lang == "en" && k > 0 ? cases[k - 1].0.split(separator: " ").last.map(String.init) : nil
+            for ctx in Set([nil, context]) where decoder.recognize(c.1, limit: 3, context: ctx, times: c.2)
+                != packedDecoder.recognize(c.1, limit: 3, context: ctx, times: c.2) { mismatch += 1 }
+        }
         ms.sort()
         m["\(lang)_decode_p50_ms"] = ms[ms.count / 2]
         m["\(lang)_decode_p95_ms"] = ms[Int(Double(ms.count) * 0.95)]
         m["\(lang)_decode_max_ms"] = ms.last!
         m["\(lang)_top1_pct"] = Double(top1) * 100 / Double(cases.count)
     }
+
+    m["packed_mismatch"] = Double(mismatch)
 
     for (k, v) in m.sorted(by: { $0.key < $1.key }) { print(String(format: "%-22@ %8.1f", k as NSString, v)) }
     if let jsonPath {
@@ -80,4 +115,18 @@ func physFootprintMB() -> Double {
         }
     }
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+}
+
+/// 两份二元组（前一个词、后一个词、次数）不同的条数：按词对比较，次数要按位相同；顺序不算。
+func bigramMismatch(_ a: [(String, String, Double)], _ b: [(String, String, Double)]) -> Int {
+    var bm: [String: UInt64] = [:]
+    for (x, y, c) in b { bm["\(x) \(y)"] = c.bitPattern }
+    var n = abs(a.count - b.count)
+    for (x, y, c) in a where bm["\(x) \(y)"] != c.bitPattern { n += 1 }
+    return n
+}
+
+/// 两份词表不同的条数：逐条按顺序比较词、次数（按位）、提示。
+func lexiconMismatch(_ a: [(word: String, count: Double, hint: String?)], _ b: [(word: String, count: Double, hint: String?)]) -> Int {
+    abs(a.count - b.count) + zip(a, b).filter { $0.word != $1.word || $0.count.bitPattern != $1.count.bitPattern || $0.hint != $1.hint }.count
 }

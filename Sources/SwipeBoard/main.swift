@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         let languages = Self.loadLanguages()
         guard !languages.isEmpty else {
             let alert = NSAlert()
-            alert.messageText = tr("找不到英文词表 words-en.txt", "English word list words-en.txt is missing")
+            alert.messageText = tr("找不到英文词表 words-en", "English word list words-en is missing")
             alert.runModal()
             NSApp.terminate(nil)
             return

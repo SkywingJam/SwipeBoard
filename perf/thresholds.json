@@ -11,6 +11,16 @@
       "baseline": 47,
       "desc": "加载后的内存占用"
     },
+    "resources_packed_ms": {
+      "max": 25,
+      "baseline": 11,
+      "desc": "读 App 包里紧凑格式的词表和二元组（words-en、pinyin-zh、bigrams-en，打包时从 Resources/*.txt 生成）的耗时，3 遍取最快。读同样的文本约 510 ms（resources_txt_ms，只记录不设阈值）"
+    },
+    "packed_mismatch": {
+      "max": 0,
+      "baseline": 0,
+      "desc": "紧凑格式和文本不一样的地方：逐条比较读出的词、次数（按位）、提示和二元组，再用两种数据各建中英文解码器，合成集每笔（英文带和不带上下文）的候选、分数和英文下一个词推荐都要一模一样。必须为 0"
+    },
     "en_decode_p50_ms": {
       "max": 50,
       "baseline": 33,
