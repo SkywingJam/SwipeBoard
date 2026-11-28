@@ -132,6 +132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
 
+        // 调试：SWIPEBOARD_APPEARANCE=light / dark 只强制本程序的外观（检查 D / A 主题，不改系统设置）。
+        switch ProcessInfo.processInfo.environment["SWIPEBOARD_APPEARANCE"] {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
         if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
@@ -344,6 +350,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         NSApp.terminate(nil)
                     }
                 }
+            }
+        }
+        // 调试：--probe-theme 启动 2 秒后把本程序的外观从深色换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换。
+        if CommandLine.arguments.contains("--probe-theme") {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.appearance = NSAppearance(named: .aqua) }
+        }
+        // 调试：--probe-press [键] 启动 2 秒后用真实鼠标事件按住这个键（默认 g）3 秒再松开，用来截图检查按下的样子。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-press") {
+            let label = i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : "g"
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                guard let key = KeyboardLayout.keys(for: .letters).first(where: { $0.label == label }),
+                      let p = panel.keyboardView.eventPoint(forUnit: key.center) else { return }
+                func post(_ t: CGEventType) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap) }
+                post(.mouseMoved); post(.leftMouseDown)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { post(.leftMouseUp) }
             }
         }
         // 调试：--probe-fullscreen <结果文件> 用本程序的辅助功能权限把前台 App 的焦点窗口设成全屏、再退出，

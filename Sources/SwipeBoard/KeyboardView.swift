@@ -32,11 +32,57 @@ final class KeyboardView: NSView {
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Self.backgroundColor.cgColor
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        tintView.wantsLayer = true
+        addSubview(glass)
+        addSubview(tintView)
         addSubview(topView)
         addSubview(keysView)
         addSubview(tilesView)
         addSubview(trailView)
+        applyTheme()
+    }
+
+    // MARK: - 主题
+
+    /// 现在的配色，跟随系统外观（见 KeyboardTheme）。
+    private(set) var theme = KeyboardTheme.macDark
+    /// 最底下的毛玻璃，和盖在上面的底色、内描边。
+    private let glass = GlassView()
+    private let tintView = PassThroughView()
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTheme()
+    }
+
+    private func applyTheme() {
+        let t = KeyboardTheme.forAppearance(effectiveAppearance)
+        let changed = t != theme
+        theme = t
+        glass.material = t.darkGlass ? .hudWindow : .popover
+        glass.appearance = NSAppearance(named: t.darkGlass ? .darkAqua : .aqua)
+        tintView.layer?.backgroundColor = t.panelTint.cgColor
+        tintView.layer?.borderColor = t.panelBorder.cgColor
+        trailView.color = t.trail
+        if changed {
+            releaseCaches()
+            redrawAll()
+        }
+    }
+
+    /// 毛玻璃的圆角遮罩（可拉伸的圆角矩形图）。
+    private static func roundedMask(radius: CGFloat) -> NSImage {
+        let side = radius * 2 + 1
+        let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        img.resizingMode = .stretch
+        return img
     }
 
     // MARK: - 分层重画
@@ -49,7 +95,7 @@ final class KeyboardView: NSView {
     // - keysView：按键底图，永远是“没按下任何键”的样子，按样子（大小写、符号层、语言）缓存，切换时直接换图。
     // - tilesView：按下的键、删词时的退格键、移动光标时的空格键，各自一张键大小的小图盖在底图上。
     // - trailView：滑动轨迹，CAShapeLayer。
-    // 背景是本视图图层的 backgroundColor，由显卡合成。
+    // 背景是系统毛玻璃（glass）加一层半透明底色（tintView），由显卡合成。
 
     private lazy var keysView: PaintView = {
         let v = PaintView { [unowned self] r in self.drawKeys(in: r, look: self.currentLook, live: false) }
@@ -156,7 +202,11 @@ final class KeyboardView: NSView {
     func fullRenderForBench() -> Double {
         let t = CACurrentMediaTime()
         _ = topView.render(scale: topView.scale)
+        let t1 = CACurrentMediaTime()
         _ = renderKeys(look: currentLook, scale: keysView.scale)
+        if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil {
+            print(String(format: "  整块：顶层 %.2f ms，按键底图 %.2f ms", (t1 - t) * 1000, (CACurrentMediaTime() - t1) * 1000))
+        }
         return (CACurrentMediaTime() - t) * 1000
     }
 
@@ -200,6 +250,7 @@ final class KeyboardView: NSView {
     func releaseCaches() {
         keysCache = [:]
         symbolCache = [:]
+        keyBaseCache = [:]
     }
 
     /// SF Symbol 图标按名字、大小、颜色缓存：每次现做一个要 1–2 ms。
@@ -266,7 +317,8 @@ final class KeyboardView: NSView {
     /// 对齐到整像素（小图不被拉伸）。
     private func tileRect(for key: Key) -> CGRect {
         let s = keysView.scale
-        let r = keyRect(key).insetBy(dx: -3, dy: -3)
+        let m = max(3, unit * 0.05)  // 留出按下时描边的宽度
+        let r = keyRect(key).insetBy(dx: -m, dy: -m)
         let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
         return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
     }
@@ -294,9 +346,8 @@ final class KeyboardView: NSView {
     }
     private var drawnTop: String?
 
-    // 整块的圆角背景由图层合成（显卡做），不在 draw 里填：整块填一遍半透明圆角矩形，
-    // 2380 px 宽时约 10 ms，占整块重画的大头（2026-11-28 测）。截图（cacheDisplay）不带图层属性，截图时才自己填。
-    static let backgroundColor = NSColor(white: 0.08, alpha: 0.94)
+    // 圆角背景由显卡合成，不在 draw 里填（整块填一遍 2380 px 宽时约 10 ms，2026-11-28 测）。
+    // 截图（cacheDisplay）不带毛玻璃和图层属性，截图时才自己填一个不透明的近似色。
     private var drawsBackground = false
 
     /// 整块键盘的截图（带背景）：缩放时的快照、--snapshot 用。
@@ -310,7 +361,12 @@ final class KeyboardView: NSView {
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         if bounds.size != oldSize { releaseCaches() }
-        layer?.cornerRadius = unit * 0.3
+        let radius = unit * 0.3
+        glass.frame = bounds
+        glass.maskImage = Self.roundedMask(radius: radius)
+        tintView.frame = bounds
+        tintView.layer?.cornerRadius = radius
+        tintView.layer?.borderWidth = 0.5
         // 顶层只有顶部那一条，高度对齐到整像素（图不被拉伸）。
         let s = keysView.scale
         topView.frame = CGRect(x: 0, y: 0, width: bounds.width,
@@ -431,46 +487,135 @@ final class KeyboardView: NSView {
     /// 本视图自己什么都不画（背景是图层属性，内容在三层子视图里），只在截图时填背景。
     override func draw(_ dirtyRect: NSRect) {
         guard drawsBackground else { return }
-        Self.backgroundColor.setFill()
+        theme.snapshotFill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: unit * 0.3, yRadius: unit * 0.3).fill()
     }
 
-    /// 画和 dirtyRect 相交的键。live 为 false 时画“没按下”的样子（底图），为 true 时按现在的状态画（测速比较用）。
+    /// 画和 dirtyRect 相交的键。live 为 false 时画“没按下”的样子（底图）；为 true 时按现在的状态画（测速比较用）：
+    /// 先画全部底图的样子，再在上面画变了样子的键，和窗口里“底图 + 小图层”的叠法一样。
     private func drawKeys(in dirtyRect: NSRect, look: KeysLook, live: Bool) {
-        for key in KeyboardLayout.keys(for: look.layer) where keyRect(key).insetBy(dx: -1, dy: -1).intersects(dirtyRect) {
-            drawKey(key, look: look, state: live ? liveState(of: key) : nil, u: unit)
-        }
+        let keys = KeyboardLayout.keys(for: look.layer).filter { keyRect($0).insetBy(dx: -3, dy: -3).intersects(dirtyRect) }
+        for key in keys { drawKey(key, look: look, state: nil, u: unit) }
+        guard live else { return }
+        for key in keys { if let st = liveState(of: key) { drawKey(key, look: look, state: st, u: unit) } }
     }
 
-    /// 画一个键。state 不为 nil（按下、删词、移动光标）时画大 1 pt，见 tileRect。
+    /// 画一个键。state 为 nil 时画“没按下”的样子；不为 nil 时只画叠在它上面的部分（按键小图层的内容）：
+    /// - 删词、移动光标：要换文字，用不透明的底色整键盖住（画大 1 pt，盖住底图上这个键的边）。
+    /// - 按下：键是半透明的，整键重画会和底图叠两层，所以只叠一层提亮再描一圈边（方案 A 的悬停效果）。
     private func drawKey(_ key: Key, look: KeysLook, state: String?, u: CGFloat) {
-        let live = state != nil
-        let r = keyRect(key).insetBy(dx: live ? -1 : 0, dy: live ? -1 : 0)
+        let t = theme
+        let r = keyRect(key)
+        let radius = u * 0.14
+        if state != nil {
+            let cursor = cursorMode && key.action == .space
+            let deleting = deleteMode && key.action == .backspace
+            if cursor || deleting {
+                let fill: NSColor = cursor ? .controlAccentColor : (deleteCount > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
+                fill.setFill()
+                let big = r.insetBy(dx: -1, dy: -1)
+                NSBezierPath(roundedRect: big, xRadius: radius + 1, yRadius: radius + 1).fill()
+                drawLabel(for: key, in: r, u: u, look: look, live: true, color: .white)
+                return
+            }
+            t.pressedOverlay.setFill()
+            NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
+            let w = max(1.5, u * 0.035)
+            let ring = NSBezierPath(roundedRect: r.insetBy(dx: -w / 2, dy: -w / 2), xRadius: radius + w / 2, yRadius: radius + w / 2)
+            ring.lineWidth = w
+            t.pressedRing.setStroke()
+            ring.stroke()
+            return
+        }
+        let shiftOn = key.action == .shift && look.shift != .off
         let isSpecial = !(key.isLetter || key.action == .space)
-        let fill: NSColor
-        if live && key == highlightedKey {
-            fill = .controlAccentColor
-        } else if live && deleteMode && key.action == .backspace && deleteCount > 0 {
-            fill = .systemRed
-        } else if key.action == .shift && look.shift != .off {
-            fill = NSColor(white: 0.85, alpha: 1)
+        let fill = shiftOn ? t.shiftOnFill : (isSpecial ? t.fnFill : t.keyFill)
+        drawKeyBase(in: r, radius: radius, fill: fill)
+        drawLabel(for: key, in: r, u: u, look: look, live: false, color: shiftOn ? t.shiftOnText : t.keyText)
+    }
+
+    /// 键的底子（投影、底色、外框、顶部亮边）按尺寸和颜色画一次存成小图，之后每个键只贴图：
+    /// 每个键都现画这几层，整块重画要 15–22 ms（2026-11-29 测），贴图约 6 ms。
+    private var keyBaseCache: [String: CGImage] = [:]
+
+    private func drawKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let scale = ctx.ctm.a.magnitude
+        let m: CGFloat = 3  // 投影的余量
+        let size = CGSize(width: r.width + 2 * m, height: r.height + 2 * m)
+        let id = "\(Int(r.width * 100))x\(Int(r.height * 100))|\(radius)|\(fill)|\(scale)|\(theme.name)"
+        let img: CGImage
+        if let c = keyBaseCache[id] {
+            img = c
         } else {
-            fill = NSColor(white: isSpecial ? 0.2 : 0.3, alpha: 1)
+            guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
+            PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
+                self.paintKeyBase(in: CGRect(x: m, y: m, width: r.width, height: r.height), radius: radius, fill: fill)
+            }
+            guard let made = bctx.makeImage() else { return }
+            keyBaseCache[id] = made
+            img = made
+        }
+        // 对齐到整像素再贴（不对齐时系统要逐像素重采样，整块重画慢一倍多）。当前画布是上下翻转的，贴图前翻回来。
+        let d = r.insetBy(dx: -m, dy: -m)
+        let dst = CGRect(x: (d.minX * scale).rounded() / scale, y: (d.minY * scale).rounded() / scale,
+                         width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
+        ctx.saveGState()
+        ctx.translateBy(x: dst.minX, y: dst.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .none
+        ctx.draw(img, in: CGRect(origin: .zero, size: dst.size))
+        ctx.restoreGState()
+    }
+
+    private func paintKeyBase(in r: CGRect, radius: CGFloat, fill: NSColor) {
+        let t = theme
+        let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            // 投影只画在键外面（键是半透明的，不能让投影透出来）：剪掉键本身，画往下错开的深色圆角。
+            ctx.saveGState()
+            let outside = CGMutablePath()
+            outside.addRect(r.insetBy(dx: -3, dy: -3))
+            outside.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            ctx.addPath(outside)
+            ctx.clip(using: .evenOdd)
+            let s = ctx.ctm.a.magnitude
+            ctx.setShadow(offset: CGSize(width: 0, height: -t.keyShadow.dy * s), blur: t.keyShadow.blur * s, color: t.keyShadow.color.cgColor)
+            NSColor.black.setFill()
+            path.fill()
+            ctx.restoreGState()
         }
         fill.setFill()
-        NSBezierPath(roundedRect: r, xRadius: u * 0.12, yRadius: u * 0.12).fill()
-        drawLabel(for: key, in: r, u: u, look: look, live: live)
+        path.fill()
+        if let outline = t.keyOutline {
+            outline.setStroke()
+            let o = NSBezierPath(roundedRect: r.insetBy(dx: -0.25, dy: -0.25), xRadius: radius, yRadius: radius)
+            o.lineWidth = 0.5
+            o.stroke()
+        }
+        if let hi = t.keyTopHighlight {
+            // 键顶部内侧一道细亮边：键的形状减去往下挪 0.5 pt 的同一个形状。
+            NSGraphicsContext.saveGraphicsState()
+            path.addClip()
+            let edge = NSBezierPath()
+            edge.append(path)
+            edge.append(NSBezierPath(roundedRect: r.offsetBy(dx: 0, dy: 0.5), xRadius: radius, yRadius: radius))
+            edge.windingRule = .evenOdd
+            hi.setFill()
+            edge.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
 
     private func drawHandles(_ u: CGFloat) {
         let active = windowDrag == .move
-        NSColor(white: 1, alpha: active ? 0.6 : 0.28).setFill()
+        (active ? theme.pill.withAlphaComponent(min(1, theme.pill.alphaComponent * 2)) : theme.pill).setFill()
         let pill = CGRect(x: bounds.midX - u * 0.6, y: pad + u * 0.08, width: u * 1.2, height: u * 0.09)
         NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
 
         let grip = resizeGrip
-        let alpha: CGFloat = windowDrag == .resize ? 0.9 : 0.55
-        if let sym = symbol("arrow.up.left.and.arrow.down.right", size: u * 0.22, weight: .semibold, color: NSColor(white: 1, alpha: alpha)) {
+        let gripColor = windowDrag == .resize ? theme.grip.withAlphaComponent(0.9) : theme.grip
+        if let sym = symbol("arrow.up.left.and.arrow.down.right", size: u * 0.22, weight: .semibold, color: gripColor) {
             let sz = sym.size
             sym.draw(in: CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height))
         }
@@ -490,7 +635,7 @@ final class KeyboardView: NSView {
                 text = "将删除 \(deleteCount) 个词"
             }
             drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium),
-                                       .foregroundColor: deleteCount == 0 ? NSColor(white: 0.7, alpha: 1) : NSColor.systemRed],
+                                       .foregroundColor: deleteCount == 0 ? theme.subtext : NSColor.systemRed],
                          in: mainRow)
             return
         }
@@ -515,9 +660,9 @@ final class KeyboardView: NSView {
         let numFont = NSFont.systemFont(ofSize: u * 0.22, weight: .semibold)
         for (i, text) in systemCandidates.enumerated() {
             let num = NSAttributedString(string: i < 9 ? "\(i + 1)" : (i == 9 ? "0" : ""), attributes: [
-                .font: numFont, .foregroundColor: NSColor(white: 1, alpha: 0.45)])
+                .font: numFont, .foregroundColor: theme.systemNumber])
             let word = NSAttributedString(string: text, attributes: [
-                .font: font, .foregroundColor: i == 0 ? NSColor.systemTeal : NSColor(white: 0.92, alpha: 1)])
+                .font: font, .foregroundColor: i == 0 ? theme.accentText : theme.systemText])
             let w = num.size().width + u * 0.08 + word.size().width + u * 0.35
             guard x + w <= row.maxX, i < 10 else { break }
             let r = CGRect(x: x, y: row.minY, width: w, height: row.height)
@@ -534,12 +679,12 @@ final class KeyboardView: NSView {
         for i in 0..<3 {
             let r = slot(i, in: row)
             if i > 0 {
-                NSColor(white: 1, alpha: 0.15).setFill()
+                theme.separator.setFill()
                 NSRect(x: r.minX, y: r.minY + r.height * 0.2, width: max(1, u * 0.02), height: r.height * 0.6).fill()
             }
             guard i < cands.count else { continue }
             let selected = i == controller.selectedCandidate
-            let color = selected ? NSColor.systemTeal : NSColor(white: 0.9, alpha: small ? 0.7 : 1)
+            let color = selected ? theme.accentText : (small ? theme.subtext : theme.candidateText)
             if small {
                 // 次候选行：拼音 + 对应的常用字，一行小字。
                 let text = controller.label(at: i) + (controller.hint(at: i).map { "  " + ($0.split(separator: "/").first.map(String.init) ?? $0) } ?? "")
@@ -554,15 +699,25 @@ final class KeyboardView: NSView {
                 drawCentered(controller.label(at: i), attrs: [
                     .font: NSFont.systemFont(ofSize: u * 0.2), .foregroundColor: color.withAlphaComponent(0.75)],
                     in: top.remainder.offsetBy(dx: 0, dy: -u * 0.03))
+            } else if selected, let pillColor = theme.selectedPill {
+                // 选中的英文候选：白字放在蓝色圆角底上（方案 A）。
+                let str = NSAttributedString(string: cands[i], attributes: [
+                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: .semibold), .foregroundColor: theme.selectedText])
+                let sz = str.size()
+                let bg = CGRect(x: r.midX - sz.width / 2 - u * 0.2, y: r.midY - sz.height / 2 - u * 0.02,
+                                width: sz.width + u * 0.4, height: sz.height + u * 0.04)
+                pillColor.setFill()
+                NSBezierPath(roundedRect: bg, xRadius: u * 0.14, yRadius: u * 0.14).fill()
+                str.draw(at: CGPoint(x: r.midX - sz.width / 2, y: r.midY - sz.height / 2))
             } else {
                 drawCentered(cands[i], attrs: [
-                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .bold : .regular), .foregroundColor: color], in: r)
+                    .font: NSFont.systemFont(ofSize: u * 0.42, weight: selected ? .semibold : .regular),
+                    .foregroundColor: selected ? theme.selectedText : theme.candidateText], in: r)
             }
         }
     }
 
-    private func drawLabel(for key: Key, in r: CGRect, u: CGFloat, look: KeysLook, live: Bool) {
-        let color = key.action == .shift && look.shift != .off ? NSColor.black : NSColor.white
+    private func drawLabel(for key: Key, in r: CGRect, u: CGFloat, look: KeysLook, live: Bool, color: NSColor) {
         let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: color]
         let big: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.48, weight: .regular), .foregroundColor: color]
         switch key.action {
@@ -936,8 +1091,10 @@ final class TrailView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {}
 
-    private var color: NSColor { NSColor.systemTeal.withAlphaComponent(faded ? 0.3 : 0.85) }
-    private func updateColor() { shape.strokeColor = color.cgColor }
+    /// 轨迹颜色（主题给），松手后变淡。
+    var color: NSColor = .systemBlue { didSet { updateColor() } }
+    private var strokeColor: NSColor { faded ? color.withAlphaComponent(color.alphaComponent * 0.35) : color }
+    private func updateColor() { shape.strokeColor = strokeColor.cgColor }
 
     private func updatePath() {
         guard points.count > 1 else { shape.path = nil; return }
@@ -955,7 +1112,7 @@ final class TrailView: NSView {
         path.lineWidth = lineWidth
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
-        color.setStroke()
+        strokeColor.setStroke()
         path.stroke()
     }
 }
