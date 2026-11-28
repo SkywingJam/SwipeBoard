@@ -137,6 +137,7 @@ final class KeyboardView: NSView {
         }
         v.didRender = { [unowned self] img in
             self.keysCache[self.currentLook] = img
+            self.onFreshRender?("按键底图")
             self.scheduleKeysPrewarm()
         }
         v.name = "按键底图"
@@ -164,6 +165,7 @@ final class KeyboardView: NSView {
         }
         v.didRender = { [unowned self] img in
             if !self.showsSystem { self.storeTop(img, for: self.topCacheKey(scale: v.scale)) }
+            self.onFreshRender?(v.drewOnBase ? "顶层（铺底）" : "顶层（没有底）")
             self.scheduleKeysPrewarm()
         }
         v.name = "顶层"
@@ -192,8 +194,16 @@ final class KeyboardView: NSView {
     /// （2026-11-28 真实窗口：第一次切到符号层现画底图 10 ms，掉 1–2 帧）。
     static let prewarmDelay = 0.3
     static let prewarmGap = 0.03
-    /// 上一次鼠标事件（按下、拖动、松开、移动）的时间。
+    /// 上一次鼠标事件（按下、拖动、松开、移动）的时间（prewarmClock 的时间）。
     private var lastInput: CFTimeInterval = 0
+    /// 提前画图用的时钟和定时器。窗口里是系统时钟和主线程的 asyncAfter；测速（--bench-draw）换成虚拟时钟，
+    /// 走同一套调度代码（scheduleKeysPrewarm），这样调度坏了测速也会报出来。
+    /// 换时钟时，旧时钟上排着的定时器作废（init 里已经排过一次），在新时钟上重排。
+    var prewarmClock = PrewarmClock() {
+        didSet { prewarmScheduled = false; scheduleKeysPrewarm() }
+    }
+    /// 测速用：某层没用缓存、现画了一张图时调用，参数说明是哪种图（"按键底图"、"浮起的按键小图"……）。窗口里是 nil。
+    var onFreshRender: ((String) -> Void)?
     /// 提前画图的“代”：键盘换了样子、主题、大屏选项就加一（见 ImageCache）。
     private var prewarmGen = 0
 
@@ -201,14 +211,17 @@ final class KeyboardView: NSView {
     private func scheduleKeysPrewarm(after delay: Double = KeyboardView.prewarmDelay) {
         guard !prewarmScheduled else { return }
         prewarmScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        prewarmClock.after(delay) { [weak self] in
             guard let self else { return }
             self.prewarmScheduled = false
-            guard self.window?.isVisible == true else { return }
-            let idle = CACurrentMediaTime() - self.lastInput
+            guard self.window?.isVisible == true || self.prewarmClock.windowless else { return }
+            let idle = self.prewarmClock.now() - self.lastInput
             if self.downUnit != nil { self.scheduleKeysPrewarm(); return }
             if idle < Self.prewarmDelay { self.scheduleKeysPrewarm(after: max(Self.prewarmGap, Self.prewarmDelay - idle)); return }
-            if self.prewarmNext() { self.scheduleKeysPrewarm(after: Self.prewarmGap) }
+            if self.prewarmNext() {
+                self.prewarmClock.didPrewarm()
+                self.scheduleKeysPrewarm(after: Self.prewarmGap)
+            }
         }
     }
 
@@ -355,21 +368,6 @@ final class KeyboardView: NSView {
         guard let ctx = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
         PaintView.draw(in: ctx, rect: bounds, scale: scale) { r in self.drawKeys(in: r, look: look, live: false) }
         return ctx.makeImage()
-    }
-
-    /// 测速用：做完空闲时会做的提前画图（窗口里每 0.3 秒画一张）。
-    func prewarmKeysForBench(scale: CGFloat) {
-        while prewarmNext() {}
-    }
-
-    /// 测速用：窗口里空闲 seconds 秒能提前画几张就画几张（停手 prewarmDelay 秒后开始，每张之间隔 prewarmGap，
-    /// 每张按真实窗口里约 10 ms 算）。返回画了几张。
-    func idleForBench(seconds: Double) -> Int {
-        guard seconds >= Self.prewarmDelay else { return 0 }
-        let steps = 1 + Int((seconds - Self.prewarmDelay) / (Self.prewarmGap + 0.01))
-        var n = 0
-        while n < steps, prewarmNext() { n += 1 }
-        return n
     }
 
     /// 测速用：模拟收起再显示键盘（缓存全清，整块重画）。
@@ -635,6 +633,7 @@ final class KeyboardView: NSView {
                     guard let k = self.tiles[id]?.state else { return }
                     self.tileCache.budget = self.tileBudget
                     self.tileCache.store(img, for: k, gen: self.prewarmGen)
+                    self.onFreshRender?(self.tiles[id]?.tile.lifted == true ? "浮起的按键小图 \(key.label)" : "按键小图 \(key.label)")
                     self.scheduleKeysPrewarm()
                 }
                 self.tilesView.addSubview(v)
@@ -1212,6 +1211,7 @@ final class KeyboardView: NSView {
             guard let k = self.popupKey else { return }
             self.popupCache.budget = self.popupBudget
             self.popupCache.store(img, for: self.popupCacheKey(k, self.currentLook, scale: self.popupView.scale), gen: self.prewarmGen)
+            self.onFreshRender?("放大字母 \(k.label)")
             self.scheduleKeysPrewarm()
         }
         return v
@@ -1700,7 +1700,7 @@ final class KeyboardView: NSView {
     }
 
     func begin(at p: CGPoint) {
-        lastInput = CACurrentMediaTime()
+        lastInput = prewarmClock.now()
         trail = [p]
         trailFaded = false
         isSwiping = false
@@ -1724,7 +1724,7 @@ final class KeyboardView: NSView {
     /// 大屏模式：记下光标所在的键（浮起）。
     private var hoverPoint: CGPoint?
     private func updateHover(at p: CGPoint?) {
-        lastInput = CACurrentMediaTime()
+        lastInput = prewarmClock.now()
         hoverPoint = p
         let k = bigScreen.focusOn ? p.flatMap { hoverKeyAt($0) } : nil
         if k != hoverKey { hoverKey = k; syncKeys() }
@@ -1756,7 +1756,7 @@ final class KeyboardView: NSView {
     }
 
     func move(to p: CGPoint) {
-        lastInput = CACurrentMediaTime()
+        lastInput = prewarmClock.now()
         guard let start = downUnit else { return }
         let up = toUnit(p)
         swipeUnits.append(up)
@@ -1805,7 +1805,7 @@ final class KeyboardView: NSView {
     }
 
     func end(at p: CGPoint) {
-        lastInput = CACurrentMediaTime()
+        lastInput = prewarmClock.now()
         defer {
             downUnit = nil
             pressedKey = nil
@@ -1902,6 +1902,16 @@ final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// 提前画图的时钟和定时器（见 KeyboardView.prewarmClock）。测速里换成虚拟时钟的子类。
+class PrewarmClock {
+    func now() -> CFTimeInterval { CACurrentMediaTime() }
+    func after(_ delay: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: f) }
+    /// 没有窗口也照常提前画（测速是离屏的）。
+    var windowless: Bool { false }
+    /// 调度里刚提前画完一张（测速的虚拟时钟按每张约 10 ms 往前走）。
+    func didPrewarm() {}
+}
+
 /// 键盘的一层：不接收鼠标，内容由 paint 画。每次要重画时完整生成一张图交给图层（见 KeyboardView “分层重画”）。
 final class PaintView: NSView {
     private let paint: (NSRect) -> Void
@@ -1972,8 +1982,9 @@ final class PaintView: NSView {
     /// 只在生成图层的图时用；截图（draw）照常整个现画。
     var base: ((CGFloat) -> CGImage?)?
     private(set) var drawingOnBase = false
-    /// 上一次 updateLayer 生成图时铺了底（调试输出用）。
+    /// 上一次 updateLayer 生成图时铺了底（调试输出、测速用）。
     private var usedBase = false
+    var drewOnBase: Bool { usedBase }
 
     /// 按现在的内容生成一张图。
     func render(scale: CGFloat) -> CGImage? {

@@ -1255,6 +1255,43 @@ final class FrameRecorder: NSObject {
     }
 }
 
+/// 测速用的虚拟时钟：时间只在 idle 里往前走，到点的定时器按时间先后执行。提前画图走的是窗口里同一段调度代码
+/// （KeyboardView.scheduleKeysPrewarm：停手 0.3 秒后开始，之后每 0.03 秒一张），只是时钟换成了这个。
+/// 每画一张时钟多走 drawCost（真实窗口里一张约 10 ms）。
+final class BenchClock: PrewarmClock {
+    private(set) var t: CFTimeInterval = 1000
+    private var timers: [(at: CFTimeInterval, seq: Int, f: () -> Void)] = []
+    private var seq = 0
+    private var drawn = 0
+    let drawCost = 0.01
+    override func now() -> CFTimeInterval { t }
+    override func after(_ delay: Double, _ f: @escaping () -> Void) { seq += 1; timers.append((t + delay, seq, f)) }
+    override var windowless: Bool { true }
+    override func didPrewarm() { drawn += 1; t += drawCost }
+
+    /// 空闲 seconds 秒（期间到点的定时器都执行），返回调度里提前画了几张。
+    @discardableResult
+    func idle(_ seconds: Double) -> Int {
+        let end = t + seconds, n0 = drawn
+        while let i = timers.indices.min(by: { (timers[$0].at, timers[$0].seq) < (timers[$1].at, timers[$1].seq) }),
+              timers[i].at <= end + 1e-9 {
+            let e = timers.remove(at: i)
+            t = max(t, e.at)
+            e.f()
+        }
+        t = max(t, end)
+        return drawn - n0
+    }
+
+    /// 空闲到调度自己停下（没有排着的定时器）为止，最多 limit 秒。返回画了几张；到 limit 还没停返回 -1。
+    @discardableResult
+    func idleUntilQuiet(limit: Double = 120) -> Int {
+        let n0 = drawn, end = t + limit
+        while !timers.isEmpty, t < end { idle(0.05) }
+        return timers.isEmpty ? drawn - n0 : -1
+    }
+}
+
 /// `SwipeBoard --bench-draw 输出.json`：离屏测键盘每个操作在主线程上的耗时，并检查有没有漏画。
 /// 宽 2380 pt、1 倍缩放，像素数相当于 MacBook Pro 上默认大小的键盘（约 1070 pt × 2 倍）或 4K 电视上 62% 宽的键盘。
 ///
@@ -1267,10 +1304,13 @@ final class FrameRecorder: NSObject {
 /// - draw_release：滑动松手那一次，加上识别结果回来、候选栏出新候选那一次，取较大的。
 /// - draw_big：大屏模式（浮起、实时首选，含高对比）下鼠标移动、滑动、气泡换字、点键、切换。
 /// - draw_lang_big_max：大屏模式（含高对比）下切换语言：候选栏有候选、光标停在地球键上（浮起），按下和松开地球键，
-///   取最长的一次。之前留出空闲时间（窗口里空闲时会提前画好要用的图），所以这一帧应该不用现画大图。
+///   取最长的一次。之前停手 1 秒（窗口里空闲时会提前画好要用的图），所以这一帧应该不用现画大图。
 /// - release_en / release_zh：松手到出字（候选栏画好）的总耗时：松手那一帧、识别（在后台，但这里计入）、出字和候选栏重画。
 ///   中英文分别连续滑一组固定的词（合成轨迹）。
 /// - draw_full：整块重画（第一次显示、缩放松手，没有缓存时）：顶层和按键底图各画一张。
+/// - draw_prewarm_miss：切换语言、第一次使用这些帧里，没用提前画好的图、现画了大图的帧数（见 targetStep）。
+///   提前画图由窗口里的调度代码在虚拟时钟（BenchClock）下完成。
+/// - release_incomplete：松手到出字的各笔里，没识别完或候选栏没出新候选的笔数。
 /// - draw_stale_px：每个操作之后，把各层图层里的图拼起来，和按现在的状态整块现画的比较，最多有几个像素不同；
 ///   另外把键盘切到每种样子，比较缓存的按键底图和现画的。不是 0 说明有该更新的没更新。
 enum DrawBench {
@@ -1288,6 +1328,12 @@ enum DrawBench {
         PaintView.fallbackScale = 1
         let w = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_DRAW_WIDTH"] ?? "") ?? 2380)
         // 高度取整：位图按整像素分配。
+        // 提前画图用虚拟时钟驱动窗口里的调度代码（见 BenchClock）。
+        let clock = BenchClock()
+        view.prewarmClock = clock
+        // 没用缓存、现画的图（见 targetStep）。
+        var freshRenders: [String] = []
+        view.onFreshRender = { freshRenders.append($0) }
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w).rounded())
         view.commitForBench()
 
@@ -1297,6 +1343,22 @@ enum DrawBench {
             f()
             view.commitForBench()
             return (CACurrentMediaTime() - t) * 1000
+        }
+        /// 要靠提前画好的图的一帧（切换语言、第一次使用）：计时，并检查这一帧没有现画大图。
+        /// 按键底图、浮起的按键小图、放大字母、没有底的顶层都应该用缓存；普通（不浮起）的按键小图很便宜，
+        /// 不提前画，允许现画。现画了不该现画的计入 prewarmMiss（门禁 draw_prewarm_miss 要求为 0）。
+        var prewarmMiss = 0
+        var targetFrames = 0
+        func targetStep(_ name: String, _ f: () -> Void) -> Double {
+            freshRenders = []
+            let ms = step(f)
+            targetFrames += 1
+            let bad = freshRenders.filter { !$0.hasPrefix("按键小图") && $0 != "顶层（铺底）" }
+            if !bad.isEmpty {
+                prewarmMiss += 1
+                if prewarmMiss <= 10 { print("没用提前画好的图：\(name) 现画了 \(bad)") }
+            }
+            return ms
         }
         /// 识别结果回来（在计时内：出字、候选栏重画）。
         func finishRecognition() -> Double {
@@ -1357,8 +1419,8 @@ enum DrawBench {
         for k in 1...10 { _ = step { view.moveForBench(unit: CGPoint(x: sp.x + CGFloat(k) * 0.1, y: sp.y)) }; check("空格滑动") }
         _ = step { view.endForBench(unit: CGPoint(x: sp.x + 1, y: sp.y)) }; check("空格松手")
 
-        // 切换大小写、符号层、语言（窗口里底图在空闲时已提前画好）。
-        view.prewarmKeysForBench(scale: 1)
+        // 切换大小写、符号层、语言（窗口里底图在空闲时已提前画好：这里空闲到调度自己停下）。
+        clock.idleUntilQuiet()
         var toggle: [Double] = []
         for round in 0..<3 {
             for (a, name) in [(KeyAction.shift, "Shift"), (.shift, "Shift"), (.toggleLayer, "符号层"), (.toggleLayer, "字母层"),
@@ -1369,12 +1431,12 @@ enum DrawBench {
                 if round > 0 { toggle.append(ms) }
                 if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil { print(String(format: "  %@ %.2f ms", name, ms)) }
                 if round == 0 { check(name) }
-                view.prewarmKeysForBench(scale: 1)
+                clock.idleUntilQuiet()
             }
         }
 
         // 按键底图的缓存：把键盘依次切到每种样子，比较缓存的图和现画的。
-        view.prewarmKeysForBench(scale: 1)
+        clock.idleUntilQuiet()
         var checkedLooks = 0
         func checkCache(_ name: String) {
             guard let n = view.staleKeysCachePixels() else { return }
@@ -1424,7 +1486,7 @@ enum DrawBench {
             view.bigScreen = o
             view.commitForBench()
             check(contrast ? "换成高对比（浮起的键还在）" : "打开大屏模式")
-            view.prewarmKeysForBench(scale: 1)
+            clock.idleUntilQuiet()
             let tag = contrast ? "高对比" : "大屏"
             // 鼠标划过第二排。
             for c in "asdfghjkl" {
@@ -1480,11 +1542,12 @@ enum DrawBench {
             check("\(tag)：切换语言前的滑动")
             let g = center(.globe)
             for _ in 0..<2 {
-                view.prewarmKeysForBench(scale: 1)
+                // 停手 1 秒（窗口里的调度这段时间能提前画 18 张，切换语言要用的排在最前）。
+                clock.idle(1)
                 _ = step { view.hoverForBench(unit: g) }
-                let down = step { view.beginForBench(units: [g]) }
+                let down = targetStep("\(tag)：按下地球键") { view.beginForBench(units: [g]) }
                 check("\(tag)：按下地球键")
-                let up = step { view.endForBench(unit: g) }
+                let up = targetStep("\(tag)：松开地球键") { view.endForBench(unit: g) }
                 check("\(tag)：切换语言")
                 big += [down, up]
                 langBig += [down, up]
@@ -1531,6 +1594,9 @@ enum DrawBench {
         // 松手到出字（候选栏画好）：松手那一帧 + 识别（窗口里在后台队列，这里在本线程跑，计入）+ 出字、候选栏重画。
         // 中英文各滑一组词，每笔之间不留空闲（和连续滑动一样）。
         var releaseLatency: [String: [Double]] = [:]
+        // 每一笔都要识别完、候选栏出了新候选（不然测的是空跑），做不到的计入 release_incomplete（门禁要求为 0）。
+        var releaseIncomplete = 0
+        var releaseSamples = 0
         for (lang, words) in [("en", ["the", "people", "would", "about", "think", "really", "something", "because", "world", "little",
                                       "thanks", "before", "should", "great", "never", "always"]),
                               ("zh", ["nihao", "women", "zhongguo", "xiexie", "shenme", "keyi", "zhidao", "xianzai"])] {
@@ -1540,14 +1606,26 @@ enum DrawBench {
                 let units = SwipeSynth.path(for: w, noise: 0.2, rng: &rng2)
                 _ = step { view.beginForBench(units: units) }
                 for p in units.dropFirst() { _ = step { view.moveForBench(unit: p) } }
+                let before = controller.candidates
                 let t = CACurrentMediaTime()
                 view.endForBench(unit: units.last!)
                 view.commitForBench()
-                let jobs = recognitions
-                recognitions = []
-                for j in jobs { j.done(j.work()) }
+                // 识别可能在回调里再排一次（焦点变了时用通用词表重跑），排空为止。
+                var ran = 0, empty = 0
+                while !recognitions.isEmpty, ran < 8 {
+                    let jobs = recognitions
+                    recognitions = []
+                    for j in jobs { let r = j.work(); ran += 1; if r.isEmpty { empty += 1 }; j.done(r) }
+                }
                 view.commitForBench()
-                if n > 0 { releaseLatency[lang, default: []].append((CACurrentMediaTime() - t) * 1000) }   // 第一笔预热
+                let ms = (CACurrentMediaTime() - t) * 1000
+                releaseSamples += 1
+                if ran == 0 || empty > 0 || !recognitions.isEmpty || controller.isRecognizing
+                    || controller.candidates.isEmpty || controller.candidates == before {
+                    releaseIncomplete += 1
+                    print("松手到出字（\(lang) \(w)）没有完成：识别 \(ran) 次，空结果 \(empty) 次，候选 \(controller.candidates)")
+                }
+                if n > 0 { releaseLatency[lang, default: []].append(ms) }   // 第一笔预热
             }
             check("松手到出字（\(lang)）")
         }
@@ -1556,8 +1634,8 @@ enum DrawBench {
         var full: [Double] = []
         for _ in 0..<5 { full.append(view.fullRenderForBench()) }
 
-        // 第一次使用（放在整块重画之后，不改变前面各项的测量条件）：收起再显示键盘（缓存全清），空闲一会儿（窗口里空闲时提前画图：按窗口里的节奏，这段时间能画几张
-        // 算几张，见 KeyboardView.idleForBench），然后第一次做某个操作，取最长的一帧。
+        // 第一次使用（放在整块重画之后，不改变前面各项的测量条件）：收起再显示键盘（缓存全清），空闲一会儿（窗口里的提前画图调度在虚拟时钟下跑，
+        // 见 BenchClock），然后第一次做某个操作，取最长的一帧。
         // - draw_first_toggle_max：空闲 1 秒后，符号层来回、Shift 两次、切换语言来回（光标先移到键上，大屏模式会浮起），
         //   每两次之间空闲 0.3 秒，切换语言后 0.8 秒（--probe-frames 的节奏）。普通、大屏、高对比三种。
         // - draw_first_hover_max：大屏模式（含高对比）空闲 4 秒后，鼠标划过字母层除数字行以外的每个键，再点每个字母
@@ -1566,10 +1644,10 @@ enum DrawBench {
         var firstHover: [Double] = []
         var topBaseMismatch = 0
         let verbose = ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil
-        func tapKey(_ k: CGPoint, _ out: inout [Double]) {
-            out.append(step { view.hoverForBench(unit: k) })
-            out.append(step { view.beginForBench(units: [k]) })
-            out.append(step { view.endForBench(unit: k) })
+        func tapKey(_ k: CGPoint, _ name: String, _ out: inout [Double]) {
+            out.append(targetStep("\(name)：移到键上") { view.hoverForBench(unit: k) })
+            out.append(targetStep("\(name)：按下") { view.beginForBench(units: [k]) })
+            out.append(targetStep("\(name)：松开") { view.endForBench(unit: k) })
         }
         for mode in ["普通", "大屏", "高对比"] {
             var o = BigScreenOptions()
@@ -1580,16 +1658,16 @@ enum DrawBench {
             if controller.shift != .off { press(.shift, Date().addingTimeInterval(-4)) }
             view.reshowForBench()
             view.commitForBench()
-            var drawn = view.idleForBench(seconds: 1)
+            var drawn = clock.idle(1)
             for (a, idle) in [(KeyAction.toggleLayer, 0.3), (.toggleLayer, 0.3), (.shift, 0.3), (.shift, 0.3), (.globe, 0.8), (.globe, 0.8)] {
                 // 两次 Shift 隔开 0.4 秒以上（不然是双击、大写锁定）。忙等而不是 sleep：sleep 时 CPU 降频，
                 // 下一步会比测速里其他步骤慢好几倍（实测 0.7 → 4.5 ms），数字没法比。
                 if a == .shift, controller.shift == .once { let t = CACurrentMediaTime(); while CACurrentMediaTime() - t < 0.45 {} }
                 let n = firstToggle.count
-                tapKey(center(a), &firstToggle)
+                tapKey(center(a), "第一次使用（\(mode)）\(a)", &firstToggle)
                 check("第一次使用（\(mode)）：\(a)")
                 if verbose { print(String(format: "  第一次 %@ %@：移到键上 %.2f / 按下 %.2f / 松开 %.2f ms", mode, "\(a)", firstToggle[n], firstToggle[n + 1], firstToggle[n + 2])) }
-                drawn += view.idleForBench(seconds: idle)
+                drawn += clock.idle(idle)
             }
             if controller.shift != .off { press(.shift, Date().addingTimeInterval(-5)) }
             if controller.shift != .off { press(.shift, Date().addingTimeInterval(-4)) }
@@ -1599,13 +1677,13 @@ enum DrawBench {
             guard mode != "普通" else { continue }
             view.reshowForBench()
             view.commitForBench()
-            let pre = view.idleForBench(seconds: 4)
+            let pre = clock.idle(4)
             let letters = KeyboardLayout.keys(for: .letters).filter { !$0.label.allSatisfy(\.isNumber) }
-            for k in letters { firstHover.append(step { view.hoverForBench(unit: k.center) }) }
+            for k in letters { firstHover.append(targetStep("第一次使用（\(mode)）：划过 \(k.label)") { view.hoverForBench(unit: k.center) }) }
             check("第一次使用（\(mode)）：鼠标划过每个键")
             for k in letters where k.isLetter {
-                firstHover.append(step { view.beginForBench(units: [k.center]) })
-                firstHover.append(step { view.endForBench(unit: k.center) })
+                firstHover.append(targetStep("第一次使用（\(mode)）：按下 \(k.label)") { view.beginForBench(units: [k.center]) })
+                firstHover.append(targetStep("第一次使用（\(mode)）：松开 \(k.label)") { view.endForBench(unit: k.center) })
             }
             check("第一次使用（\(mode)）：点每个字符键")
             let c = view.cacheBytesForBench
@@ -1619,6 +1697,8 @@ enum DrawBench {
         if topBaseMismatch > 0 { stale = max(stale, topBaseMismatch); staleAt = "顶层铺底和整个现画不一样" }
 
 
+        print("要靠提前画好的图的 \(targetFrames) 帧里，\(prewarmMiss) 帧现画了大图；松手到出字 \(releaseSamples) 笔里 \(releaseIncomplete) 笔没完成")
+
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
@@ -1628,6 +1708,9 @@ enum DrawBench {
             "draw_first_toggle_max_ms": firstToggle.max() ?? -1, "draw_first_hover_max_ms": firstHover.max() ?? -1,
             "release_en_p50_ms": q(releaseLatency["en"] ?? [-1], 0.5), "release_en_p95_ms": q(releaseLatency["en"] ?? [-1], 0.95),
             "release_zh_p50_ms": q(releaseLatency["zh"] ?? [-1], 0.5), "release_zh_p95_ms": q(releaseLatency["zh"] ?? [-1], 0.95),
+            // 一帧都没检查到（或一笔都没测）算测量失败。
+            "draw_prewarm_miss": targetFrames > 0 ? Double(prewarmMiss) : -1,
+            "release_incomplete": releaseSamples > 0 ? Double(releaseIncomplete) : -1,
         ]
         print(out)
         if stale > 0 { print("漏画最多的一步：\(staleAt)") }
