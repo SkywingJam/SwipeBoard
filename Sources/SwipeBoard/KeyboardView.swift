@@ -68,6 +68,9 @@ final class KeyboardView: NSView {
                 redrawAll()
             }
             syncKeys()
+            // 浮起、放大字母这些选项决定预画哪些图（prewarmKeyTiles）。主题、字号没变时不会重画任何一层，
+            // 也就没人重新排预画：比如关掉放大字母等预画停下后再打开，第一次点键只能现画。
+            scheduleKeysPrewarm()
         }
     }
 
@@ -195,12 +198,12 @@ final class KeyboardView: NSView {
     // 按键底图按样子缓存，其他常用样子在空闲时提前画好（见上面“分层重画”）。
     private var keysCache: [KeysLook: CGImage] = [:]
     private var prewarmScheduled = false
-    /// 停止操作（按下、拖动、松开、鼠标移动）多久之后开始提前画图，之后每两张之间留多久（让鼠标事件插得进来）。
+    /// 停止操作（按下、拖动、松开、鼠标移动，拖动或缩放窗口结束）多久之后开始提前画图，之后每两张之间留多久（让鼠标事件插得进来）。
     /// 以前每 0.3 秒才画一张，刚显示键盘、刚切换样子后一两秒内要用的图常常还没画好
     /// （2026-11-28 真实窗口：第一次切到符号层现画底图 10 ms，掉 1–2 帧）。
     static let prewarmDelay = 0.3
     static let prewarmGap = 0.03
-    /// 上一次鼠标事件（按下、拖动、松开、移动）的时间（prewarmClock 的时间）。
+    /// 上一次鼠标事件（按下、拖动、松开、移动）或开始、结束拖动窗口的时间（prewarmClock 的时间）。
     private var lastInput: CFTimeInterval = 0
     /// 提前画图用的时钟和定时器。窗口里是系统时钟和主线程的 asyncAfter；测速（--bench-draw）换成虚拟时钟，
     /// 走同一套调度代码（scheduleKeysPrewarm），这样调度坏了测速也会报出来。
@@ -214,6 +217,8 @@ final class KeyboardView: NSView {
     private var prewarmGen = 0
 
     /// 空闲时把接下来可能要用的图画好（见 prewarmNext），一次画一张；正在操作时往后推。
+    /// 按着键盘、拖动或缩放窗口时都不画：图在主线程画，会和鼠标事件抢；缩放时尺寸一变，画好的也作废。
+    /// 拖动窗口的事件不经过 begin / move / end，靠 windowDrag 判断，结束时（windowDrag 的 didSet）重新计空闲时间。
     private func scheduleKeysPrewarm(after delay: Double = KeyboardView.prewarmDelay) {
         guard !prewarmScheduled else { return }
         prewarmScheduled = true
@@ -222,7 +227,7 @@ final class KeyboardView: NSView {
             self.prewarmScheduled = false
             guard self.window?.isVisible == true || self.prewarmClock.windowless else { return }
             let idle = self.prewarmClock.now() - self.lastInput
-            if self.downUnit != nil { self.scheduleKeysPrewarm(); return }
+            if self.downUnit != nil || self.windowDrag != nil { self.scheduleKeysPrewarm(); return }
             if idle < Self.prewarmDelay { self.scheduleKeysPrewarm(after: max(Self.prewarmGap, Self.prewarmDelay - idle)); return }
             if self.prewarmNext() {
                 self.prewarmClock.didPrewarm()
@@ -476,6 +481,34 @@ final class KeyboardView: NSView {
         for v in [topView, keysView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
+    /// 测速用：把各层都标成要重画（窗口换到倍数不同的屏幕时 AppKit 会这样做）。
+    func markAllDirtyForBench() {
+        for v in [topView, keysView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
+    }
+
+    /// 测速用：各层图层里的图和这一层现在需要的像素尺寸、倍数不一样的，返回说明。
+    /// checkGrid 为 true 时还检查图层范围落在当前倍数的整像素上（不然图被拉伸）。
+    func layerSizeMismatchForBench(checkGrid: Bool) -> [String] {
+        let s = keysView.scale
+        var views: [PaintView] = [topView, keysView] + tilesView.subviews.compactMap { $0 as? PaintView }
+        if !popupView.isHidden { views.append(popupView) }
+        if !bubbleView.isHidden { views.append(bubbleView) }
+        var bad: [String] = []
+        for v in views {
+            let f = v.frame
+            guard let c = v.layer?.contents else { bad.append("\(v.name) 没有图"); continue }
+            let img = c as! CGImage
+            let w = PaintView.pixels(f.width, s), h = PaintView.pixels(f.height, s)
+            if img.width != w || img.height != h || v.layer?.contentsScale != s {
+                bad.append("\(v.name) 的图 \(img.width)×\(img.height)（倍数 \(v.layer?.contentsScale ?? 0)），应为 \(w)×\(h)（倍数 \(s)）")
+            }
+            if checkGrid, [f.minX, f.minY, f.width, f.height].contains(where: { abs($0 * s - ($0 * s).rounded()) > 1e-6 }) {
+                bad.append("\(v.name) 的范围 \(f) 不在 \(s) 倍的整像素上")
+            }
+        }
+        return bad
+    }
+
     /// 测速用：整块重画（第一次显示、缩放松手，没有缓存时）的耗时，毫秒。
     func fullRenderForBench() -> Double {
         let t = CACurrentMediaTime()
@@ -530,8 +563,9 @@ final class KeyboardView: NSView {
         return n
     }
 
-    /// 收起键盘时：释放缓存的图和各层正在显示的图（大屏上每张十几 MB）。再显示前调用 prepareToShow。
+    /// 收起键盘时：取消正在进行的手势，释放缓存的图和各层正在显示的图（大屏上每张十几 MB）。再显示前调用 prepareToShow。
     func releaseForHide() {
+        cancelGesture()
         releaseCaches()
         for v in [topView, keysView, popupView, bubbleView] { v.layer?.contents = nil }
         for (_, t) in tiles { t.view.removeFromSuperview() }
@@ -539,6 +573,34 @@ final class KeyboardView: NSView {
         setBubble(nil)
         hoverKey = nil
         hoverButton = nil
+    }
+
+    /// 收起时还按着键盘（滑动、删词、移动光标、拖动窗口、按着隐藏按钮）：之后视图可能收不到松手，
+    /// 不取消的话 downUnit 一直留着，重新显示后空闲预画一直往后推，按下的键、放大字母也还在。
+    /// 和松手取消一样不出字：滑动不交给识别，点击不出字；删词和滑回 0 一样取消选区（不删），移动光标已经移了的不动。
+    /// 迟到的实时首选结果（strokeSerial 对不上）不再显示；之后才收到的松手（end 看 downUnit）什么都不做。
+    private func cancelGesture() {
+        if downUnit != nil {
+            if deleteMode, deleteCount > 0 { controller.previewDelete(0) }
+            trail = []
+            trailFaded = false
+        }
+        downUnit = nil
+        pressedKey = nil
+        isSwiping = false
+        swipeUnits = []
+        swipeTimes = []
+        cursorMode = false
+        deleteMode = false
+        deleteCount = 0
+        if deletePreview != nil { deletePreview = nil }
+        strokeSerial += 1
+        hidePressed = false
+        // 缩放中收起：和松手一样收尾（窗口设成最终大小、去掉快照）。移动由系统拖动，松手后 nativeMove 自己收尾。
+        if windowDrag == .resize {
+            (window as? KeyboardPanel)?.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+        }
+        if windowDrag != nil { windowDrag = nil }
     }
 
     /// 显示前整块重画（收起时清掉了各层的图）。
@@ -834,6 +896,25 @@ final class KeyboardView: NSView {
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         if bounds.size != oldSize { releaseCaches() }
+        layoutLayers()
+    }
+
+    /// 上次排版（layoutLayers）时窗口的像素倍数和色彩空间。
+    private var laidOutBacking: (scale: CGFloat, colorSpace: NSColorSpace?)?
+
+    /// 窗口换到像素倍数或色彩空间不同的屏幕（如从 2 倍屏拖到 1 倍屏）：各层范围是按旧倍数对齐到整像素的，
+    /// 缓存的图也是按旧倍数、旧色彩空间画的，全部重新排版、作废。不然弹出图层（updatePopup 只看键、样子、主题、字号）
+    /// 还用旧范围，取到的新倍数的图差一个像素；按键小图层的缓存键还是旧倍数的，会拿旧倍数的大图。
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let old = laidOutBacking, old.scale != keysView.scale || old.colorSpace != window?.colorSpace else { return }
+        releaseCaches()
+        layoutLayers()
+    }
+
+    /// 按现在的尺寸和像素倍数摆好各层，整块重画。
+    private func layoutLayers() {
+        laidOutBacking = (keysView.scale, window?.colorSpace)
         let radius = unit * Self.windowRadiusUnits
         glass.frame = bounds
         glass.maskImage = Self.roundedMask(radius: radius)
@@ -850,6 +931,8 @@ final class KeyboardView: NSView {
         trailView.lineWidth = trailWidth
         for (_, t) in tiles { t.view.removeFromSuperview() }
         tiles = [:]
+        // 气泡的范围也按像素倍数对齐（setBubble 重新算）。
+        if bubbleText != nil { setBubble(bubbleText) }
         redrawAll()
     }
 
@@ -959,7 +1042,8 @@ final class KeyboardView: NSView {
     var onHide: (() -> Void)?
 
     private enum WindowDrag { case move, resize }
-    private var windowDrag: WindowDrag?
+    /// 开始、结束拖动窗口都算一次操作：空闲预画从结束拖动时重新计时（见 scheduleKeysPrewarm）。
+    private var windowDrag: WindowDrag? { didSet { lastInput = prewarmClock.now() } }
 
     /// 键盘坐标 → 发 CGEvent 用的全局坐标（原点在主屏左上角）。探针用。
     func eventPoint(forUnit u: CGPoint) -> CGPoint? {
@@ -1984,7 +2068,7 @@ class PrewarmClock {
 /// 键盘的一层：不接收鼠标，内容由 paint 画。每次要重画时完整生成一张图交给图层（见 KeyboardView “分层重画”）。
 final class PaintView: NSView {
     private let paint: (NSRect) -> Void
-    /// 有现成的图就直接用（按键底图按样子缓存）。参数是缩放倍数。
+    /// 有现成的图就直接用（按键底图按样子缓存）。参数是缩放倍数。尺寸和这一层现在需要的不一样时不用（见 updateLayer）。
     var cachedImage: ((CGFloat) -> CGImage?)?
     /// 现画了一张图之后调用（存进缓存）。
     var didRender: ((CGImage) -> Void)?
@@ -2031,7 +2115,8 @@ final class PaintView: NSView {
         var cached = false
         let img: CGImage?
         usedBase = false
-        if let c = cachedImage?(s) {
+        // 缓存的图要和这次需要的像素尺寸一样（倍数变了、范围变了时缓存键可能没跟上），不一样当作没有。
+        if let c = cachedImage?(s), c.width == Self.pixels(bounds.width, s), c.height == Self.pixels(bounds.height, s) {
             img = c; cached = true
         } else {
             img = render(scale: s)
