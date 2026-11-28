@@ -1,6 +1,6 @@
 # 状态
 
-更新于 2026-11-29 下午（界面、大屏模式、设置窗口、语音输入做完后）。只写现在的情况；旧版本见 [archive/status-2026-11-28.md](archive/status-2026-11-28.md)（按时间的开发记录）和 [archive/status-2026-11-28-evening.md](archive/status-2026-11-28-evening.md)（本次整理前）。
+更新于 2026-11-28 晚（扁平按键、跟着输入框、学习用词、开放词表、下一个词推荐、Wispr Flow 做完后）。只写现在的情况；旧版本见 [archive/status-2026-11-28.md](archive/status-2026-11-28.md)（按时间的开发记录）和 [archive/status-2026-11-28-evening.md](archive/status-2026-11-28-evening.md)（本次整理前）。
 
 发布：`v0.1.0` 预发布版（2026-11-28，Apple 芯片，自签名、没有公证），仓库暂时私有。
 
@@ -112,4 +112,4 @@
 - [ ] 跟着输入框：打字换行后光标走到键盘下面时跟着挪（现在只在焦点换元素时挪）；Safari 网页、微信、Telegram 等还没测；VS Code 的屏幕阅读器提示要不要绕开。
 - [ ] 触控板直接对应键盘模式（见 [plan.md](plan.md)）。
 - [ ] 语言键的最终形式。
-- [ ] 语音输入键：macOS 听写、Handy 已做，待用户在场实测（见 [voice-input.md](voice-input.md)“实现时要验证的”）；Wispr Flow 暂不做。
+- [ ] 语音输入：macOS 听写、Wispr Flow 已实测能用；Handy 通过按钮触发、中文模式、浏览器里还没实测（见 [voice-input.md](voice-input.md)“实现时要验证的”）。
