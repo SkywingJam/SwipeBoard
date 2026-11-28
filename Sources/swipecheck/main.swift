@@ -116,6 +116,26 @@ if CommandLine.arguments.contains("--perf") {
     try runPerf(jsonPath: json)
     exit(0)
 }
+// --pack 输入.txt 输出.bin：生成 App 包里的紧凑格式（scripts/build-app.sh 调用），并检查读回来和文本一样。
+// 文件名以 bigrams 开头的按二元组打包，其他按词表。
+if let i = CommandLine.arguments.firstIndex(of: "--pack") {
+    let args = CommandLine.arguments
+    guard i + 2 < args.count else { print("用法：swipecheck --pack 输入.txt 输出.bin"); exit(2) }
+    let src = URL(fileURLWithPath: args[i + 1]), dst = URL(fileURLWithPath: args[i + 2])
+    let text = try String(contentsOf: src, encoding: .utf8)
+    let data: Data
+    let mismatch: Int
+    if src.lastPathComponent.hasPrefix("bigrams") {
+        data = try PackedBigrams.pack(text: text)
+        mismatch = try bigramMismatch(PackedBigrams.unpack(data), Lexicon.loadBigrams(from: src))
+    } else {
+        data = try PackedLexicon.pack(text: text)
+        mismatch = try lexiconMismatch(PackedLexicon.unpack(data), Lexicon.loadEntries(from: src))
+    }
+    guard mismatch == 0 else { print("打包后读回来和文本不一样：\(mismatch) 处"); exit(1) }
+    try data.write(to: dst)
+    exit(0)
+}
 // --learn-replay [--pairs] [--context] [--trace 答案] <文件或目录>...
 if let i = CommandLine.arguments.firstIndex(of: "--learn-replay") {
     var paths: [String] = []

@@ -129,4 +129,4 @@ The project documents are in Chinese.
 
 ## License
 
-The source code is released under the [MIT License](LICENSE). The word lists in `Resources/` are derived from the data above and are distributed under CC BY-SA 4.0; see [Resources/LICENSE.md](Resources/LICENSE.md).
+The source code is released under the [MIT License](LICENSE). The word lists in `Resources/` are derived from the data above and are distributed under CC BY-SA 4.0; see [Resources/LICENSE.md](Resources/LICENSE.md). The app bundle carries compact `.bin` encodings of these files (same data, same license), generated at build time.

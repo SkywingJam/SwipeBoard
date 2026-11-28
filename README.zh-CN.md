@@ -127,4 +127,4 @@ scripts/build-app.sh --open
 
 ## 许可证
 
-源代码使用 [MIT 许可证](LICENSE)。`Resources/` 里的词表由上面的数据整理而来，按 CC BY-SA 4.0 发布，见 [Resources/LICENSE.md](Resources/LICENSE.md)。
+源代码使用 [MIT 许可证](LICENSE)。`Resources/` 里的词表由上面的数据整理而来，按 CC BY-SA 4.0 发布，见 [Resources/LICENSE.md](Resources/LICENSE.md)。App 包里放的是打包时由它们生成的紧凑格式（`.bin`，数据和许可都一样）。

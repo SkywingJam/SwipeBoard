@@ -8,7 +8,9 @@ public enum Lexicon {
     }
 
     /// 带提示列的版本。拼音词表的提示是对应的常用汉字词，显示在候选栏里帮助辨认。
+    /// App 包里是打包时生成的紧凑格式（PackedLexicon，扩展名 .bin），结果一样。
     public static func loadEntries(from url: URL) throws -> [(word: String, count: Double, hint: String?)] {
+        if url.pathExtension == "bin" { return try PackedLexicon.unpack(Data(contentsOf: url)) }
         let text = try String(contentsOf: url, encoding: .utf8)
         var out: [(word: String, count: Double, hint: String?)] = []
         for line in text.split(separator: "\n") {
@@ -19,8 +21,9 @@ public enum Lexicon {
         return out
     }
 
-    /// 读“词1 词2<TAB>次数”格式的二元组表。
+    /// 读“词1 词2<TAB>次数”格式的二元组表；App 包里是打包时生成的紧凑格式（PackedBigrams），结果一样。
     public static func loadBigrams(from url: URL) throws -> [(String, String, Double)] {
+        if url.pathExtension == "bin" { return try PackedBigrams.unpack(Data(contentsOf: url)) }
         let text = try String(contentsOf: url, encoding: .utf8)
         var out: [(String, String, Double)] = []
         for line in text.split(separator: "\n") {
@@ -36,9 +39,10 @@ public enum Lexicon {
     /// 英文词表。
     public static func defaultURL() -> URL? { url(named: "words-en") }
 
-    /// 找词表：先找 App 包里的，再找源码仓库里的（`swift run` 开发时）。
+    /// 找词表：先找 App 包里的（文本，或打包时生成的紧凑格式 .bin），再找源码仓库里的（`swift run` 开发时）。
     public static func url(named name: String) -> URL? {
         if let url = Bundle.main.url(forResource: name, withExtension: "txt") { return url }
+        if let url = Bundle.main.url(forResource: name, withExtension: "bin") { return url }
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Resources/\(name).txt")

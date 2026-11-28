@@ -5,11 +5,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 swift build -c release --product SwipeBoard
+# swipecheck 用来把二元组打包成紧凑格式。
+swift build -c release --product swipecheck
 APP=build/SwipeBoard.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/SwipeBoard "$APP/Contents/MacOS/SwipeBoard"
-cp Resources/words-en.txt Resources/pinyin-zh.txt Resources/bigrams-en.txt "$APP/Contents/Resources/"
+# 去掉本地符号表（1.9 MB → 1.1 MB），要在签名之前。
+strip -x "$APP/Contents/MacOS/SwipeBoard"
+# 词表和二元组从 Resources/*.txt（源头）生成紧凑格式（8.3 MB → 3.0 MB，读入快很多，见 Sources/SwipeCore/PackedData.swift），
+# 读回来和文本逐条比对，不一致就失败。
+for name in words-en pinyin-zh bigrams-en; do
+  .build/release/swipecheck --pack "Resources/$name.txt" "$APP/Contents/Resources/$name.bin"
+done
+cp Resources/LICENSE.md "$APP/Contents/Resources/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

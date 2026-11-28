@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         let languages = Self.loadLanguages()
         guard !languages.isEmpty else {
             let alert = NSAlert()
-            alert.messageText = tr("找不到英文词表 words-en.txt", "English word list words-en.txt is missing")
+            alert.messageText = tr("找不到英文词表 words-en", "English word list words-en is missing")
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -1237,11 +1237,17 @@ final class FrameRecorder: NSObject {
 /// - draw_toggle：切换大小写、符号层、语言后松开的那一次（按键底图已提前画好）。
 /// - draw_release：滑动松手那一次，加上识别结果回来、候选栏出新候选那一次，取较大的。
 /// - draw_big：大屏模式（浮起、实时首选，含高对比）下鼠标移动、滑动、气泡换字、点键、切换。
+/// - draw_lang_big_max：大屏模式（含高对比）下切换语言：候选栏有候选、光标停在地球键上（浮起），按下和松开地球键，
+///   取最长的一次。之前留出空闲时间（窗口里空闲时会提前画好要用的图），所以这一帧应该不用现画大图。
+/// - release_en / release_zh：松手到出字（候选栏画好）的总耗时：松手那一帧、识别（在后台，但这里计入）、出字和候选栏重画。
+///   中英文分别连续滑一组固定的词（合成轨迹）。
 /// - draw_full：整块重画（第一次显示、缩放松手，没有缓存时）：顶层和按键底图各画一张。
 /// - draw_stale_px：每个操作之后，把各层图层里的图拼起来，和按现在的状态整块现画的比较，最多有几个像素不同；
 ///   另外把键盘切到每种样子，比较缓存的按键底图和现画的。不是 0 说明有该更新的没更新。
 enum DrawBench {
     static func run(path: String) -> Int32 {
+        // 按行输出：BENCH_VERBOSE 的输出和 SWIPEBOARD_SLOWDRAW 写到标准错误的每层耗时按时间顺序交错。
+        setvbuf(stdout, nil, _IOLBF, 0)
         let langs = AppDelegate.loadLanguages()
         // 要有两种语言，切换语言、另一种语言的底图缓存才检查得到（没启用系统拼音时会只有英文）。
         guard langs.count >= 2 else { print("测速需要中英两种语言（系统“拼音 - 简体”没启用？）"); return 1 }
@@ -1378,6 +1384,7 @@ enum DrawBench {
             return total
         }
         var big: [Double] = []
+        var langBig: [Double] = []
         var bubbleTexts: Set<String> = []
         var popupShown = 0
         for contrast in [false, true] {
@@ -1433,6 +1440,27 @@ enum DrawBench {
                 big.append(step { view.endForBench(unit: k) })
                 check("\(tag)：切换")
             }
+            // 切换语言：先滑一个词（候选栏有候选，切换后要清空），空闲一会儿（窗口里空闲时提前画图），
+            // 光标停在地球键上（浮起），按下、松开；再空闲一会儿，切回来。
+            let wordPath = SwipeSynth.path(for: "people", noise: 0.2, rng: &rng)
+            _ = step { view.beginForBench(units: wordPath) }
+            for p in wordPath.dropFirst() { _ = step { view.moveForBench(unit: p) } }
+            _ = step { view.endForBench(unit: wordPath.last!) }
+            _ = finishPreviews()
+            _ = finishRecognition()
+            check("\(tag)：切换语言前的滑动")
+            let g = center(.globe)
+            for _ in 0..<2 {
+                view.prewarmKeysForBench(scale: 1)
+                _ = step { view.hoverForBench(unit: g) }
+                let down = step { view.beginForBench(units: [g]) }
+                check("\(tag)：按下地球键")
+                let up = step { view.endForBench(unit: g) }
+                check("\(tag)：切换语言")
+                big += [down, up]
+                langBig += [down, up]
+                if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil { print(String(format: "  %@ 地球键 按下 %.2f / 松开 %.2f ms", tag, down, up)) }
+            }
         }
         // 浮起的键和气泡都在时换字号。
         if let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == "g" }) {
@@ -1471,6 +1499,31 @@ enum DrawBench {
             if !ok { stale = max(stale, 1); staleAt = "可用区域 \(vf.size) 选 \(Int(width * 100))%：键盘 \(f) 超出或比例不对" }
         }
 
+        // 松手到出字（候选栏画好）：松手那一帧 + 识别（窗口里在后台队列，这里在本线程跑，计入）+ 出字、候选栏重画。
+        // 中英文各滑一组词，每笔之间不留空闲（和连续滑动一样）。
+        var releaseLatency: [String: [Double]] = [:]
+        for (lang, words) in [("en", ["the", "people", "would", "about", "think", "really", "something", "because", "world", "little",
+                                      "thanks", "before", "should", "great", "never", "always"]),
+                              ("zh", ["nihao", "women", "zhongguo", "xiexie", "shenme", "keyi", "zhidao", "xianzai"])] {
+            while controller.language.kind != (lang == "en" ? .english : .pinyin) { press(.globe) }
+            var rng2 = SeededRandom(seed: 17)
+            for (n, w) in words.enumerated() {
+                let units = SwipeSynth.path(for: w, noise: 0.2, rng: &rng2)
+                _ = step { view.beginForBench(units: units) }
+                for p in units.dropFirst() { _ = step { view.moveForBench(unit: p) } }
+                let t = CACurrentMediaTime()
+                view.endForBench(unit: units.last!)
+                view.commitForBench()
+                let jobs = recognitions
+                recognitions = []
+                for j in jobs { j.done(j.work()) }
+                view.commitForBench()
+                if n > 0 { releaseLatency[lang, default: []].append((CACurrentMediaTime() - t) * 1000) }   // 第一笔预热
+            }
+            check("松手到出字（\(lang)）")
+        }
+        if controller.language.kind != .english { press(.globe) }
+
         var full: [Double] = []
         for _ in 0..<5 { full.append(view.fullRenderForBench()) }
 
@@ -1479,6 +1532,9 @@ enum DrawBench {
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
             "draw_tap_p95_ms": q(tap, 0.95), "draw_toggle_p95_ms": q(toggle, 0.95), "draw_release_p95_ms": q(release, 0.95),
             "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
+            "draw_lang_big_max_ms": langBig.max() ?? -1,
+            "release_en_p50_ms": q(releaseLatency["en"] ?? [-1], 0.5), "release_en_p95_ms": q(releaseLatency["en"] ?? [-1], 0.95),
+            "release_zh_p50_ms": q(releaseLatency["zh"] ?? [-1], 0.5), "release_zh_p95_ms": q(releaseLatency["zh"] ?? [-1], 0.95),
         ]
         print(out)
         if stale > 0 { print("漏画最多的一步：\(staleAt)") }
