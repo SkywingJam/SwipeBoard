@@ -21,6 +21,7 @@ A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or thr
   - `⌃⌥Space`, a four-finger tap on the trackpad, the menu bar icon, or the ⌄ button at the keyboard's top-left (hide only).
   - Drag the keyboard past the left or right edge of the screen, or flick it sideways, to tuck it into a small edge icon; click the icon to bring it back.
   - Hides automatically while the front app is full screen (e.g. watching a video) and comes back afterwards.
+  - Optional *Follow the text field* (Settings): clicking into a text field shows the keyboard right next to it without covering it.
 - **Size and position**: drag the top bar to move; drag the top-right grip to resize (the grip follows the pointer). Size presets from 25% to 80% of the screen width are in the menu. Stored as a fraction of the screen, so it carries over to a TV.
 - **Settings window**: general options, big-screen mode, permissions and data in one place; on first run it explains and requests the Accessibility permission.
 - **Interface language**: English or Chinese, following the system language.

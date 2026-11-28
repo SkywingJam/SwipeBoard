@@ -26,6 +26,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             apply()
         }
     }
+    /// 跟着输入框（设置里打开，默认关）：点进文本框时自动弹出键盘，放到光标附近。
+    var followFocus: Bool {
+        get { UserDefaults.standard.bool(forKey: "followFocus") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "followFocus")
+            focusFollower.enabled = newValue
+            if panel.isVisible { panel.placeOnCurrentScreen() }
+        }
+    }
+    private let focusFollower = FocusFollower()
     private(set) var gestureAvailable = false
     private let dictation = Dictation()
     private var noticeSerial = 0
@@ -149,6 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             self.apply()
         }
         fullscreen.start()
+        focusFollower.onFocus = { [weak self] _ in self?.focusMoved() }
+        focusFollower.enabled = followFocus
         setUpStatusItem()
 
         // 没有辅助功能权限（第一次运行）：打开设置窗口，权限放在最上面，说明用途、点按钮再弹系统授权。
@@ -439,6 +451,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 }
             }
         }
+        // 调试：--probe-focus <文件> 启动后（PROBE_DELAY 秒，默认 2）读前台 App 获得焦点的输入框和光标位置，写进文件，
+        // 并在屏幕上把读到的位置画出来（红框是输入框，蓝框是光标）3 秒，方便截图对照；画好后写标记文件 <文件>.mark。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-focus"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            let delay = Double(ProcessInfo.processInfo.environment["PROBE_DELAY"] ?? "") ?? 2
+            if let front = NSWorkspace.shared.frontmostApplication { FocusReader.enableAccessibility(for: front) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                let front = NSWorkspace.shared.frontmostApplication
+                var text = "前台：\(front?.localizedName ?? "?") \(front?.bundleIdentifier ?? "")\n"
+                var marks: [NSWindow] = []
+                if let front, let f = FocusReader.focused(pid: front.processIdentifier) {
+                    text += "角色 \(f.role)，可输入 \(f.editable)\n输入框 \(f.field.map { NSStringFromRect($0) } ?? "读不到")\n光标 \(f.caret.map { NSStringFromRect($0) } ?? "读不到")\n"
+                    for (r, c) in [(f.field, NSColor.systemRed), (f.caret, NSColor.systemBlue)] {
+                        guard let r else { continue }
+                        let w = NSWindow(contentRect: r.insetBy(dx: -3, dy: -3), styleMask: .borderless, backing: .buffered, defer: false)
+                        w.isOpaque = false; w.backgroundColor = .clear; w.level = .statusBar; w.ignoresMouseEvents = true
+                        let v = NSView(); v.wantsLayer = true
+                        v.layer?.borderColor = c.cgColor; v.layer?.borderWidth = 3
+                        w.contentView = v; w.orderFrontRegardless(); marks.append(w)
+                    }
+                } else {
+                    text += "读不到获得焦点的元素\n"
+                }
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { FileManager.default.createFile(atPath: out + ".mark", contents: nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { _ = marks; NSApp.terminate(nil) }
+            }
+        }
         // 调试：--probe-dictation-menu <文件> 启动 2 秒后，在前台 App 的菜单里找“开始听写”，写下找到的菜单项（不按，不开麦克风）。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-dictation-menu"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]
@@ -649,6 +689,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         apply()
     }
 
+    /// 跟着输入框：焦点换到新的输入框。键盘隐藏着就弹出来，显示着就挪过去；收起成小图标、全屏藏起来时不动。
+    private func focusMoved() {
+        // 读不到该躲开的位置（如 Chrome 报的整个网页区域）：不弹出也不挪，免得键盘跳回平常的位置再跳回来。
+        guard followFocus, !suppressedByFullscreen, let f = focusFollower.current,
+              f.target(in: (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero) != nil else { return }
+        controller.breakContext()
+        switch mode {
+        case .hidden: mode = .shown; apply()
+        case .shown: if let f = focusFollower.current { panel.placeNear(f) }
+        case .docked: break
+        }
+        // 调试：SWIPEBOARD_FOCUSLOG=文件 记下每次焦点变化后键盘的位置，和有没有盖住光标 / 输入框。
+        if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_FOCUSLOG"], let f = focusFollower.current {
+            let t = f.target(in: panel.screen?.visibleFrame ?? .zero)
+            let line = "\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") \(f.role) 光标 \(f.caret.map { NSStringFromRect($0) } ?? "-") "
+                + "输入框 \(f.field.map { NSStringFromRect($0) } ?? "-") 键盘 \(NSStringFromRect(panel.frame)) 可见 \(panel.isVisible) "
+                + "盖住 \(t.map { panel.frame.intersects($0) } ?? false)\n"
+            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+            else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
+        }
+    }
+
     /// 按 mode 和全屏状态决定键盘、小图标显示哪个。
     private func apply() {
         let wantKeyboard = mode == .shown && !suppressedByFullscreen
@@ -658,6 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             switchInputSource(to: controller.language.kind)
             panel.keyboardView.prepareToShow()
             panel.placeOnCurrentScreen()
+            if followFocus, let f = focusFollower.current { panel.placeNear(f) }
             panel.orderFrontRegardless()
         } else if !wantKeyboard && panel.isVisible {
             panel.orderOut(nil)

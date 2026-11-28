@@ -5,6 +5,7 @@ import SwiftUI
 protocol SettingsHost: AnyObject {
     var bigScreen: BigScreenOptions { get set }
     var autoHideInFullscreen: Bool { get set }
+    var followFocus: Bool { get set }
     /// 当前模式（普通 / 大屏）下键盘宽度占屏幕宽度的比例。
     var keyboardWidth: Double { get set }
     func resetPlacement()
@@ -43,6 +44,10 @@ final class SettingsModel: ObservableObject {
     var autoHide: Bool {
         get { host?.autoHideInFullscreen ?? true }
         set { set { $0.autoHideInFullscreen = newValue } }
+    }
+    var followFocus: Bool {
+        get { host?.followFocus ?? false }
+        set { set { $0.followFocus = newValue } }
     }
     /// 大小预设里离当前宽度最近的一档（拖动缩放后可能不在预设上）。
     var width: Double {
@@ -110,6 +115,11 @@ struct SettingsView: View {
                 }
                 Button(tr("恢复默认大小和位置", "Reset size and position")) { model.host?.resetPlacement(); model.refresh() }
                 Toggle(tr("前台 App 全屏时自动隐藏", "Hide while the front app is full screen"), isOn: $model.autoHide)
+                Toggle(isOn: $model.followFocus) {
+                    Text(tr("跟着输入框", "Follow the text field"))
+                    Text(tr("点进文本框时自动弹出键盘，放在它旁边（不盖住它）。关掉时键盘固定在设好的位置。Chrome 和 Electron 应用（如 VS Code）会因此打开辅助功能支持，VS Code 可能提示“检测到屏幕阅读器”。",
+                            "Show the keyboard when you click into a text field and place it next to the field without covering it. When off, the keyboard stays where you put it. Chrome and Electron apps (such as VS Code) turn on their accessibility support for this; VS Code may say it detected a screen reader."))
+                }
                 Picker(tr("语音输入（候选栏的 🎤）", "Voice input (🎤 in the candidate bar)"), selection: $model.dictationEngine) {
                     ForEach(Dictation.Engine.allCases, id: \.self) { e in
                         Text(e.title + (e == .handy && !Dictation.handyInstalled ? tr("（未安装）", " (not installed)") : "")).tag(e)

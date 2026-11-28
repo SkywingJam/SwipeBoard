@@ -258,6 +258,26 @@ final class KeyboardPanel: NSPanel {
         setFrame(Self.frame(for: placement, in: vf), display: true)
     }
 
+    /// 跟着输入框：键盘放在光标（没有光标时是输入框）旁边，优先放在下面，下面放不下放上面，不盖住它；
+    /// 横向对准输入框中间。大小按保存的比例，这次的位置不保存。读不到合适的位置时放回平常的位置。
+    func placeNear(_ focus: FocusReader.Focus) {
+        let ref = focus.caret ?? focus.field
+        let screen = ref.flatMap { r in NSScreen.screens.first { $0.frame.contains(CGPoint(x: r.midX, y: r.midY)) } } ?? self.screen ?? NSScreen.main
+        guard let vf = screen?.visibleFrame else { return }
+        let home = Self.frame(for: placement, in: vf)
+        guard let t = focus.target(in: vf) else { setFrame(home, display: true); return }
+        let size = home.size
+        let gap: CGFloat = 16
+        let centerX = focus.field.map { $0.width <= vf.width ? $0.midX : t.midX } ?? t.midX
+        let x = min(max(centerX - size.width / 2, vf.minX), vf.maxX - size.width)
+        let below = t.minY - gap - size.height, above = t.maxY + gap
+        let y: CGFloat
+        if below >= vf.minY { y = below }
+        else if above + size.height <= vf.maxY { y = above }
+        else { y = t.minY - vf.minY > vf.maxY - t.maxY ? vf.minY : vf.maxY - size.height }   // 两边都放不下：贴着空间大的一边
+        setFrame(CGRect(x: x, y: y, width: size.width, height: size.height).integral, display: true)
+    }
+
     func setPlacement(_ p: Placement) {
         placement = p
         placement.save()
