@@ -425,6 +425,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 }
             }
         }
+        // 调试：--probe-dictation-menu <文件> 启动 2 秒后，在前台 App 的菜单里找“开始听写”，写下找到的菜单项（不按，不开麦克风）。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-dictation-menu"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                let front = NSWorkspace.shared.frontmostApplication
+                let text = "前台：\(front?.localizedName ?? "?") \(front?.bundleIdentifier ?? "")\n"
+                    + (front.map { Dictation.describeDictationMenu(pid: $0.processIdentifier) } ?? "")
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+        }
+        // 调试：--probe-dictation-press <文件> 启动 2 秒后按一次语音输入（会开麦克风），3 秒后再按一次，记下结果。
+        // 第一次按下后写标记文件 <文件>.mark，方便截图。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-dictation-press"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            var log = "引擎 \(dictation.engine.rawValue)\n"
+            // PROBE_ACTIVE=1：当作已经在听写（第一次按就是停止）。
+            if ProcessInfo.processInfo.environment["PROBE_ACTIVE"] != nil { dictation.assumeActive() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                log += "前台 \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\n"
+                dictation.toggle { err in
+                    log += "第一次：错误=\(err ?? "无") 结果码=\(Dictation.lastPressResult) 听写中=\(self.dictation.active)\n"
+                    try? "pressed1".write(toFile: out + ".mark", atomically: true, encoding: .utf8)
+                    // PROBE_ONCE=1：只按一次（比如用来停掉正在进行的听写）。
+                    if ProcessInfo.processInfo.environment["PROBE_ONCE"] != nil {
+                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        log += "3 秒后前台 \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\n"
+                        self.dictation.toggle { err in
+                            log += "第二次：错误=\(err ?? "无") 结果码=\(Dictation.lastPressResult) 听写中=\(self.dictation.active)\n"
+                            try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+        }
         // 调试：--probe-theme 启动 2 秒后把本程序的外观从深色换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换。
         if CommandLine.arguments.contains("--probe-theme") {
             NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -830,6 +870,8 @@ enum Snapshot {
         if chinese, CommandLine.arguments.contains("--fake-system") {
             view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
         }
+        // SNAP_DICTATING=1：画听写中的语音输入按钮。
+        if ProcessInfo.processInfo.environment["SNAP_DICTATING"] != nil { view.dictationActive = true }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
         guard let rep = view.snapshot() else { return 1 }
         guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }

@@ -535,18 +535,15 @@ final class KeyboardView: NSView {
         return CGRect(x: bounds.width - pad - unit * 0.06 - w, y: mainRow.midY - h / 2, width: w, height: h)
     }
 
-    /// 画语音输入按钮：平时是功能键的颜色，听写中是红底实心图标。
+    /// 画语音输入按钮：平时只有图标（不加底色，免得看起来像被选中的候选），听写中是红色圆底、白色实心图标。
     private func drawMicButton() {
         let r = micRect
-        (dictationActive ? NSColor.systemRed : theme.fnFill).setFill()
-        NSBezierPath(roundedRect: r, xRadius: unit * 0.14, yRadius: unit * 0.14).fill()
-        if let border = theme.fnBorder, !dictationActive {
-            border.setStroke()
-            let b = NSBezierPath(roundedRect: r.insetBy(dx: unit * 0.0125, dy: unit * 0.0125), xRadius: unit * 0.13, yRadius: unit * 0.13)
-            b.lineWidth = unit * 0.025
-            b.stroke()
+        if dictationActive {
+            NSColor.systemRed.setFill()
+            let d = min(r.width, r.height)
+            NSBezierPath(ovalIn: CGRect(x: r.midX - d / 2, y: r.midY - d / 2, width: d, height: d)).fill()
         }
-        let color = dictationActive ? NSColor.white : (theme.fnText ?? theme.keyText)
+        let color = dictationActive ? NSColor.white : theme.candidateText
         if let sym = symbol(dictationActive ? "mic.fill" : "mic", size: unit * 0.3 * fontScale, weight: .regular, color: color) {
             let s = sym.size
             sym.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))

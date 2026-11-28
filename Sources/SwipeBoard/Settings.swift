@@ -110,8 +110,22 @@ struct SettingsView: View {
                 }
                 Button(tr("恢复默认大小和位置", "Reset size and position")) { model.host?.resetPlacement(); model.refresh() }
                 Toggle(tr("前台 App 全屏时自动隐藏", "Hide while the front app is full screen"), isOn: $model.autoHide)
-                Picker(tr("语音输入（🎤 键）", "Voice input (🎤 key)"), selection: $model.dictationEngine) {
-                    ForEach(Dictation.Engine.allCases, id: \.self) { Text($0.title).tag($0) }
+                Picker(tr("语音输入（候选栏的 🎤）", "Voice input (🎤 in the candidate bar)"), selection: $model.dictationEngine) {
+                    ForEach(Dictation.Engine.allCases, id: \.self) { e in
+                        Text(e.title + (e == .handy && !Dictation.handyInstalled ? tr("（未安装）", " (not installed)") : "")).tag(e)
+                    }
+                }
+                if model.dictationEngine == .handy {
+                    if !Dictation.handyInstalled {
+                        HStack(spacing: 4) {
+                            Text(tr("还没有安装 Handy（免费、开源、离线语音输入），可以在这里下载：", "Handy (free, open source, offline) isn't installed. Get it at"))
+                            Link("handy.computer", destination: URL(string: "https://handy.computer")!)
+                        }
+                        .font(.callout).foregroundStyle(.secondary)
+                    } else if !Dictation.handyRunning {
+                        Text(tr("Handy 没在运行，用之前先打开它。", "Handy isn't running — open it before using voice input."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(tr("显示 / 隐藏：⌃⌥Space、菜单栏图标", "Show / hide: ⌃⌥Space, the menu bar icon")

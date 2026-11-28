@@ -109,6 +109,10 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-big 标记文件` | 检查大屏模式（要先打开：`defaults write local.swipeboard bigScreen -bool true`，测完 `defaults delete`）。前台要有一个空白文本框。鼠标停在 g 上（浮起）后写标记 `hover`，按住从 w 滑向 t、途中停住写 `swipe`（实时首选气泡），松手后写 `done`；按标记截屏。注意：滑出的词在 TextEdit 里会弹出系统的自动更正提示，之后再用 AppleScript 操作 TextEdit 会卡住，两次探针之间 `killall TextEdit` 重开 |
 | `--probe-theme` | 先用深色外观显示，2 秒后把本程序的外观换成浅色（模拟系统外观在运行中切换），用来截图检查主题跟着换 |
 | `--settings` | 启动时打开设置窗口 |
+| `--probe-dictation-menu 文件` | 启动 2 秒后，在前台 App 的菜单里找听写相关的菜单项，写下路径、标题、标识、是否可用（不按，不开麦克风） |
+| `--probe-dictation-press 文件` | **会开麦克风**，要用户同意。启动 2 秒后按一次语音输入，3 秒后再按一次，写下每次的结果；第一次按下后写标记文件 `文件.mark`（方便截图）。`PROBE_ONCE=1` 只按一次，`PROBE_ACTIVE=1` 当作已经在听写（用来停掉开着的听写） |
+| 环境变量 `SWIPEBOARD_FAKE_NO_HANDY=1` | 当作没装 Handy（检查设置里的提示） |
+| 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |
 | 环境变量 `SWIPEBOARD_LANG=zh` / `en` | 强制界面语言（默认跟随系统首选语言：zh 开头用中文，其他用英文） |
 | 环境变量 `SWIPEBOARD_FAKE_UNTRUSTED=1` | 设置窗口按“未授权”显示，并像第一次运行一样自动打开（检查授权引导的样子） |
