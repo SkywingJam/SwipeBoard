@@ -609,6 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case 1: o.focus.toggle()
         case 2: o.liveTop.toggle()
         case 3: o.highContrast.toggle()
+        case 4: o.popup.toggle()
         default: o.fontScale = BigScreenOptions.fontScales[sender.tag - 10].1
         }
         o.save()
@@ -694,7 +695,8 @@ extension AppDelegate: NSMenuDelegate {
         bigItem.tag = 0
         bigItem.state = big.enabled ? .on : .off
         menu.addItem(bigItem)
-        for (tag, title, on) in [(1, "光标所在的键浮起", big.focus), (2, "滑动时显示实时首选", big.liveTop), (3, "高对比", big.highContrast)] {
+        for (tag, title, on) in [(1, "光标所在的键浮起", big.focus), (2, "滑动时显示实时首选", big.liveTop),
+                                (4, "点键时弹出放大的字母", big.popup), (3, "高对比", big.highContrast)] {
             let item = NSMenuItem(title: title, action: big.enabled ? #selector(toggleBigScreen(_:)) : nil, keyEquivalent: "")
             item.target = self
             item.tag = tag
@@ -1008,6 +1010,7 @@ enum DrawBench {
         }
         var big: [Double] = []
         var bubbleTexts: Set<String> = []
+        var popupShown = 0
         for contrast in [false, true] {
             var o = BigScreenOptions()
             o.enabled = true
@@ -1042,6 +1045,7 @@ enum DrawBench {
             for c in "qwe" {
                 guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.label == String(c) }) else { continue }
                 big.append(step { view.beginForBench(units: [k.center]) }); check("\(tag)：按下 \(c)")
+                if view.popupShownForBench { popupShown += 1 }
                 big.append(step { view.endForBench(unit: k.center) }); check("\(tag)：松开 \(c)")
             }
             for a in [KeyAction.shift, .toggleLayer, .toggleLayer] {
@@ -1054,6 +1058,8 @@ enum DrawBench {
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
         check("关掉大屏模式")
+        print("放大字母弹出过 \(popupShown) 次")
+        if popupShown < 6 { stale = max(stale, 1); staleAt = "放大字母没有弹出（应在 6 次按下时弹出），检查不到" }
         print("实时首选出现过：\(bubbleTexts.sorted())")
         // 气泡至少要换过一次字，“换字后重画”才算检查到。
         if bubbleTexts.subtracting(["-"]).count < 2 { stale = max(stale, 1); staleAt = "实时首选没有换过字，检查不到换字后的重画" }

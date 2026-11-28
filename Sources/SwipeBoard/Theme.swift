@@ -55,6 +55,9 @@ struct KeyboardTheme: Equatable {
     /// 大屏模式：光标所在键浮起（B 的 tvOS 焦点效果）的底色和文字色。
     var liftFill: NSColor = .white
     var liftText = NSColor(white: 0.07, alpha: 1)
+    /// 大屏模式：点键时弹出的放大字母（类似 iOS）的底色和文字色。
+    var popupFill = NSColor(srgbRed: 0.42, green: 0.42, blue: 0.44, alpha: 1)
+    var popupText: NSColor = .white
     /// 大屏模式：实时首选气泡。
     var bubbleFill = NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.95)
     var bubbleText: NSColor = .white
@@ -78,7 +81,14 @@ struct KeyboardTheme: Equatable {
         subtext: NSColor(white: 1, alpha: 0.55),
         trail: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 0.85))
 
-    static let macLight = KeyboardTheme(
+    static let macLight: KeyboardTheme = {
+        var t = macLightBase
+        t.popupFill = .white
+        t.popupText = NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1)
+        return t
+    }()
+
+    private static let macLightBase = KeyboardTheme(
         name: "D 浅色", darkGlass: false,
         panelTint: NSColor(srgbRed: 236 / 255, green: 236 / 255, blue: 240 / 255, alpha: 0.72),
         panelBorder: NSColor(white: 0, alpha: 0.12),
@@ -120,6 +130,8 @@ struct KeyboardTheme: Equatable {
         t.pressedSolid = (yellow, .black)
         t.liftFill = yellow
         t.liftText = .black
+        t.popupFill = yellow
+        t.popupText = .black
         t.bubbleFill = yellow
         t.bubbleText = .black
         return t
@@ -139,6 +151,8 @@ struct BigScreenOptions: Equatable {
     var focus = true
     /// 滑动时在指针上方显示实时首选。
     var liveTop = true
+    /// 点键时弹出放大的字母。
+    var popup = true
     /// 高对比风格（C）。
     var highContrast = false
     /// 字号：按键文字、候选栏、实时首选的放大倍数。
@@ -149,10 +163,11 @@ struct BigScreenOptions: Equatable {
 
     var focusOn: Bool { enabled && focus }
     var liveTopOn: Bool { enabled && liveTop }
+    var popupOn: Bool { enabled && popup }
     var highContrastOn: Bool { enabled && highContrast }
 
     private static let keys = (enabled: "bigScreen", focus: "bigScreenFocus", liveTop: "bigScreenLiveTop", highContrast: "bigScreenHighContrast",
-                               fontScale: "bigScreenFontScale")
+                               fontScale: "bigScreenFontScale", popup: "bigScreenPopup")
 
     static func load() -> BigScreenOptions {
         let d = UserDefaults.standard
@@ -161,6 +176,7 @@ struct BigScreenOptions: Equatable {
         if d.object(forKey: keys.focus) != nil { o.focus = d.bool(forKey: keys.focus) }
         if d.object(forKey: keys.liveTop) != nil { o.liveTop = d.bool(forKey: keys.liveTop) }
         o.highContrast = d.bool(forKey: keys.highContrast)
+        if d.object(forKey: keys.popup) != nil { o.popup = d.bool(forKey: keys.popup) }
         if d.object(forKey: keys.fontScale) != nil { o.fontScale = d.double(forKey: keys.fontScale) }
         return o
     }
@@ -172,6 +188,7 @@ struct BigScreenOptions: Equatable {
         d.set(liveTop, forKey: Self.keys.liveTop)
         d.set(highContrast, forKey: Self.keys.highContrast)
         d.set(fontScale, forKey: Self.keys.fontScale)
+        d.set(popup, forKey: Self.keys.popup)
     }
 }
 

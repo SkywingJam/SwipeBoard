@@ -41,6 +41,8 @@ final class KeyboardView: NSView {
         addSubview(keysView)
         addSubview(tilesView)
         addSubview(trailView)
+        addSubview(popupView)
+        popupView.isHidden = true
         addSubview(bubbleView)
         bubbleView.isHidden = true
         applyTheme()
@@ -219,7 +221,7 @@ final class KeyboardView: NSView {
 
     /// 测速用：窗口里每帧做的事——有待重画的层生成新图。
     func commitForBench() {
-        for v in [topView, keysView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
+        for v in [topView, keysView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
     /// 测速用：整块重画（第一次显示、缩放松手，没有缓存时）的耗时，毫秒。
@@ -252,12 +254,14 @@ final class KeyboardView: NSView {
         blit(keysView)
         for t in tilesView.subviews { blit(t) }
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { r in self.trailView.draw(r) }
+        if !popupView.isHidden { blit(popupView) }
         if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawHandles(self.unit)
             self.drawCandidates(self.unit * self.fontScale)
             self.drawKeys(in: r, look: self.currentLook, live: true)
             self.trailView.draw(r)
+            if let k = self.popupKey { self.drawPopup(for: k, look: self.currentLook) }
             if let b = self.bubbleText { self.drawBubble(b, at: self.bubbleRect) }
         }
         guard let a = shown.makeImage(), let b = fresh.makeImage() else { return -1 }
@@ -301,12 +305,14 @@ final class KeyboardView: NSView {
     /// 大屏模式：光标所在的键（浮起）。删词、移动光标时不显示。
     private var hoverKey: Key?
     private var liftedKey: Key? {
-        guard bigScreen.focusOn, !deleteMode, !cursorMode else { return nil }
+        guard bigScreen.focusOn, !deleteMode, !cursorMode, hoverKey != popupKey else { return nil }
         return hoverKey
     }
 
     /// 键现在和“没按下”时不一样的话，返回它的状态（浮起、按下、删词、移动光标），否则 nil。
     private func liveState(of key: Key) -> String? {
+        // 弹出放大字母时，这个键由弹出层代替显示（底座盖住原来的键），不再画浮起、按下。
+        if key == popupKey { return nil }
         var parts: [String] = []
         if key == liftedKey { parts.append("浮起") }
         if key == highlightedKey { parts.append("按下") }
@@ -351,6 +357,7 @@ final class KeyboardView: NSView {
             v.needsDisplay = true
             tiles[id] = (state, v)
         }
+        updatePopup()
         // 浮起的键放大了，要盖在其他键的小图层上面。
         if let k = liftedKey, let v = tiles["\(k.label)|\(k.frame)"]?.view, tilesView.subviews.last !== v {
             tilesView.addSubview(v, positioned: .above, relativeTo: nil)
@@ -696,6 +703,81 @@ final class KeyboardView: NSView {
         ring.lineWidth = w
         color.setStroke()
         ring.stroke()
+    }
+
+    // MARK: - 点键时弹出的放大字母（大屏模式）
+
+    /// 现在要弹出放大字母的键：按着的字符键（字母、数字、标点），开始滑动后不弹。
+    private var popupKey: Key? {
+        guard bigScreen.popupOn, let k = highlightedKey, case .char = k.action else { return nil }
+        return k
+    }
+    private var shownPopup: String?
+    private lazy var popupView: PaintView = {
+        let v = PaintView { [unowned self] _ in
+            guard let k = self.popupKey, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let f = self.popupView.frame
+            ctx.translateBy(x: -f.minX, y: -f.minY)
+            self.drawPopup(for: k, look: self.currentLook)
+        }
+        v.name = "放大字母"
+        return v
+    }()
+
+    /// 放大字母的“头”：比键宽一半、高 1.25 倍，压在键的上方，左右不出键盘。
+    private func popupHead(for key: Key) -> CGRect {
+        let r = keyRect(key)
+        let w = max(r.width * 1.5, r.width + unit * 0.5), h = r.height * 1.25
+        var x = r.midX - w / 2
+        x = min(max(x, pad * 0.5), bounds.width - pad * 0.5 - w)
+        return CGRect(x: x, y: r.minY - h + r.height * 0.1, width: w, height: h)
+    }
+
+    private func drawPopup(for key: Key, look: KeysLook) {
+        guard case .char(let c) = key.action else { return }
+        let r = keyRect(key)
+        let head = popupHead(for: key)
+        let radius = unit * 0.2
+        // 头和键连成一个形状：头、键本身，中间用梯形接上（类似 iOS）。
+        let path = NSBezierPath(roundedRect: head, xRadius: radius, yRadius: radius)
+        path.append(NSBezierPath(roundedRect: r, xRadius: unit * 0.14, yRadius: unit * 0.14))
+        let neck = NSBezierPath()
+        neck.move(to: CGPoint(x: head.minX, y: head.maxY - radius))
+        neck.line(to: CGPoint(x: head.maxX, y: head.maxY - radius))
+        neck.line(to: CGPoint(x: r.maxX, y: r.minY + unit * 0.2))
+        neck.line(to: CGPoint(x: r.minX, y: r.minY + unit * 0.2))
+        neck.close()
+        path.append(neck)
+        path.windingRule = .nonZero
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow()
+        sh.shadowColor = NSColor(white: 0, alpha: 0.4)
+        sh.shadowBlurRadius = unit * 0.2
+        sh.shadowOffset = NSSize(width: 0, height: -unit * 0.06)
+        sh.set()
+        theme.popupFill.setFill()
+        path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let text = look.shift != .off ? String(c).uppercased() : String(c)
+        drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: unit * 0.78 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular),
+                                   .foregroundColor: theme.popupText], in: head.insetBy(dx: 0, dy: head.height * 0.04))
+    }
+
+    /// 弹出的键变了：换位置、重画；没有就藏起来。
+    private func updatePopup() {
+        guard let k = popupKey else {
+            if shownPopup != nil { shownPopup = nil; popupView.isHidden = true }
+            return
+        }
+        let id = "\(k.label)|\(k.frame)|\(currentLook)|\(theme.name)|\(fontScale)"
+        guard id != shownPopup else { return }
+        shownPopup = id
+        let s = keysView.scale
+        let r = popupHead(for: k).union(keyRect(k)).insetBy(dx: -unit * 0.3, dy: -unit * 0.3)
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        popupView.frame = CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+        popupView.needsDisplay = true
+        popupView.isHidden = false
     }
 
     // MARK: - 实时首选气泡（大屏模式）
@@ -1156,6 +1238,9 @@ final class KeyboardView: NSView {
     private func unitToView(_ p: CGPoint) -> CGPoint { CGPoint(x: keysOrigin.x + p.x * unit, y: keysOrigin.y + p.y * unit) }
     /// 调试（--probe-drag）：模拟拖动缩放的开始和结束（缩放手柄高亮）。
     func setResizingForProbe(_ on: Bool) { windowDrag = on ? .resize : nil; needsDisplay = true }
+    /// 测速用：现在有没有弹出放大字母。
+    var popupShownForBench: Bool { !popupView.isHidden }
+
     /// 测速用：气泡里现在的字。
     var bubbleTextForBench: String? { bubbleText }
 
