@@ -24,6 +24,14 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 建证书（换电脑时）：用 `/usr/bin/openssl` 生成带 `extendedKeyUsage=codeSigning`、`keyUsage=digitalSignature` 的自签名证书，导出 p12，再 `security import id.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`。不用设为受信任，codesign 照样能用。用系统自带的 `/usr/bin/openssl`（LibreSSL）导出的 p12 能直接导入（实测）；换用 Homebrew 的 OpenSSL 3 以上时可能要加 `-legacy`（没试过）。
 - 每次打包的 `CFBundleVersion` 带时间戳。
 
+## 发布
+
+- `scripts/package-release.sh 0.1.0`：按这个版本号打包（`SWIPEBOARD_VERSION` 写进 Info.plist），用“SwipeBoard Dev”证书签名，生成 `dist/SwipeBoard-0.1.0-arm64.zip` 和 `.sha256`（`dist/` 不进仓库）。没有这张证书时脚本直接退出：发布包换了签名，用户更新后要重新授权辅助功能。
+- 没有 Apple 开发者账号，没做公证：别人第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”（macOS 15 起右键打开不再管用），README 的“下载”一节写了步骤。
+- 现在只打 Apple 芯片（arm64）。Intel 版要 `swift build --arch arm64 --arch x86_64`，没有 Intel 机器测试，先不发。
+- 发版：先跑 `perf-check`，再用 `gh release create v版本 dist/*.zip dist/*.sha256 --prerelease` 上传。
+- 打包标识 `local.swipeboard` 还是开发时起的名字；改名会让已有用户的设置（UserDefaults 按标识存）和辅助功能授权都失效，要改得在第一个正式版之前。
+
 ## 检查和评测（swipecheck）
 
 ```sh

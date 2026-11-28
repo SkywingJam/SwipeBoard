@@ -47,7 +47,21 @@
 
 ## 安装
 
-需要 macOS 13 以上、Xcode 命令行工具（Swift 5.10+）。
+需要 macOS 13 以上。
+
+### 下载
+
+Apple 芯片 Mac 的预发布版在 [Releases](https://github.com/SkywingJam/SwipeBoard/releases) 页面。
+
+1. 下载 `SwipeBoard-<版本>-arm64.zip`，解压后把 `SwipeBoard.app` 拖进“应用程序”。
+2. 打开它。因为没有经过 Apple 公证，第一次打开会被拦下：去“系统设置 → 隐私与安全性”，往下找到并点“仍要打开”。
+3. 设置窗口提示时，在“系统设置 → 隐私与安全性 → 辅助功能”里打开 SwipeBoard。
+
+之后的版本用同一张证书签名，更新后不用重新授权。
+
+### 从源码构建
+
+需要 Xcode 命令行工具（Swift 5.10+）。
 
 ```sh
 git clone https://github.com/SkywingJam/SwipeBoard.git
@@ -107,4 +121,6 @@ scripts/build-app.sh --open
 | `Resources/pinyin-zh.txt` | FrequencyWords `zh_cn_full`（OpenSubtitles）为主，jieba `dict.txt` 补充，pypinyin 注音，OpenCC 繁转简 | CC BY-SA 4.0；jieba、pypinyin 为 MIT；OpenCC 为 Apache-2.0 |
 | 评测用（不进仓库） | FUTO swipe.futo.org 滑动数据集 | MIT |
 
-本仓库是个人项目，没有公开发布。
+## 许可证
+
+源代码使用 [MIT 许可证](LICENSE)。`Resources/` 里的词表由上面的数据整理而来，按 CC BY-SA 4.0 发布，见 [Resources/LICENSE.md](Resources/LICENSE.md)。

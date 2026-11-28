@@ -47,7 +47,21 @@ A large keyboard floats on screen. Swipe across the letters of a word in one str
 
 ## Install
 
-Requires macOS 13 or later and the Xcode Command Line Tools (Swift 5.10+).
+Requires macOS 13 or later.
+
+### Download
+
+Pre-release builds for Apple silicon Macs are on the [Releases](https://github.com/SkywingJam/SwipeBoard/releases) page.
+
+1. Download `SwipeBoard-<version>-arm64.zip`, unzip it and move `SwipeBoard.app` to Applications.
+2. Open it. macOS blocks it the first time because the app isn't notarized by Apple: go to System Settings → Privacy & Security, scroll down and click **Open Anyway**.
+3. Allow SwipeBoard under System Settings → Privacy & Security → Accessibility when the settings window asks.
+
+Later versions are signed with the same certificate, so updating doesn't ask for the permission again.
+
+### Build from source
+
+Needs the Xcode Command Line Tools (Swift 5.10+).
 
 ```sh
 git clone https://github.com/SkywingJam/SwipeBoard.git
@@ -109,4 +123,6 @@ The project documents are in Chinese.
 | `Resources/pinyin-zh.txt` | Mainly FrequencyWords `zh_cn_full` (OpenSubtitles), supplemented by jieba `dict.txt`; Pinyin from pypinyin; Traditional → Simplified with OpenCC | CC BY-SA 4.0; jieba and pypinyin are MIT; OpenCC is Apache-2.0 |
 | Evaluation only (not in the repo) | FUTO swipe dataset (swipe.futo.org) | MIT |
 
-This is a personal project and has no public release.
+## License
+
+The source code is released under the [MIT License](LICENSE). The word lists in `Resources/` are derived from the data above and are distributed under CC BY-SA 4.0; see [Resources/LICENSE.md](Resources/LICENSE.md).

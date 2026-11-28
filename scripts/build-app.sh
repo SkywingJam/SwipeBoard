@@ -19,7 +19,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>SwipeBoard</string>
   <key>CFBundleExecutable</key><string>SwipeBoard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleShortVersionString</key><string>${SWIPEBOARD_VERSION:-0.1.0}</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M%S)</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
@@ -29,7 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # 优先用本机自签名证书“SwipeBoard Dev”签名：签名身份绑定证书，重新打包后辅助功能授权仍然有效。
-# 没有这个证书时退回临时签名，那样每次打包都要重新授权。证书的建法见 docs/status.md。
+# 没有这个证书时退回临时签名，那样每次打包都要重新授权。证书的建法见 docs/development.md。
 if security find-certificate -c "SwipeBoard Dev" >/dev/null 2>&1; then
   codesign --force --sign "SwipeBoard Dev" "$APP"
 else
