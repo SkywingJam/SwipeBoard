@@ -271,10 +271,12 @@ final class KeyboardPanel: NSPanel {
         let home = Self.frame(for: placement, in: vf)
         guard let t = focus.target(in: vf) else { setFrame(home, display: true); return }
         let size = home.size
-        let gap: CGFloat = 16
+        // 放在下方时多空出系统拼音候选框的位置：候选框出现在输入框正下方、约 30 pt 高，窗口层级比键盘高，
+        // 只空 16 pt 的话会盖住键盘最上面一条（2026-11-28 用户录屏，Helium 地址栏）。放在上方时候选框在另一边。
+        let gapBelow: CGFloat = 44, gapAbove: CGFloat = 16
         let centerX = focus.field.map { $0.width <= vf.width ? $0.midX : t.midX } ?? t.midX
         let x = min(max(centerX - size.width / 2, vf.minX), vf.maxX - size.width)
-        let below = t.minY - gap - size.height, above = t.maxY + gap
+        let below = t.minY - gapBelow - size.height, above = t.maxY + gapAbove
         let y: CGFloat
         if below >= vf.minY { y = below }
         else if above + size.height <= vf.maxY { y = above }

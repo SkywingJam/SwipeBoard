@@ -49,7 +49,9 @@ enum FocusReader {
         var settable = DarwinBoolean(false)
         let valueSettable = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
         let hasRange: CFTypeRef? = attribute(el, kAXSelectedTextRangeAttribute)
-        let editable = textRoles.contains(role) || (valueSettable && hasRange != nil)
+        // 静态文字不算（Chrome 系浏览器打地址栏时，焦点会在地址栏和下拉列表里高亮的那条建议之间来回跳，
+        // 那条建议是 AXStaticText，却报自己值可改、有选区；算进来的话键盘会跟着上下跳，2026-11-28 用户录屏）。
+        let editable = textRoles.contains(role) || (role != kAXStaticTextRole && valueSettable && hasRange != nil)
         return Focus(field: frame(of: el), caret: caret(of: el), role: role, editable: editable)
     }
 
