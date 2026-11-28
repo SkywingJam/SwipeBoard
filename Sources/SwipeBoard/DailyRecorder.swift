@@ -25,20 +25,28 @@ final class DailyRecorder {
         get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
-            if !newValue { flush() }
+            if newValue { loadAllowed() } else { flush() }
         }
     }
 
     private let labeler = ImplicitLabeler()
-    /// 每种语言允许记录的词（拼音是单元），词表前 topWords 个。第一次用到时才加载。
-    private lazy var allowed: [String: Set<String>] = {
-        var out: [String: Set<String>] = [:]
-        for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
-            guard let url = Lexicon.url(named: name), let entries = try? Lexicon.loadEntries(from: url) else { continue }
-            out[lang] = Set(entries.prefix(Self.topWords).map(\.word))
+    /// 每种语言允许记录的词（拼音是单元），词表前 topWords 个。打开记录时在后台加载，没加载完之前的笔不记。
+    /// 读两份词表要 100 多毫秒，放在主线程第一次保存时加载会让那一下点击卡住（2026-11-28 在 120 Hz 屏上测出 120–140 ms）。
+    private var allowed: [String: Set<String>]?
+    private var loadingAllowed = false
+
+    private func loadAllowed() {
+        guard allowed == nil, !loadingAllowed else { return }
+        loadingAllowed = true
+        queue.async { [weak self] in
+            var out: [String: Set<String>] = [:]
+            for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
+                guard let url = Lexicon.url(named: name), let entries = try? Lexicon.loadEntries(from: url) else { continue }
+                out[lang] = Set(entries.prefix(Self.topWords).map(\.word))
+            }
+            DispatchQueue.main.async { self?.allowed = out; self?.loadingAllowed = false }
         }
-        return out
-    }()
+    }
     /// 每一笔滑动时焦点是不是密码框（按 ImplicitLabeler 的编号）。没有记录表示还没判断出来。
     private var secure: [Int: Bool] = [:]
     private var buffer: [String] = []
@@ -46,6 +54,7 @@ final class DailyRecorder {
 
     init() {
         labeler.onLabeled = { [weak self] in self?.store($0) }
+        if enabled { loadAllowed() }
     }
 
     func handle(_ e: InputEvent) {
@@ -93,6 +102,7 @@ final class DailyRecorder {
 
     private func store(_ s: ImplicitLabeler.Labeled) {
         defer { secure[s.id] = nil }
+        guard let allowed else { loadAllowed(); return }
         guard secure[s.id] == false, let words = allowed[s.language] else { return }
         let label = s.label.lowercased()
         let units = s.units?.map { $0.lowercased() }
