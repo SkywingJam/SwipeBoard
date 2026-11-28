@@ -433,9 +433,19 @@ final class KeyboardView: NSView {
         return rep
     }
 
+    /// 窗口圆角（键宽为单位）。
+    static let windowRadiusUnits: CGFloat = 0.3
+    /// 角上按钮的小方块离顶边、侧边的距离和边长（键宽为单位）：中心 0.08 + 0.39 / 2 = 0.275，和拖动条中线一样。
+    static let cornerInsetUnits: CGFloat = 0.08
+    static let cornerBoxUnits: CGFloat = 0.39
+    private func cornerBox(right: Bool) -> CGRect {
+        let e = Self.cornerInsetUnits * unit, s = Self.cornerBoxUnits * unit
+        return CGRect(x: right ? bounds.width - e - s : e, y: e, width: s, height: s)
+    }
+
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         if bounds.size != oldSize { releaseCaches() }
-        let radius = unit * 0.3
+        let radius = unit * Self.windowRadiusUnits
         glass.frame = bounds
         glass.maskImage = Self.roundedMask(radius: radius)
         tintView.frame = bounds
@@ -993,23 +1003,21 @@ final class KeyboardView: NSView {
         let pill = CGRect(x: bounds.midX - u * 0.6, y: pad + u * 0.08, width: u * 1.2, height: u * 0.09)
         NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
 
-        let grip = resizeGrip
+        // 两个角上的按钮（右上缩放、左上隐藏）：图标放在贴着窗口圆角的小方块中间，方块离顶边和侧边一样远，
+        // 圆角 = 窗口圆角 − 这个距离（和窗口圆角同心），中线和拖动条对齐。
         let gripColor = windowDrag == .resize ? theme.grip.withAlphaComponent(0.9) : theme.grip
-        var midY = pad + u * 0.13
-        if let sym = symbol("arrow.up.left.and.arrow.down.right", size: u * 0.22, weight: .semibold, color: gripColor) {
-            let sz = sym.size
-            let r = CGRect(x: grip.maxX - pad - sz.width - u * 0.05, y: pad + u * 0.02, width: sz.width, height: sz.height)
-            drawHover(.grip, center: CGPoint(x: r.midX, y: r.midY), size: u * 0.4)
-            sym.draw(in: r)
-            midY = r.midY
-        }
-        // 隐藏按钮：和手柄同样大小、颜色，左右对称，和手柄图标中线对齐。
         let hideColor = hidePressed ? theme.grip.withAlphaComponent(0.9) : theme.grip
-        if let sym = symbol("minus", size: u * 0.22, weight: .semibold, color: hideColor) {
-            let sz = sym.size
-            let r = CGRect(x: hideButton.minX + pad + u * 0.05, y: midY - sz.height / 2, width: sz.width, height: sz.height)
-            drawHover(.hide, center: CGPoint(x: r.midX, y: r.midY), size: u * 0.4)
-            sym.draw(in: r)
+        for (b, name, color) in [(TopButton.grip, "arrow.up.left.and.arrow.down.right", gripColor), (.hide, "minus", hideColor)] {
+            let box = cornerBox(right: b == .grip)
+            if hoverButton == b {
+                hoverFill.setFill()
+                let rad = Self.windowRadiusUnits * u - Self.cornerInsetUnits * u
+                NSBezierPath(roundedRect: box, xRadius: rad, yRadius: rad).fill()
+            }
+            if let sym = symbol(name, size: u * 0.22, weight: .semibold, color: color) {
+                let sz = sym.size
+                sym.draw(in: CGRect(x: box.midX - sz.width / 2, y: box.midY - sz.height / 2, width: sz.width, height: sz.height))
+            }
         }
     }
 
