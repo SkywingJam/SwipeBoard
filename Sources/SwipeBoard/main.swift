@@ -58,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private let systemCandidates = SystemCandidates()
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        SettingsMigration.run()
         let languages = Self.loadLanguages()
         guard !languages.isEmpty else {
             let alert = NSAlert()
