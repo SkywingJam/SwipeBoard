@@ -105,7 +105,8 @@ The project documents are in Chinese.
 
 | File | Source | License |
 |---|---|---|
-| `Resources/words-en.txt`, `bigrams-en.txt` | Peter Norvig's Google Web word counts `count_1w` / `count_2w`, filtered with FrequencyWords (OpenSubtitles) | Word counts: see norvig.com/ngrams; FrequencyWords content is CC BY-SA 4.0 |
+| `Resources/words-en.txt` | Word frequencies from [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer (`large_en`, which combines Wikipedia, OpenSubtitles and SUBTLEX subtitles, NewsCrawl, Google Books Ngrams, OSCAR web text, Twitter and Reddit), filtered with [FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_full` (OpenSubtitles 2018). SUBTLEX data is credited to its authors (Brysbaert, New and colleagues) and is freely available | wordfreq data: CC BY-SA 4.0; FrequencyWords content: CC BY-SA 4.0 |
+| `Resources/bigrams-en.txt` | Word-pair counts computed from the English [Wikipedia](https://dumps.wikimedia.org/enwiki/) article dump (2026-11-01, first four parts) and [Tatoeba](https://tatoeba.org/en/downloads) English sentences | Wikipedia text: CC BY-SA 4.0 / GFDL; Tatoeba: CC BY 2.0 FR |
 | `Resources/pinyin-zh.txt` | Mainly FrequencyWords `zh_cn_full` (OpenSubtitles), supplemented by jieba `dict.txt`; Pinyin from pypinyin; Traditional → Simplified with OpenCC | CC BY-SA 4.0; jieba and pypinyin are MIT; OpenCC is Apache-2.0 |
 | Evaluation only (not in the repo) | FUTO swipe dataset (swipe.futo.org) | MIT |
 

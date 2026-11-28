@@ -103,7 +103,8 @@ scripts/build-app.sh --open
 
 | 文件 | 来源 | 许可 |
 |---|---|---|
-| `Resources/words-en.txt`、`bigrams-en.txt` | Peter Norvig 的 Google Web 词频 `count_1w` / `count_2w`，用 FrequencyWords（OpenSubtitles）过滤 | 词频数据见 norvig.com/ngrams；FrequencyWords 内容为 CC BY-SA 4.0 |
+| `Resources/words-en.txt` | Robyn Speer 的 [wordfreq](https://github.com/rspeer/wordfreq) 词频（`large_en`，综合 Wikipedia、OpenSubtitles 和 SUBTLEX 字幕、NewsCrawl 新闻、Google Books Ngrams、OSCAR 网页、Twitter、Reddit），用 [FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_full`（OpenSubtitles 2018）过滤。SUBTLEX 数据归功于其作者（Brysbaert、New 等），可免费使用 | wordfreq 数据为 CC BY-SA 4.0；FrequencyWords 内容为 CC BY-SA 4.0 |
+| `Resources/bigrams-en.txt` | 从英文 [Wikipedia](https://dumps.wikimedia.org/enwiki/) 文章导出（2026-11-01 版前 4 段）和 [Tatoeba](https://tatoeba.org/en/downloads) 英文句子自行统计的词对次数 | Wikipedia 文本为 CC BY-SA 4.0 / GFDL；Tatoeba 为 CC BY 2.0 FR |
 | `Resources/pinyin-zh.txt` | FrequencyWords `zh_cn_full`（OpenSubtitles）为主，jieba `dict.txt` 补充，pypinyin 注音，OpenCC 繁转简 | CC BY-SA 4.0；jieba、pypinyin 为 MIT；OpenCC 为 Apache-2.0 |
 | 评测用（不进仓库） | FUTO swipe.futo.org 滑动数据集 | MIT |
 

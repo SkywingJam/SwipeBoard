@@ -155,13 +155,34 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 | 文件 | 生成方式 |
 |---|---|
-| `Resources/words-en.txt` | `python3 scripts/make-words-en.py count_1w.txt en_full.txt 50000 3`：Norvig 网页词频，只留在字幕全集里出现至少 3 次的纯字母词；两字母词只留白名单里的；三四个字母的词，字幕里的相对词频不到网页里的 0.005 倍就去掉（网页和技术缩写），外加一小份黑名单（`nbsp`、`amp`、`aaa` 等）；取前 5 万 |
-| `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py count_2w.txt`：合并大小写，只留两个词都在词表里的词对（要先生成词表） |
+| `Resources/words-en.txt` | `python3 scripts/make-words-en.py wordfreq.tsv en_full.txt 50000`：wordfreq 的词频，只留在字幕全集里出现至少 3 次的纯字母词；两字母词只留白名单里的，外加一小份黑名单（`nbsp`、`amp`、`aaa` 等）；取前 5 万 |
+| `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py work/wiki:0.5 work/tatoeba:0.5`：维基和 Tatoeba 各算 P(后一个词 \| 前一个词)，各占一半取平均；只留两个词都在词表里、次数至少 3 的词对，取前 30 万（要先生成词表） |
 | `Resources/pinyin-zh.txt` | `python3 scripts/make-pinyin-lexicon.py zh_cn_full.txt dict.txt 60000`：字幕词频为主，jieba × 0.3 补充，繁体转简体后合并，pypinyin 注音，同拼音的词频相加，取前 6 万；需要 `pip install pypinyin opencc-python-reimplemented` |
 
+英文的完整步骤（下载约 1.6 GB，计数约 5 分钟，只用 Python 标准库；下载的文件放仓库外）：
+
+```sh
+D=~/swipeboard-en-data   # 任意仓库外的目录
+mkdir -p $D/work
+curl -L -o $D/en_full.txt https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_full.txt
+curl -L -o $D/large_en.msgpack.gz https://raw.githubusercontent.com/rspeer/wordfreq/master/wordfreq/data/large_en.msgpack.gz
+curl -L -o $D/eng_sentences.tsv.bz2 https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2
+# 维基文章导出的前 4 段（约 1.55 GB）。现在的词表用 20261101 版；旧版导出几个月后会被删掉，换成最新一版的前 4 段即可
+for p in 1.xml-p1p41242 2.xml-p41243p151573 3.xml-p151574p311329 4.xml-p311330p558391; do
+  curl -L -o $D/wiki$p.bz2 https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles$p.bz2
+done
+python3 -I scripts/wordfreq-to-tsv.py $D/large_en.msgpack.gz $D/work/wordfreq.tsv
+python3 -I scripts/count-text-en.py $D/en_full.txt $D/work/tatoeba $D/eng_sentences.tsv.bz2
+python3 -I scripts/count-text-en.py $D/en_full.txt $D/work/wiki $D/wiki*.bz2
+python3 scripts/make-words-en.py $D/work/wordfreq.tsv $D/en_full.txt 50000
+python3 scripts/make-bigrams-en.py $D/work/wiki:0.5 $D/work/tatoeba:0.5
+```
+
 下载地址：
-- `count_1w.txt`、`count_2w.txt`：https://norvig.com/ngrams/
 - `en_full.txt`、`zh_cn_full.txt`：https://github.com/hermitdave/FrequencyWords（`content/2018/`）
+- wordfreq `large_en.msgpack.gz`：https://github.com/rspeer/wordfreq（`wordfreq/data/`）
+- Wikipedia 文章导出：https://dumps.wikimedia.org/enwiki/
+- Tatoeba 英文句子：https://tatoeba.org/en/downloads
 - jieba `dict.txt`：https://github.com/fxsjy/jieba（`jieba/dict.txt`）
 
 ## 用 FUTO 数据集评测
