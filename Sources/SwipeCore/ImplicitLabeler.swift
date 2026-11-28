@@ -83,7 +83,7 @@ public final class ImplicitLabeler {
             if pending != nil { pending?.label = text; pending?.source = .picked }
         case let .tap(key, _, _):
             tap(key)
-        case .cursor, .deleteWords, .undo, .language, .contextBreak:
+        case .cursor, .deleteWords, .undo, .redo, .language, .contextBreak:
             dropAll()
         }
     }

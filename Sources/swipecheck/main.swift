@@ -82,11 +82,22 @@ final class RecordingSink: TextSink {
         text = String(chars)
         undoStack.append((cursor, removed))
     }
+    private var redoStack: [(at: Int, text: String)] = []
     /// 模拟 ⌘Z：把最近一次删词放回去。
     func undo() {
         guard let last = undoStack.popLast() else { return }
         cursor = last.at
         insert(last.text)
+        redoStack.append(last)
+    }
+    /// 模拟 ⌘⇧Z：再删一次刚放回去的。
+    func redo() {
+        guard let last = redoStack.popLast() else { return }
+        var chars = Array(text)
+        chars.removeSubrange(last.at..<(last.at + last.text.count))
+        text = String(chars)
+        cursor = last.at
+        undoStack.append(last)
     }
 }
 
@@ -294,6 +305,12 @@ if !evalOnly {
         check(c.canUndoDelete, "删词后可以撤销")
         c.undoDelete()
         check(sink.text == "what is the weather" && !c.canUndoDelete, "撤销删除恢复原文：\(sink.text.debugDescription)")
+        check(c.canRedoDelete, "撤销后可以重做")
+        let deleted = sink.text
+        c.redoDelete()
+        check(sink.text != deleted && c.canUndoDelete && !c.canRedoDelete, "重做再删一次，之后又可以撤销：\(sink.text.debugDescription)")
+        c.undoDelete()
+        check(sink.text == "what is the weather" && c.canRedoDelete, "重做后再撤销恢复原文：\(sink.text.debugDescription)")
         c.deleteWords(1)
         c.swipe(idealPath("news"))
         check(!c.canUndoDelete, "删词后再输入，就不再显示撤销")

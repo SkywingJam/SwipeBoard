@@ -118,6 +118,8 @@ final class SessionRecorder {
             write(["type": "deleteWords", "count": count])
         case .undo:
             write(["type": "undo"])
+        case .redo:
+            write(["type": "redo"])
         case .contextBreak:
             write(["type": "contextBreak"])
         }

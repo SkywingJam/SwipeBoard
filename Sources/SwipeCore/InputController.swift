@@ -18,6 +18,8 @@ public protocol TextSink: AnyObject {
     func deleteSelection()
     /// 撤销（⌘Z）。
     func undo()
+    /// 重做（⌘⇧Z）。
+    func redo()
 }
 
 public enum ShiftState: Equatable {
@@ -59,6 +61,8 @@ public enum InputEvent {
     case deleteWords(count: Int)
     /// 点了“撤销删除”。
     case undo
+    /// 撤销后又点了“重做”（再删一次）。
+    case redo
     /// 前后关系断了：在键盘外点了鼠标，或键盘收起。
     case contextBreak
 }
@@ -174,7 +178,7 @@ public final class InputController {
 
     private func publish(_ event: InputEvent, allowLearning: Bool = true) {
         switch event {
-        case .cursor, .deleteWords, .undo, .language, .contextBreak:
+        case .cursor, .deleteWords, .undo, .redo, .language, .contextBreak:
             learningLabeler.handle(.contextBreak)
         default:
             if allowLearning, canLearn {
@@ -350,6 +354,7 @@ public final class InputController {
                 allowLearning: allowLearning)
         guard let top = found.first else { return }
         canUndoDelete = false
+        canRedoDelete = false
         if language.kind == .english, swipedWord != nil || lastWasWordChar { sink.insert(" ") }
         sink.insert(top)
         if english { consumeShift() }
@@ -389,6 +394,8 @@ public final class InputController {
 
     /// 刚用退格滑动删过词，候选栏可以显示“撤销删除”。做了别的操作后清掉。
     public private(set) var canUndoDelete = false
+    /// 刚撤销了滑动删词：可以重做（再删一次）。重做后又可以撤销。
+    public private(set) var canRedoDelete = false
 
     /// 正在滑动删词：已经在目标文本框里选中了几个词（实时预览）。
     public private(set) var pendingDeleteCount = 0
@@ -458,6 +465,17 @@ public final class InputController {
         publish(.undo)
         sink.undo()
         canUndoDelete = false
+        canRedoDelete = true
+        onChange?()
+    }
+
+    /// 重做刚撤销的滑动删词（⌘⇧Z），之后又可以撤销。
+    public func redoDelete() {
+        guard canRedoDelete, !busy else { return }
+        publish(.redo)
+        sink.redo()
+        canRedoDelete = false
+        canUndoDelete = true
         onChange?()
     }
 
@@ -469,7 +487,7 @@ public final class InputController {
         if deferIfBusy({ [unowned self] in self.breakContext() }) { return }
         publish(.contextBreak)
         guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
-                || spaceAfterWord || canUndoDelete || contextWord != nil else { return }
+                || spaceAfterWord || canUndoDelete || canRedoDelete || contextWord != nil else { return }
         clearSwipe()
         lastWasWordChar = false
         onChange?()
@@ -525,6 +543,7 @@ public final class InputController {
     private func clearSwipe() {
         spaceAfterWord = false
         canUndoDelete = false
+        canRedoDelete = false
         contextWord = nil
         swipedWord = nil
         candidates = []
@@ -559,4 +578,5 @@ final class NullSink: TextSink {
     func extendSelectionByWords(_ delta: Int) {}
     func deleteSelection() {}
     func undo() {}
+    func redo() {}
 }

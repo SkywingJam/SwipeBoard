@@ -14,7 +14,7 @@ A large QWERTY keyboard floats on screen. Press and drag on the trackpad (or thr
 - **Learns your words** (can be turned off): words and Pinyin you pick or correct to rank higher over time, including English words missing from the list such as names. Stored only on this Mac; nothing is learned in password fields.
 - **Editing gestures** (like Gboard):
   - Hold space and slide left or right to move the cursor.
-  - Hold backspace and slide left to select words to delete (highlighted live in the text field); release to delete, with one-tap undo.
+  - Hold backspace and slide left to select words to delete (highlighted live in the text field); release to delete. The undo button at the left end of the candidate bar undoes it, then turns into redo.
 - **Voice input**: the microphone button at the right end of the candidate bar starts and stops dictation with macOS Dictation or [Handy](https://handy.computer) (choose in Settings). SwipeBoard only triggers the tool; it never records audio itself.
 - **Look**: follows the system appearance — dark frosted glass in Dark Mode, a light keyboard in Light Mode.
 - **Big-screen mode** (for TVs, off by default): the key under the pointer lifts up, a bubble shows the current top suggestion while you swipe, tapped letters pop up enlarged, text can be made larger, and there is a high-contrast style (black, bold, yellow accents). It remembers its own keyboard size and position.

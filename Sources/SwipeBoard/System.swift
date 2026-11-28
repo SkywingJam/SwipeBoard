@@ -59,6 +59,10 @@ final class EventTextSink: TextSink {
         post(keyCode: CGKeyCode(kVK_ANSI_Z), flags: .maskCommand)
     }
 
+    func redo() {
+        post(keyCode: CGKeyCode(kVK_ANSI_Z), flags: [.maskCommand, .maskShift])
+    }
+
     private func post(keyCode: CGKeyCode, flags: CGEventFlags) {
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }

@@ -205,11 +205,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             }
         }
         // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
+        // PROBE_UNDO_REDO=1：先把光标移到末尾（右移 PROBE_MOVE_END 格，默认 0），松手 1.5 秒后按撤销按钮，再过 2 秒按一次（重做），
+        // 每步之后写标记文件 <PROBE_MARK>.N，方便脚本在每步之后读文字、截图。
         if CommandLine.arguments.contains("--probe-delete-preview") {
+            let env = ProcessInfo.processInfo.environment
+            let moveEnd = Int(env["PROBE_MOVE_END"] ?? "") ?? 0
+            if moveEnd > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.controller.moveCursor(by: moveEnd) } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 // PROBE_DELETE_KEYS=键宽：滑多远（默认 1.3，约 2 个词）。
-                let keys = CGFloat(Double(ProcessInfo.processInfo.environment["PROBE_DELETE_KEYS"] ?? "") ?? 1.3)
+                let keys = CGFloat(Double(env["PROBE_DELETE_KEYS"] ?? "") ?? 1.3)
                 self?.panel.keyboardView.simulateBackspaceSlide(keys: keys, hold: 4)
+            }
+            if env["PROBE_UNDO_REDO"] != nil, let mark = env["PROBE_MARK"] {
+                func touch(_ n: Int) { FileManager.default.createFile(atPath: "\(mark).\(n)", contents: nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 7.5) { touch(1) }   // 删完
+                DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in self?.panel.keyboardView.pressUndoButton() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { touch(2) }    // 撤销完
+                DispatchQueue.main.asyncAfter(deadline: .now() + 11.5) { [weak self] in self?.panel.keyboardView.pressUndoButton() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12.5) { touch(3) }  // 重做完
             }
         }
         // 调试：--probe-drag <文件> 在真实窗口里模拟拖动缩放，记下每一步的耗时，结束后恢复大小。
@@ -999,6 +1012,7 @@ enum Snapshot {
         func collapseSelection() {}
         func deleteSelection() {}
         func undo() {}
+        func redo() {}
     }
 
     static func run(path: String, word: String, chinese: Bool) -> Int32 {

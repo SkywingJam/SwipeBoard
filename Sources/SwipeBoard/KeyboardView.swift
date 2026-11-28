@@ -412,7 +412,7 @@ final class KeyboardView: NSView {
     /// 漏了哪一项，测速里的漏画检查（staleForBench）会报出来。
     private var topSignature: String {
         var parts: [String] = [notice ?? "", "\(dictationActive)", "\(String(describing: windowDrag)) \(hidePressed)", "\(deleteMode) \(deleteCount) \(deletePreview ?? "-")",
-                               "\(controller.canUndoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
+                               "\(controller.canUndoDelete) \(controller.canRedoDelete) \(showsSystem) \(String(describing: controller.selectedCandidate))"]
         parts += systemCandidates
         for i in controller.candidates.indices { parts.append("\(controller.candidates[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
         return parts.joined(separator: "\u{1}")
@@ -537,7 +537,7 @@ final class KeyboardView: NSView {
     private var subRow: CGRect {
         CGRect(x: mainRow.minX, y: mainRow.maxY, width: mainRow.width, height: Self.subCandidateUnits * unit)
     }
-    /// 候选栏里居中显示的一句提示（删除预览、撤销删除、出错提示）。
+    /// 候选栏里居中显示的一句提示（删除预览、出错提示）。
     private var messageRow: CGRect { mainRow }
     /// 候选栏右端的语音输入按钮（占的宽度，键宽为单位）和它的范围。
     static let micUnits: CGFloat = 1.0
@@ -547,6 +547,27 @@ final class KeyboardView: NSView {
     }
 
     /// 画语音输入按钮：平时只有图标（不加底色，免得看起来像被选中的候选），听写中是红色圆底、白色实心图标。
+    /// 候选栏左端的撤销按钮（和右端的语音输入按钮对称）：滑动删词后可以点，变亮（和麦克风同色）；撤销后变成重做（再删一次），
+    /// 重做后又变回撤销；平时是暗的。
+    private var undoRect: CGRect {
+        let m = micRect
+        return CGRect(x: bounds.width - m.maxX, y: m.minY, width: m.width, height: m.height)
+    }
+    private func drawUndoButton() {
+        let r = undoRect
+        let redo = controller.canRedoDelete
+        let color = controller.canUndoDelete || redo ? theme.candidateText : theme.candidateText.withAlphaComponent(0.28)
+        if let sym = symbol(redo ? "arrow.uturn.forward" : "arrow.uturn.backward", size: unit * 0.28 * fontScale, weight: .medium, color: color) {
+            let s = sym.size
+            sym.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
+        }
+    }
+
+    /// 点了撤销按钮：能重做就重做，否则撤销（都不能时什么都不做）。探针也用它。
+    func pressUndoButton() {
+        if controller.canRedoDelete { controller.redoDelete() } else { controller.undoDelete() }
+    }
+
     private func drawMicButton() {
         let r = micRect
         if dictationActive {
@@ -963,6 +984,7 @@ final class KeyboardView: NSView {
     private func drawCandidates(_ u: CGFloat) {
         systemRects = []
         drawMicButton()
+        drawUndoButton()
         if let notice, !deleteMode {
             drawCentered(notice, attrs: [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: theme.subtext], in: messageRow)
             return
@@ -986,11 +1008,6 @@ final class KeyboardView: NSView {
                 text = tr("将删除 \(deleteCount) 个词", deleteCount == 1 ? "Delete 1 word" : "Delete \(deleteCount) words")
             }
             drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: messageRow)
-            return
-        }
-        if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
-            drawIconAndText("arrow.uturn.backward", tr("撤销删除", "Undo delete"),
-                            font: NSFont.systemFont(ofSize: u * 0.36, weight: .medium), color: .systemOrange, in: messageRow)
             return
         }
         if showsSystem {
@@ -1107,17 +1124,6 @@ final class KeyboardView: NSView {
         }
     }
 
-    /// 图标 + 文字一起水平居中，两者各自按行的中线垂直居中（用“↩︎”这类字符当图标，基线和汉字对不齐，会偏上）。
-    private func drawIconAndText(_ symbolName: String, _ text: String, font: NSFont, color: NSColor, in r: CGRect) {
-        let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-        let ts = str.size()
-        let sym = symbol(symbolName, size: font.pointSize * 0.9, weight: .semibold, color: color)
-        let ss = sym?.size ?? .zero
-        let gap = sym == nil ? 0 : font.pointSize * 0.35
-        let x0 = r.midX - (ss.width + gap + ts.width) / 2
-        sym?.draw(in: CGRect(x: x0, y: r.midY - ss.height / 2, width: ss.width, height: ss.height))
-        str.draw(at: CGPoint(x: x0 + ss.width + gap, y: r.midY - ts.height / 2))
-    }
 
     /// prefix + body 放不下 width 时，截掉 body 的结尾换成“…”（二分找最多能放几个字）。
     static func fit(_ prefix: String, _ body: String, width: CGFloat, font: NSFont) -> String {
@@ -1336,10 +1342,7 @@ final class KeyboardView: NSView {
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
             // 语音输入按钮（按钮周围留一点余量，好点中）。
             if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { onDictation?(); return }
-            if controller.canUndoDelete, controller.candidates.isEmpty, !showsSystem {
-                if mainRow.contains(p) { controller.undoDelete() }
-                return
-            }
+            if undoRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { pressUndoButton(); return }
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { onPickSystem?(i); return }
                 for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }
