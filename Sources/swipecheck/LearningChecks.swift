@@ -184,11 +184,6 @@ func checkWordPairLearning() throws {
     try Data(#"{"version":1,"english":{"helo":2},"pinyin":{"ni":1}}"#.utf8).write(to: url)
     try loaded.load(from: url)
     check(loaded.learnedCount == 2 && next(loaded) == baseline, "v1 保留原词计数并从空词对开始")
-    try loaded.save(to: url)
-    let migrated = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-    check(migrated?["version"] as? Int == 2 && (migrated?["englishPairs"] as? [Any])?.isEmpty == true
-          && migrated?["english"] as? [String: Int] == ["helo": 2]
-          && migrated?["pinyin"] as? [String: Int] == ["ni": 1], "保存 v1 时写成 v2 并保留中英文计数")
     let corrupt = Data(#"{"version":2,"english":{},"pinyin":{},"englishPairs":[{"words":{"previous":"world","next":"helo"},"count":9}]}"#.utf8)
     try corrupt.write(to: url)
     var rejected = false

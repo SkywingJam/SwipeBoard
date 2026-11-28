@@ -13,12 +13,12 @@ public final class UserLexicon: @unchecked Sendable {
         let next: String
     }
 
-    private struct StoredPair: Codable {
+    private struct StoredPair: Codable, Equatable {
         let words: Pair
         let count: Int
     }
 
-    private struct Contents: Codable {
+    private struct Contents: Codable, Equatable {
         var version = 2
         var english: [String: Int] = [:]
         var pinyin: [String: Int] = [:]
@@ -27,6 +27,7 @@ public final class UserLexicon: @unchecked Sendable {
 
     private let lock = NSLock()
     private let fileLock = NSLock()
+    private var saved: (url: URL, contents: Contents, needsBackup: Bool)?
     private var contents = Contents()
     private var pairCounts: [String: [String: Int]] = [:]
     private var pairOrder: [Pair] = []   // 最早确认的在前面
@@ -36,6 +37,16 @@ public final class UserLexicon: @unchecked Sendable {
     public static var defaultURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SwipeBoard/learning/words.json")
+    }
+
+    /// 探针和测试平台只在显式指定临时词库时读写文件。
+    public static func persistenceURL(arguments: [String], overridePath: String?,
+                                      defaultPath: @autoclosure () -> URL = UserLexicon.defaultURL) -> URL? {
+        if let overridePath { return URL(fileURLWithPath: overridePath) }
+        if arguments.dropFirst().contains(where: {
+            $0.hasPrefix("--probe-") || $0.hasPrefix("--bench-") || $0 == "--test-bench"
+        }) { return nil }
+        return defaultPath()
     }
 
     /// 一次提交里同一个单元只加一次。
@@ -97,6 +108,7 @@ public final class UserLexicon: @unchecked Sendable {
                 }) else { throw CocoaError(.fileReadCorruptFile) }
             } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
                 clear()
+                saved = (url, Contents(), false)
                 return
             }
             let pairs = stored.version == 2 ? stored.englishPairs ?? [] : []
@@ -113,10 +125,12 @@ public final class UserLexicon: @unchecked Sendable {
                 pairCounts = loadedPairs
                 pairOrder = pairs.map(\.words)
             }
+            saved = (url, Contents(english: stored.english, pinyin: stored.pinyin, englishPairs: pairs),
+                     stored.version == 1)
         }
     }
 
-    /// 在后台队列串行调度保存。每次写完整快照，原子替换旧文件。
+    /// 词库变动后才写完整快照，原子替换旧文件。
     public func save(to url: URL) throws {
         try fileLock.withLock {
             let snapshot = lock.withLock {
@@ -126,14 +140,27 @@ public final class UserLexicon: @unchecked Sendable {
                 }
                 return snapshot
             }
+            let previous = saved.flatMap { $0.url == url ? $0 : nil }
+            guard snapshot != (previous?.contents ?? Contents()) else { return }
             let folder = url.deletingLastPathComponent()
-            if !FileManager.default.fileExists(atPath: folder.path) {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                        attributes: [.posixPermissions: 0o700])
+            let files = FileManager.default
+            if !files.fileExists(atPath: folder.path) {
+                try files.createDirectory(at: folder, withIntermediateDirectories: true,
+                                          attributes: [.posixPermissions: 0o700])
             }
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
-            try encoder.encode(snapshot).write(to: url, options: .atomic)
+            let data = try encoder.encode(snapshot)
+            if previous?.needsBackup == true {
+                let backup = url.deletingPathExtension().appendingPathExtension("v1.json")
+                do {
+                    try files.copyItem(at: url.resolvingSymlinksInPath(), to: backup)
+                } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                    // 第一次迁移留下的备份已经存在。
+                }
+            }
+            try data.write(to: url, options: .atomic)
+            saved = (url, snapshot, false)
         }
     }
 

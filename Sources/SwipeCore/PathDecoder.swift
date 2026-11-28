@@ -518,11 +518,13 @@ extension SwipeRecognizer: StrokeRecognizer {
 extension PathDecoder {
     /// 按名字载入词表建解码器。英文（words-en）会顺带载入二元组 bigrams-en（如果有，且 withBigrams 为 true）。
     public static func load(_ name: String, withBigrams: Bool = true) throws -> PathDecoder? {
-        guard let url = Lexicon.url(named: name) else { return nil }
-        let e = try Lexicon.loadEntries(from: url)
+        let e: [(word: String, count: Double, hint: String?)]
+        do { e = try Lexicon.loadEntries(named: name) }
+        catch Lexicon.ResourceError.missing { return nil }
         let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
-        if withBigrams, name == "words-en", let b = Lexicon.url(named: "bigrams-en") {
-            d.setBigrams(try Lexicon.loadBigrams(from: b))
+        if withBigrams, name == "words-en" {
+            do { d.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
+            catch Lexicon.ResourceError.missing { }
         }
         return d
     }

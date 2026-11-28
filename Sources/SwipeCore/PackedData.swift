@@ -41,9 +41,8 @@ struct PackReader {
         }
     }
     mutating func string(_ n: Int) throws -> String {
-        guard n >= 0, n <= p.count - i else { throw PackedFailure.corrupt }
-        defer { i += n }
-        return String(decoding: UnsafeBufferPointer(rebasing: p[i..<(i + n)]), as: UTF8.self)
+        guard let result = String(bytes: try bytes(n), encoding: .utf8) else { throw PackedFailure.corrupt }
+        return result
     }
     mutating func bytes(_ n: Int) throws -> UnsafeBufferPointer<UInt8> {
         guard n >= 0, n <= p.count - i else { throw PackedFailure.corrupt }
@@ -52,11 +51,21 @@ struct PackReader {
     }
     mutating func decimal() throws -> Double {
         let m = try int()
-        guard i < p.count else { throw PackedFailure.corrupt }
+        guard m < 1 << 53, i < p.count else { throw PackedFailure.corrupt }
         let e = Int(p[i]) - 64
         i += 1
         guard abs(e) <= 22 else { throw PackedFailure.corrupt }
         return PackedDecimal.value(UInt64(m), e)
+    }
+
+    /// 差值从上一个序号之后起算，先限制在剩余距离内再相加。
+    mutating func orderedIndex(after previous: Int, count: Int) throws -> Int {
+        let delta = try int()
+        let (start, startOverflow) = previous.addingReportingOverflow(1)
+        guard !startOverflow, start < count, delta < count - start else { throw PackedFailure.corrupt }
+        let (index, overflow) = start.addingReportingOverflow(delta)
+        guard !overflow else { throw PackedFailure.corrupt }
+        return index
     }
 }
 
@@ -98,9 +107,11 @@ enum PackedDecimal {
         let frac = pieces.count == 2 ? pieces[1] : ""
         let digits = pieces[0] + frac
         guard digits.allSatisfy({ $0.isASCII && $0.isNumber }), let m0 = UInt64(digits) else { throw PackedFailure.badCount(String(s)) }
-        var m = m0, e = expPart - frac.count
-        while m != 0, m % 10 == 0 { m /= 10; e += 1 }
-        guard m < 1 << 53, abs(e) <= 22, let expected = Double(s), value(m, e).bitPattern == expected.bitPattern else {
+        var m = m0, trailingZeros = 0
+        while m != 0, m % 10 == 0 { m /= 10; trailingZeros += 1 }
+        let (e, overflow) = expPart.addingReportingOverflow(trailingZeros - frac.count)
+        guard !overflow, (-22...22).contains(e), m < 1 << 53,
+              let expected = Double(s), value(m, e).bitPattern == expected.bitPattern else {
             throw PackedFailure.badCount(String(s))
         }
         return (m, e)
@@ -138,10 +149,14 @@ public enum PackedLexicon {
         return try data.withUnsafeBytes { raw in
             var r = PackReader(p: raw.bindMemory(to: UInt8.self), i: magic.count)
             let n = try r.int()
-            guard n <= r.p.count else { throw PackedFailure.corrupt }
+            guard n <= (r.p.count - r.i) / 5 else { throw PackedFailure.corrupt }
             var words: [String] = []
             words.reserveCapacity(n)
-            for _ in 0..<n { words.append(try r.string(r.int())) }
+            for _ in 0..<n {
+                let length = try r.int()
+                guard length > 0 else { throw PackedFailure.corrupt }
+                words.append(try r.string(length))
+            }
             var counts: [Double] = []
             counts.reserveCapacity(n)
             for _ in 0..<n { counts.append(try r.decimal()) }
@@ -174,12 +189,12 @@ public enum PackedBigrams {
     /// 文本转成紧凑格式。读文本时会跳过的行、次数不合要求或有重复词对时报错，不悄悄丢掉。
     public static func pack(text: String) throws -> Data {
         var pairs: [(a: String, b: String, count: (mantissa: UInt64, exp: Int))] = []
-        var seen = Set<Substring>()
+        var seen = Set<[Substring]>()
         for line in text.split(separator: "\n") {
             let parts = line.split(separator: "\t")
             let words = parts.first?.split(separator: " ") ?? []
             guard parts.count == 2, words.count == 2 else { throw PackedFailure.badLine(String(line)) }
-            guard seen.insert(parts[0]).inserted else { throw PackedFailure.duplicate(String(parts[0])) }
+            guard seen.insert(words).inserted else { throw PackedFailure.duplicate(String(parts[0])) }
             pairs.append((String(words[0]), String(words[1]), try PackedDecimal.parse(parts[1])))
         }
         let vocab = Set(pairs.flatMap { [$0.a, $0.b] }).map { Array($0.utf8) }.sorted { $0.lexicographicallyPrecedes($1) }
@@ -217,28 +232,31 @@ public enum PackedBigrams {
         return try data.withUnsafeBytes { raw in
             var r = PackReader(p: raw.bindMemory(to: UInt8.self), i: magic.count)
             let nWords = try r.int()
-            guard nWords <= r.p.count else { throw PackedFailure.corrupt }
+            guard nWords <= (r.p.count - r.i) / 3 else { throw PackedFailure.corrupt }
             var vocab: [String] = []
             vocab.reserveCapacity(nWords)
             var word: [UInt8] = []
             for _ in 0..<nWords {
                 let shared = try r.int()
                 guard shared <= word.count else { throw PackedFailure.corrupt }
+                let suffix = try r.bytes(r.int())
+                guard !suffix.isEmpty, shared == word.count || suffix[0] > word[shared] else { throw PackedFailure.corrupt }
                 word.removeSubrange(shared...)
-                word.append(contentsOf: try r.bytes(r.int()))
-                vocab.append(String(decoding: word, as: UTF8.self))
+                word.append(contentsOf: suffix)
+                guard let entry = String(bytes: word, encoding: .utf8) else { throw PackedFailure.corrupt }
+                vocab.append(entry)
             }
             let nGroups = try r.int()
+            guard nGroups <= nWords else { throw PackedFailure.corrupt }
             var ids: [(Int, Int)] = []
             var a = -1
             for _ in 0..<nGroups {
-                a += try r.int() + 1
+                a = try r.orderedIndex(after: a, count: nWords)
                 let n = try r.int()
-                guard a < nWords, n <= r.p.count - r.i else { throw PackedFailure.corrupt }
+                guard n > 0, n <= nWords, n <= r.p.count - r.i else { throw PackedFailure.corrupt }
                 var b = -1
                 for _ in 0..<n {
-                    b += try r.int() + 1
-                    guard b < nWords else { throw PackedFailure.corrupt }
+                    b = try r.orderedIndex(after: b, count: nWords)
                     ids.append((a, b))
                 }
             }

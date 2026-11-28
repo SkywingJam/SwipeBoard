@@ -2,6 +2,18 @@ import Foundation
 import CoreGraphics
 
 public enum Lexicon {
+    public enum ResourceError: Error, CustomStringConvertible {
+        case missing(String)
+        case corrupt(String, Error)
+
+        public var description: String {
+            switch self {
+            case .missing(let name): return "找不到词表 \(name)"
+            case .corrupt(let name, let error): return "无法读取词表 \(name)：\(error)"
+            }
+        }
+    }
+
     /// 读“单词<TAB>计数[<TAB>提示]”格式的词表。
     public static func load(from url: URL) throws -> [(String, Double)] {
         try loadEntries(from: url).map { ($0.word, $0.count) }
@@ -36,6 +48,39 @@ public enum Lexicon {
         return out
     }
 
+    /// 先读 App 包里的 .bin，再试包内和源码仓库的 .txt。
+    public static func loadEntries(named name: String) throws -> [(word: String, count: Double, hint: String?)] {
+        try loadEntries(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: sourceDirectory)
+    }
+
+    package static func loadEntries(named name: String, resourceDirectory: URL?, sourceDirectory: URL?)
+        throws -> [(word: String, count: Double, hint: String?)] {
+        try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory, using: loadEntries(from:))
+    }
+
+    public static func loadBigrams(named name: String) throws -> [(String, String, Double)] {
+        try loadResource(name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: sourceDirectory, using: loadBigrams(from:))
+    }
+
+    private static func loadResource<T>(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?,
+                                        using load: (URL) throws -> [T]) throws -> [T] {
+        let urls = [resourceDirectory?.appendingPathComponent("\(name).bin"),
+                    resourceDirectory?.appendingPathComponent("\(name).txt"),
+                    sourceDirectory?.appendingPathComponent("\(name).txt")].compactMap { $0 }
+        var failure: Error?
+        for url in urls where FileManager.default.fileExists(atPath: url.path) {
+            do {
+                let rows = try load(url)
+                guard !rows.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                return rows
+            } catch {
+                failure = error
+            }
+        }
+        if let failure { throw ResourceError.corrupt(name, failure) }
+        throw ResourceError.missing(name)
+    }
+
     /// 英文词表。
     public static func defaultURL() -> URL? { url(named: "words-en") }
 
@@ -43,11 +88,13 @@ public enum Lexicon {
     public static func url(named name: String) -> URL? {
         if let url = Bundle.main.url(forResource: name, withExtension: "txt") { return url }
         if let url = Bundle.main.url(forResource: name, withExtension: "bin") { return url }
-        let repo = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/\(name).txt")
+        let repo = sourceDirectory.appendingPathComponent("\(name).txt")
         return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
     }
+
+    private static let sourceDirectory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Resources", isDirectory: true)
 }
 
 /// 可复现的随机数，给合成轨迹用。

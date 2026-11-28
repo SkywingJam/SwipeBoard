@@ -40,6 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private var lastFrontPID: pid_t?
     /// 个人词库读取失败（文件坏了或版本不认识）：不再写回，免得把原文件覆盖成空的。
     private var learnedWordsReadOnly = false
+    /// 探针默认不读写个人词库。调试学习时用 SWIPEBOARD_LEXICON 指定临时文件。
+    private lazy var learnedWordsURL = UserLexicon.persistenceURL(
+        arguments: CommandLine.arguments, overridePath: ProcessInfo.processInfo.environment["SWIPEBOARD_LEXICON"])
     /// 跟着输入框：键盘上次是按哪个输入框摆的（屏幕坐标）。
     private var placedField: CGRect?
     private let learningQueue = DispatchQueue(label: "SwipeBoard.Learning", qos: .utility)
@@ -59,10 +62,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         SettingsMigration.run()
-        let languages = Self.loadLanguages()
-        guard !languages.isEmpty else {
+        let languages: [Language]
+        do {
+            languages = try Self.loadInputLanguages()
+        } catch {
             let alert = NSAlert()
-            alert.messageText = tr("找不到英文词表 words-en", "English word list words-en is missing")
+            if let resourceError = error as? Lexicon.ResourceError, case .missing = resourceError {
+                alert.messageText = tr("找不到英文词表 words-en", "English word list words-en is missing")
+            } else {
+                alert.messageText = tr("英文词表 words-en 损坏或无法读取", "English word list words-en is damaged or unreadable")
+                NSLog("SwipeBoard: \(error)")
+            }
             alert.runModal()
             NSApp.terminate(nil)
             return
@@ -79,6 +89,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
         controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
+        let runPreview = view.runPreview
+        var mayShowLivePreview = false
+        view.runPreview = { [weak controller] work, done in
+            guard let controller else { done(nil); return }
+            runPreview(work, controller.guardLivePreview { result in
+                mayShowLivePreview = result != nil
+                done(result)
+            })
+        }
+        controller.onWordLearningContextInvalidated = { [weak view] in
+            guard mayShowLivePreview else { return }
+            mayShowLivePreview = false
+            guard let view, view.bigScreen.liveTopOn else { return }
+            // 撤下旧气泡，保留当前笔画和用户保存的实时首选设置。
+            let options = view.bigScreen
+            view.bigScreen.liveTop = false
+            view.bigScreen = options
+        }
         view.bigScreen = BigScreenOptions.load()
         // 普通模式和大屏模式各记一份大小和位置，面板按当前模式读。
         KeyboardPanel.Placement.bigScreen = view.bigScreen.enabled
@@ -641,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             func key(_ a: KeyAction) -> Key { KeyboardLayout.keys(for: .letters).first { $0.action == a }! }
             let space = key(.space), period = KeyboardLayout.keys(for: .letters).first { $0.label == "." }!
             var rare = "?"
-            if let url = Lexicon.url(named: "words-en"), let e = try? Lexicon.loadEntries(from: url) {
+            if let e = try? Lexicon.loadEntries(named: "words-en") {
                 rare = e.dropFirst(30000).first { $0.word.count >= 6 && $0.word.allSatisfy(\.isLetter) }?.word ?? "?"
             }
             var log = ""
@@ -709,14 +737,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 英文必有；系统启用了“拼音 - 简体”且有拼音词表时，再加中文。
     static func loadLanguages() -> [Language] {
-        guard let enURL = Lexicon.defaultURL(), let en = try? Lexicon.load(from: enURL) else { return [] }
-        var langs = [Language(label: "EN", kind: .english,
-                              recognizer: (try? PathDecoder.load("words-en")).flatMap { $0 }
-                                ?? PathDecoder(entries: en.map { ($0.0, $0.1, nil) }, joiner: " "))]
-        if InputSourceGuard.pinyinAvailable, let zhURL = Lexicon.url(named: "pinyin-zh"),
-           let zh = try? Lexicon.loadEntries(from: zhURL) {
-            let decoder = PathDecoder(entries: zh.map { ($0.word, $0.count, $0.hint) }, joiner: "")
-            langs.append(Language(label: "中", kind: .pinyin, recognizer: decoder))
+        (try? loadInputLanguages()) ?? []
+    }
+
+    private static func loadInputLanguages() throws -> [Language] {
+        let en = PathDecoder(entries: try Lexicon.loadEntries(named: "words-en"), joiner: " ")
+        do { en.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
+        catch Lexicon.ResourceError.missing { }
+        catch { NSLog("SwipeBoard: \(error)") }
+        var langs = [Language(label: "EN", kind: .english, recognizer: en)]
+        if InputSourceGuard.pinyinAvailable {
+            do {
+                let zh = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                langs.append(Language(label: "中", kind: .pinyin, recognizer: zh))
+            } catch {
+                NSLog("SwipeBoard: \(error)")
+            }
         }
         return langs
     }
@@ -982,16 +1018,15 @@ extension AppDelegate: NSMenuDelegate {
     var learnedWordCount: Int { controller.learnedWordCount }
 
     private func setUpWordLearning() {
-        do { try controller.loadLearnedWords(from: learnedWordsURL) } catch {
-            learnedWordsReadOnly = true
-            NSLog("SwipeBoard: 读不到个人词库，本次不写回：\(error)")
+        if let learnedWordsURL {
+            do { try controller.loadLearnedWords(from: learnedWordsURL) } catch {
+                learnedWordsReadOnly = true
+                NSLog("SwipeBoard: 读不到个人词库，本次不写回：\(error)")
+            }
         }
-        // 调试探针（--probe-*、--bench-*）运行时不学：探针打的测试词会进用户的词库。
-        // 用 SWIPEBOARD_LEXICON 指定了别的词库文件时照常学（用来验证学习）。
-        let probing = CommandLine.arguments.contains { $0.hasPrefix("--probe") || $0.hasPrefix("--bench") }
-            && ProcessInfo.processInfo.environment["SWIPEBOARD_LEXICON"] == nil
+        let learningAvailable = learnedWordsURL != nil
         controller.wordLearningIsSecure = { [weak self] in
-            guard let self, self.wordLearning, !probing else { return true }
+            guard let self, self.wordLearning, learningAvailable else { return true }
             if IsSecureEventInputEnabled() { return true }
             return self.focusSecure
         }
@@ -1011,7 +1046,7 @@ extension AppDelegate: NSMenuDelegate {
 
     private func refreshFocusSecure() {
         focusSecure = nil
-        if controller.language.kind == .english { controller.invalidateWordLearningContext() }
+        controller.invalidateWordLearningContext()
         focusSecureSeq += 1
         let mine = focusSecureSeq
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -1025,14 +1060,8 @@ extension AppDelegate: NSMenuDelegate {
         }
     }
 
-    /// 个人词库文件。调试：环境变量 SWIPEBOARD_LEXICON=路径 换成别的文件（验证学习时不碰用户的词库）。
-    private var learnedWordsURL: URL {
-        ProcessInfo.processInfo.environment["SWIPEBOARD_LEXICON"].map { URL(fileURLWithPath: $0) } ?? UserLexicon.defaultURL
-    }
-
     private func saveLearnedWords(wait: Bool = false) {
-        guard !learnedWordsReadOnly else { return }
-        let url = learnedWordsURL
+        guard !learnedWordsReadOnly, let url = learnedWordsURL else { return }
         let save = { [controller] in
             do { try controller?.saveLearnedWords(to: url) } catch { NSLog("SwipeBoard: 个人词库保存失败：\(error)") }
         }

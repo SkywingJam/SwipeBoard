@@ -1,0 +1,224 @@
+import Foundation
+import SwipeCore
+
+func checkPackedData(_ only: String? = nil) {
+    let bigrams = Data("SBBG\u{1}".utf8)
+    // 三个词 a、b、c。每个词的前缀长度为 0，其余部分长 1 字节。
+    let vocabulary = bigrams + Data([3, 0, 1, 97, 0, 1, 98, 0, 1, 99])
+    let maxDelta = Data(Array(repeating: UInt8(0xff), count: 8) + [0x7f])
+    let almostMaxDelta = Data([0xfe]) + maxDelta.dropFirst()
+    let valid = vocabulary + Data([1, 0, 1, 1, 1, 64])
+    func group(_ bytes: [UInt8], delta: Data = Data()) -> Data { vocabulary + Data(bytes) + delta }
+    let samples: [(String, Data)] = [
+        ("previous-max", group([1], delta: maxDelta)),
+        ("previous-sum", group([2, 1, 1, 0], delta: almostMaxDelta)),
+        ("next-max", group([1, 0, 1], delta: maxDelta)),
+        ("next-sum", group([1, 0, 2, 1], delta: almostMaxDelta)),
+        ("truncated", Data(valid.dropLast())),
+        ("bad-header", Data([0]) + valid.dropFirst()),
+        ("empty-group", vocabulary + Data([1, 0, 0])),
+        ("invalid-utf8", bigrams + Data([1, 0, 1, 0xff, 1, 0, 1, 0, 1, 64])),
+    ]
+    var exercised = false
+    func rejects(_ name: String, _ work: () throws -> Void) {
+        guard only == nil || only == name else { return }
+        exercised = true
+        do {
+            try work()
+            check(false, "紧凑格式应拒绝 \(name)")
+        } catch is PackedFailure {
+            check(true, "紧凑格式拒绝 \(name)")
+        } catch {
+            check(false, "紧凑格式拒绝 \(name)，但返回了意外错误 \(error)")
+        }
+    }
+    for (name, bytes) in samples {
+        rejects(name) { _ = try PackedBigrams.unpack(bytes) }
+    }
+    rejects("duplicate-whitespace") {
+        _ = try PackedBigrams.pack(text: "a b\t1\na  b\t2\n")
+    }
+    rejects("exponent-underflow") {
+        _ = try PackedLexicon.pack(text: "a\t1.1e\(Int.min)\n")
+    }
+    rejects("exponent-overflow") {
+        _ = try PackedLexicon.pack(text: "a\t10e\(Int.max)\n")
+    }
+    rejects("exponent-min") {
+        _ = try PackedLexicon.pack(text: "a\t1e\(Int.min)\n")
+    }
+    if !exercised { check(false, "没有这一项紧凑格式检查") }
+}
+
+func checkPersonalFocus() throws {
+    let url = try temporaryFixture("personal-focus", #"{"version":1,"english":{"helo":8},"pinyin":{}}"#)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let decoder = PathDecoder(entries: [("hello", 100, nil), ("help", 50, nil), ("hero", 10, nil)], joiner: " ")
+    decoder.params.freqWeight = 0
+    let path = idealPath("helo")
+    for state: Bool? in [true, nil] {
+        let sink = RecordingSink()
+        let c = InputController(sink: sink, recognizer: decoder)
+        try c.loadLearnedWords(from: url)
+        var secure: Bool? = false
+        c.wordLearningIsSecure = { secure }
+        let corpus = decoder.recognize(path, limit: 3).map(\.text)
+        let preview = c.previewWork(path)()
+        var previewText: String?
+        let deliverPreview = c.guardLivePreview { previewText = $0?.text }
+        var jobs: [(work: () -> [SwipeCandidate], done: ([SwipeCandidate]) -> Void)] = []
+        c.runRecognition = { work, done in jobs.append((work, done)) }
+        func finish() {
+            let job = jobs.removeFirst()
+            job.done(job.work())
+        }
+        var committed: [String] = []
+        c.onEvent = { event in
+            if case let .stroke(_, _, _, info, _) = event { committed.append(contentsOf: info.map(\.text)) }
+        }
+        c.swipe(path)
+        let job = jobs.removeFirst()
+        let old = job.work()
+        secure = state
+        c.invalidateWordLearningContext()
+        deliverPreview(preview)
+        job.done(old)
+        let focus = String(describing: state)
+        check(preview?.text == "helo" && old.first?.text == "helo" && !corpus.isEmpty && !corpus.contains("helo"),
+              "焦点 \(focus) 检查确实解出了词表外个人词 helo，语料候选为 \(corpus)")
+        check(previewText == nil, "焦点 \(focus) 拒绝迟到的个人预览，实得 \(previewText ?? "-")")
+        check(sink.text.isEmpty && c.candidates.isEmpty && committed.isEmpty && c.isRecognizing,
+              "焦点 \(focus) 迟到结果回主线程时先不出字，原笔画继续识别，实得 \(sink.text) \(c.candidates)")
+        while !jobs.isEmpty { finish() }
+        check(c.candidates == corpus && sink.text == corpus.first && committed == corpus && !c.isRecognizing,
+              "焦点 \(focus) 原笔画改用语料结果，实得 \(sink.text) \(c.candidates)")
+        c.breakContext()
+        secure = false
+        // 用另一条笔画让 helo 出现在候选栏而不是首选，模拟点下前安全输入状态已变。
+        let pickPath = idealPath("help")
+        c.swipe(pickPath)
+        finish()
+        let alternate: Int? = c.candidates.firstIndex(of: "helo").flatMap { $0 == 0 ? nil : $0 }
+        check(c.candidates.contains("helo") && alternate != nil,
+              "焦点 \(focus) 点选前确实显示了个人候选，实得 \(c.candidates)")
+        secure = state
+        let beforePick = sink.text
+        if let alternate { c.pickCandidate(alternate) }
+        check(sink.text == beforePick && c.candidates.isEmpty, "焦点 \(focus) 拒绝旧个人候选点选")
+        secure = false
+        c.swipe(pickPath)
+        finish()
+        secure = state
+        c.invalidateWordLearningContext()
+        check(c.candidates.isEmpty, "焦点 \(focus) 重新判定时撤下已显示的个人候选")
+    }
+}
+
+func checkLexiconMigration() throws {
+    let legacy = #"{"version":1,"english":{"helo":2},"pinyin":{"ni":1}}"#
+    let url = try temporaryFixture("words", legacy)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let original = Data(legacy.utf8)
+    let backup = url.deletingLastPathComponent().appendingPathComponent("words.v1.json")
+    let model = UserLexicon()
+    let probeURL = UserLexicon.persistenceURL(arguments: ["SwipeBoard", "--probe-frames"],
+                                              overridePath: nil, defaultPath: url)
+    if let probeURL {
+        try model.load(from: probeURL)
+        try model.save(to: probeURL)
+    }
+    check(probeURL == nil, "探针不打开默认个人词库")
+    check(UserLexicon.persistenceURL(arguments: ["SwipeBoard", "--bench-selftest"],
+                                    overridePath: nil, defaultPath: url) == nil, "测试平台不打开默认个人词库")
+    check(UserLexicon.persistenceURL(arguments: ["SwipeBoard", "--probe-daily"],
+                                    overridePath: url.path, defaultPath: url) == url, "探针允许显式指定个人词库")
+    let afterProbe = try Data(contentsOf: url)
+    check(afterProbe == original, "探针保留默认 v1 文件的原始字节")
+    if probeURL != nil { try original.write(to: url) }
+
+    try model.load(from: url)
+    model.forget("absent", in: .english)
+    try model.save(to: url)
+    let cleanSave = try Data(contentsOf: url)
+    check(cleanSave == original && !FileManager.default.fileExists(atPath: backup.path), "未改动的 v1 不迁移也不备份")
+    try original.write(to: url)
+    try model.load(from: url)
+    model.learn(["world"], in: .english)
+    try model.save(to: url)
+    let backupData = try? Data(contentsOf: backup)
+    let migrated = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+    check(backupData == original && migrated?["version"] as? Int == 2
+          && migrated?["english"] as? [String: Int] == ["helo": 2, "world": 1]
+          && migrated?["pinyin"] as? [String: Int] == ["ni": 1], "首次迁移写入 v2，并保留原 v1 字节")
+    let priorBackup = Data("previous backup".utf8)
+    try priorBackup.write(to: backup)
+    try original.write(to: url)
+    try model.load(from: url)
+    model.learn(["other"], in: .english)
+    try model.save(to: url)
+    let retained = try Data(contentsOf: backup)
+    let updated = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+    check(retained == priorBackup && (updated?["english"] as? [String: Int])?["other"] == 1,
+          "已有备份时保留备份，仍写入新词库")
+}
+
+func checkTypedSymbol() throws {
+    let url = try temporaryFixture("typed-symbol", "")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let decoder = PathDecoder(entries: [("alpha", 5, nil)], joiner: " ")
+    let c = InputController(sink: RecordingSink(), recognizer: decoder)
+    c.wordLearningIsSecure = { false }
+    for ch in "alpha+b alpha " {
+        c.tap(ch == " " ? special(.space) : key(ch, ch == "+" ? .symbols : .letters))
+    }
+    try c.saveLearnedWords(to: url)
+    let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+    let words = stored?["english"] as? [String: Int]
+    let pairs = stored?["englishPairs"] as? [[String: Any]]
+    check(words == ["b": 1, "alpha": 1] && pairs?.count == 1
+          && pairs?.first?["words"] as? [String: String] == ["previous": "b", "next": "alpha"],
+          "符号前的字母丢弃，符号后的字母单独学习，实得 \(String(describing: words)) \(String(describing: pairs))")
+}
+
+func checkResourceFallback() throws {
+    let bad = try temporaryFixture("fixture", "broken packed resource", extension: "bin")
+    let folder = bad.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("source", isDirectory: true)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    let text = source.appendingPathComponent("fixture.txt")
+    try Data("nihao\t10\t你好\n".utf8).write(to: text)
+    let fallback = try? Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
+    check(fallback?.count == 1 && fallback?.first?.word == "nihao" && fallback?.first?.hint == "你好",
+          "损坏的 bin 回退到文本词表，保留拼音提示")
+    let bundledText = folder.appendingPathComponent("fixture.txt")
+    try Data("bundled\t10\n".utf8).write(to: bundledText)
+    let bundled = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
+    check(bundled.first?.word == "bundled", "包内 txt 优先于源码仓库的 txt")
+    try PackedLexicon.pack(text: "packed\t10\n").write(to: bad)
+    let packed = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
+    check(packed.first?.word == "packed", "可读取的包内 bin 优先于 txt")
+    try Data("broken packed resource".utf8).write(to: bad)
+    try FileManager.default.removeItem(at: bundledText)
+    try FileManager.default.removeItem(at: text)
+    for (name, missing) in [("fixture", false), ("absent", true)] {
+        do {
+            _ = try Lexicon.loadEntries(named: name, resourceDirectory: folder, sourceDirectory: source)
+            check(false, "资源应报告 \(missing ? "缺失" : "损坏")")
+        } catch Lexicon.ResourceError.missing {
+            check(missing, "缺失的资源报告缺失")
+        } catch Lexicon.ResourceError.corrupt {
+            check(!missing, "损坏的资源报告损坏")
+        } catch {
+            check(false, "意外资源错误 \(error)")
+        }
+    }
+}
+
+private func temporaryFixture(_ name: String, _ text: String, extension ext: String = "json") throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent(name).appendingPathExtension(ext)
+    try Data(text.utf8).write(to: url)
+    return url
+}

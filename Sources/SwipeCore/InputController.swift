@@ -84,6 +84,7 @@ public final class InputController {
     private var predictionsNeedSpace = false
     /// 和 candidates 一一对应：显示用的拆分（如 “wo de”）和汉字提示。
     private var candidateInfo: [SwipeCandidate] = []
+    private var candidateGeneration: Int?
     public private(set) var selectedCandidate: Int?
     public let languages: [Language]
     public private(set) var languageIndex = 0
@@ -104,11 +105,23 @@ public final class InputController {
     public var wordLearningIsSecure: (() -> Bool?)? {
         didSet { invalidateWordLearningContext() }
     }
+    /// 焦点重新判定时，App 撤下已经显示的实时首选。
+    public var onWordLearningContextInvalidated: (() -> Void)?
+    private var focusGeneration = 0
+    /// previewWork 与 guardLivePreview 在同一次主线程调度中交接这一份快照。
+    private var previewFocus = (generation: 0, usesPersonalData: false)
     private let userLexicon = UserLexicon()
     private let learningLabeler = ImplicitLabeler()
     /// 最近确认的英文词。整词退格时保留，供随后的重滑或手打改正使用。
     private var confirmedLearningWord: String?
     private var canLearn: Bool { !suppressOutput && wordLearningIsSecure?() == false }
+    private var personalDataGeneration: Int? {
+        canLearn && language.recognizer is PathDecoder ? focusGeneration : nil
+    }
+
+    private func personalDataIsCurrent(_ generation: Int) -> Bool {
+        generation == focusGeneration && canLearn
+    }
     /// 识别在哪里跑。为空时在调用线程上同步识别（自检）；App 里放到后台队列，done 回主线程调用。
     /// 识别期间到来的操作（点键、下一笔、切换语言、收起等）按顺序排队，识别结果出字后再依次执行，
     /// 效果和同步识别完全一样，只是晚几十毫秒。点候选和“撤销删除”例外：它们针对的是屏幕上的旧候选，直接忽略。
@@ -134,7 +147,11 @@ public final class InputController {
     /// 点了这些标点时，会删掉前面紧跟在词后的空格（hello + 空格 + . → hello.）。
     private static let attachingPunctuation: Set<Character> = [".", ",", "?", "!", ";", ":", ")"]
     /// 最近一个完整的词（英文），作为下一笔的上下文。打了字母、标点、回车或移动光标后清空。
-    private var contextWord: String?
+    private var swipeContext: (word: String, generation: Int?)?
+    private var contextWord: String? {
+        guard let swipeContext, swipeContext.generation.map(personalDataIsCurrent) != false else { return nil }
+        return swipeContext.word
+    }
 
     public init(sink: TextSink, languages: [Language]) {
         precondition(!languages.isEmpty)
@@ -171,14 +188,19 @@ public final class InputController {
         userLexicon.forget(word, in: kind)
     }
 
-    /// 焦点重新判定前丢掉未确认的输入，也撤下已显示的个人推荐。
+    /// 焦点重新判定时，撤下旧的个人候选和推荐，并作废在途的个人识别。
     public func invalidateWordLearningContext() {
+        focusGeneration &+= 1
         learningLabeler.handle(.contextBreak)
+        let hadPersonalSuggestions = candidateGeneration != nil || predictionsUseLearning
+        if candidateGeneration != nil { clearCandidates() }
         if predictionsUseLearning {
             predictions = []
             predictionsUseLearning = false
-            onChange?()
         }
+        if swipeContext?.generation != nil { swipeContext = nil }
+        onWordLearningContextInvalidated?()
+        if hadPersonalSuggestions { onChange?() }
     }
 
     /// 发起系统拼音候选点选前取回调。成功上屏后在主线程调用回调，须在 breakContext 前。
@@ -198,13 +220,15 @@ public final class InputController {
 
     private func publish(_ event: InputEvent, allowLearning: Bool = true) {
         switch event {
-        case .cursor, .deleteWords, .undo, .redo, .language, .contextBreak, .predict:
+        case .contextBreak:
+            invalidateWordLearningContext()
+        case .cursor, .deleteWords, .undo, .redo, .language, .predict:
             learningLabeler.handle(.contextBreak)
         default:
             if allowLearning, canLearn {
                 learningLabeler.handle(event)
             } else {
-                invalidateWordLearningContext()
+                learningLabeler.handle(.contextBreak)
             }
         }
         onEvent?(event)
@@ -237,9 +261,9 @@ public final class InputController {
 
     // 在主线程取语言和安全状态；词库快照在后台实际解码时读取。
     private func recognitionWork(_ points: [CGPoint], limit: Int, times: [Double],
-                                 useLearning: Bool) -> () -> [SwipeCandidate] {
+                                 useLearning: Bool, useContext: Bool = true) -> () -> [SwipeCandidate] {
         let recognizer = language.recognizer
-        let context = language.kind == .english ? contextWord : nil
+        let context = useContext && language.kind == .english ? contextWord : nil
         let t = times.count == points.count ? times : nil
         if useLearning, let decoder = recognizer as? PathDecoder {
             let lexicon = userLexicon
@@ -291,10 +315,10 @@ public final class InputController {
             consumeShift()
             lastWasWordChar = true
             // 逗号、分号、冒号后句子还在继续：保留前一个词，推荐下一个词（插入时先补空格）。
-            let keep = Self.continuingPunctuation.contains(c) ? contextWord : nil
+            let keep = Self.continuingPunctuation.contains(c) ? swipeContext : nil
             clearSwipe()
             if let keep {
-                contextWord = keep
+                swipeContext = keep
                 showPredictions(needSpace: true)
             }
         case .space:
@@ -302,9 +326,9 @@ public final class InputController {
             let afterWord = lastWasWordChar && language.kind == .english
             lastWasWordChar = false
             // 空格不打断上下文：“thank” 空格 “you” 仍按 thank 判断下一个词。
-            let keep = contextWord
+            let keep = swipeContext
             clearSwipe()
-            contextWord = keep
+            swipeContext = keep
             spaceAfterWord = afterWord
             showPredictions(needSpace: false)
         case .enter:
@@ -346,31 +370,42 @@ public final class InputController {
     /// 设置了 runRecognition 时在后台识别，出字和之后排队的操作等结果回来再做。
     public func swipe(_ points: [CGPoint], times: [Double] = []) {
         if deferIfBusy({ [unowned self] in self.swipe(points, times: times) }) { return }
-        // 识别期间其他操作都在排队，状态不会变，所以这里取的上下文和出字时一致。
-        let useLearning = canLearn
-        let work = recognitionWork(points, limit: 3, times: times, useLearning: useLearning)
-        guard let run = runRecognition else {
-            finishSwipe(points, times: times, info: work(), allowLearning: useLearning)
-            return
-        }
+        // 其他按键排队等待，焦点仍可能在后台识别期间改变。
+        let personalGeneration = personalDataGeneration
+        let work = recognitionWork(points, limit: 3, times: times, useLearning: personalGeneration != nil)
+        let run = runRecognition ?? { work, done in done(work()) }
         isRecognizing = true
         recognitionGeneration += 1
         let generation = recognitionGeneration
         let learningRevision = learningLabeler.revision
-        run(work) { [weak self] info in
+        let complete: ([SwipeCandidate], Int?) -> Void = { [weak self] info, personalGeneration in
             guard let self, generation == self.recognitionGeneration else { return }
             self.isRecognizing = false
             self.finishSwipe(points, times: times, info: info,
-                             allowLearning: useLearning && self.learningLabeler.revision == learningRevision)
+                             personalGeneration: personalGeneration,
+                             allowLearning: personalGeneration != nil && self.learningLabeler.revision == learningRevision)
             self.drainDeferred()
+        }
+        run(work) { [weak self] info in
+            guard let self, generation == self.recognitionGeneration else { return }
+            if let personalGeneration, !self.personalDataIsCurrent(personalGeneration) {
+                // 焦点变了。保留这一笔和排队操作，在同一队列用通用词表重跑。
+                if personalGeneration == self.focusGeneration { self.invalidateWordLearningContext() }
+                let fallback = self.recognitionWork(points, limit: 3, times: times, useLearning: false, useContext: false)
+                run(fallback) { complete($0, nil) }
+            } else {
+                complete(info, personalGeneration)
+            }
         }
     }
 
     /// 滑动途中的实时首选（大屏模式）：返回一个可以在后台线程跑的识别，结果是“如果现在松手会出的首选”
-    /// （文字按 Shift 处理过，拼音带汉字提示）。不改变任何状态。
+    /// （文字按 Shift 处理过，拼音带汉字提示）。
     public func previewWork(_ points: [CGPoint], times: [Double] = []) -> () -> (text: String, hint: String?)? {
         let english = language.kind == .english
-        let work = recognitionWork(points, limit: 1, times: times, useLearning: canLearn)
+        let usesPersonalData = personalDataGeneration != nil
+        previewFocus = (focusGeneration, usesPersonalData)
+        let work = recognitionWork(points, limit: 1, times: times, useLearning: usesPersonalData)
         let shift = shift
         return {
             guard let top = work().first else { return nil }
@@ -386,7 +421,22 @@ public final class InputController {
         }
     }
 
-    private func finishSwipe(_ points: [CGPoint], times: [Double], info: [SwipeCandidate], allowLearning: Bool) {
+    /// App 与 previewWork 在同一主线程调用栈中创建交付回调。后台工作结束后在主线程核对焦点。
+    public func guardLivePreview(_ done: @escaping ((text: String, hint: String?)?) -> Void)
+        -> ((text: String, hint: String?)?) -> Void {
+        let focus = previewFocus
+        return { [weak self] result in
+            guard let self, focus.generation == self.focusGeneration,
+                  !focus.usesPersonalData || self.personalDataIsCurrent(focus.generation) else {
+                done(nil)
+                return
+            }
+            done(result)
+        }
+    }
+
+    private func finishSwipe(_ points: [CGPoint], times: [Double], info: [SwipeCandidate],
+                             personalGeneration: Int?, allowLearning: Bool) {
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
         spaceAfterWord = false
@@ -401,10 +451,11 @@ public final class InputController {
         if english { consumeShift() }
         candidates = found
         candidateInfo = info
+        candidateGeneration = personalGeneration
         selectedCandidate = 0
         predictions = []
         predictionsUseLearning = false
-        contextWord = info.first?.units.last
+        swipeContext = info.first?.units.last.map { ($0, personalGeneration) }
         swipedWord = top
         lastWasWordChar = true
         onChange?()
@@ -413,10 +464,15 @@ public final class InputController {
     /// 点候选词：把刚滑出来的词换掉。
     public func pickCandidate(_ index: Int) {
         guard !busy else { return }
-        guard index < candidates.count, let current = swipedWord, index != selectedCandidate else { return }
+        if let candidateGeneration, !personalDataIsCurrent(candidateGeneration) {
+            invalidateWordLearningContext()
+            return
+        }
+        guard candidates.indices.contains(index), let current = swipedWord, index != selectedCandidate else { return }
         let word = candidates[index]
+        let context = candidateInfo[index].units.last.map { ($0, candidateGeneration) }
         publish(.pick(index: index, text: word))
-        if index < candidateInfo.count { contextWord = candidateInfo[index].units.last }
+        swipeContext = context
         sink.deleteBackward(current.count)
         sink.insert(word)
         swipedWord = word
@@ -436,7 +492,7 @@ public final class InputController {
         }
         let corpus = decoder.nextWords(after: word)
         let words = canLearn ? decoder.nextWords(after: word, userLexicon: userLexicon) : corpus
-        predictionsUseLearning = words != corpus
+        predictionsUseLearning = swipeContext?.generation != nil || words != corpus
         predictions = words.map { applyShift($0) }
         predictionsNeedSpace = needSpace
     }
@@ -450,13 +506,14 @@ public final class InputController {
             return
         }
         let word = predictions[index]
+        let generation = predictionsUseLearning ? focusGeneration : nil
         publish(.predict(word))
         if predictionsNeedSpace { sink.insert(" ") }
         sink.insert(word)
         consumeShift()
         clearSwipe()
         swipedWord = word
-        contextWord = word.lowercased()
+        swipeContext = (word.lowercased(), generation)
         lastWasWordChar = true
         showPredictions(needSpace: true)
         onChange?()
@@ -568,7 +625,7 @@ public final class InputController {
         if deferIfBusy({ [unowned self] in self.breakContext() }) { return }
         publish(.contextBreak)
         guard swipedWord != nil || lastWasWordChar || !candidates.isEmpty
-                || spaceAfterWord || canUndoDelete || canRedoDelete || contextWord != nil else { return }
+                || spaceAfterWord || canUndoDelete || canRedoDelete || swipeContext != nil else { return }
         clearSwipe()
         lastWasWordChar = false
         onChange?()
@@ -627,10 +684,15 @@ public final class InputController {
         spaceAfterWord = false
         canUndoDelete = false
         canRedoDelete = false
-        contextWord = nil
+        swipeContext = nil
         swipedWord = nil
+        clearCandidates()
+    }
+
+    private func clearCandidates() {
         candidates = []
         candidateInfo = []
+        candidateGeneration = nil
         selectedCandidate = nil
     }
 

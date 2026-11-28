@@ -24,6 +24,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 建证书（换电脑时）：用 `/usr/bin/openssl` 生成带 `extendedKeyUsage=codeSigning`、`keyUsage=digitalSignature` 的自签名证书，导出 p12，再 `security import id.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`。不用设为受信任，codesign 照样能用。用系统自带的 `/usr/bin/openssl`（LibreSSL）导出的 p12 能直接导入（实测）；换用 Homebrew 的 OpenSSL 3 以上时可能要加 `-legacy`（没试过）。
 - 每次打包的 `CFBundleVersion` 带时间戳。
 - 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把三份文本转成紧凑格式放进 App（8.3 MB → 3.0 MB，读入约 510 ms → 11 ms），打包时把读回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/PackedData.swift`：次数存文本里的十进制数字本身，还原出的 Double 和解析文本按位相同；二元组按词排序存（顺序和文本不同，结果一样）。`perf-check` 的 `packed_mismatch` 再用两种数据各建一遍解码器比对识别结果。改了文本格式（比如加一列）要同时改打包格式。
+- 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
 ## 发布
@@ -105,13 +106,13 @@ nice -n 10 .build/release/swipecheck --learn-replay --pairs --context "$D/futo/f
 
 ### 个人词库在 App 里怎么接的
 
-- 启动时 `loadLearnedWords()`。收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。`~/Library/Application Support/SwipeBoard/learning/words.json` 的 v2 格式保留 `english`、`pinyin` 原计数，新增 `englishPairs`。旧文件载入后从空词对开始，下次保存写 v2。
+- 启动时 `loadLearnedWords()`。收起键盘、清除时在后台队列 `saveLearnedWords()`，退出时等保存完。内容有变动才写盘。`~/Library/Application Support/SwipeBoard/learning/words.json` 的 v2 格式保留 `english`、`pinyin` 原计数，新增 `englishPairs`。载入 v1 时从空词对开始，第一次改动后写成 v2，先在同目录保留 `words.v1.json`。已有备份时保留原备份。
 - 英文用已确认的上一词接当前笔首词，也学同一笔内相邻的词。两端都要符合原来单词学习的格式。一次确认里的同一对只记一次，紧接着整词退格扣一次，计数范围 0–8。每次确认刷新顺序，超过 512 对时淘汰最久未确认的一对。清除词库清除所有词对，忘词也会移除相关词对。
 - 词对至少确认两次才参与解码和预测。解码从二元组代价减去 `0.65 × ln(次数)`，首词仍按 65% 二元组和 35% 一元词频混合。推荐按语料条件概率排序，已达门槛的词对增加 `0.015 × 次数`，第二次增加 0.03，最高 0.12。
 - `wordLearningIsSecure`：设置里关了、系统安全输入开着、焦点是密码框、焦点状态还没读出来或读失败，都返回“不安全”（不学也不用）。焦点状态缓存在 `AppDelegate.focusSecure`，焦点变化、切换 App、点鼠标、显示键盘时清空并在后台重读（和日常记录共用 `DailyRecorder.focusedIsSecure`）。测试平台运行期间换成恒为“不安全”，结束时恢复。
-- 重新判定英文输入焦点时，丢弃未确认的输入、清空学习的上一词，并撤下已显示的个人推荐。密码框和未知焦点只使用通用语料推荐。
+- 重新判定输入焦点时，丢弃未确认的学习记录，并撤下已显示的个人候选、推荐和实时首选。焦点变化后才返回的个人解码结果会作废，原笔画在识别队列用通用词表再算一次。密码框和未知焦点只使用通用语料。点旧个人候选时也会检查焦点。
 - 选系统拼音候选：点选前取 `systemCandidateConfirmation()`，系统确认上屏后调用，再 `breakContext()`。
-- 探针（`--probe-*`、`--bench-*`）运行时不学，免得测试词进用户词库。验证学习时用环境变量 `SWIPEBOARD_LEXICON=临时文件` 换一个词库文件（这时探针照常学）：`--probe-frames` 往 TextEdit 滑完，临时文件里应有 hello、world、this；往密码框滑应什么都没学。不要动用户的 `words.json`。
+- 用 `--probe-*`、`--bench-*` 或 `--test-bench` 启动时跳过默认个人词库的读取和保存。验证学习时用 `SWIPEBOARD_LEXICON=临时文件` 指定专用词库。探针按普通输入的学习规则读写该文件。`--probe-frames` 往 TextEdit 滑完，临时文件里应有 hello、world、this。密码框里的滑动不应更新计数。
 - 读词库失败（文件坏了、版本不认识）时本次运行不写回，原文件保留。
 - 焦点监听（`FocusFollower`）一直开着，每次焦点变化都重读“是不是密码框”（按 Tab 换进密码框也能察觉）；只有打开“跟着输入框”才弹出、挪动、隐藏键盘，也才让 Chrome、Electron 打开辅助功能支持。换到别的 App 时作废上下文（撤销 / 重做删词不会发到新 App）。
 

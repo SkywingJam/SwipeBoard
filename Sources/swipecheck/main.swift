@@ -101,6 +101,19 @@ final class RecordingSink: TextSink {
     }
 }
 
+// 单独执行可能中止进程的坏数据检查，便于对照修复前的行为。
+if let i = CommandLine.arguments.firstIndex(of: "--check-packed-case"), i + 1 < CommandLine.arguments.count {
+    checkPackedData(CommandLine.arguments[i + 1])
+    exit(failures == 0 ? 0 : 1)
+}
+if CommandLine.arguments.contains("--check-input-regressions") {
+    try checkPersonalFocus()
+    try checkLexiconMigration()
+    try checkTypedSymbol()
+    try checkResourceFallback()
+    exit(failures == 0 ? 0 : 1)
+}
+
 // --lexicon pinyin-zh：换成拼音词表，只跑准确率评测。
 let lexiconName: String = {
     if let i = CommandLine.arguments.firstIndex(of: "--lexicon"), i + 1 < CommandLine.arguments.count {
@@ -122,18 +135,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--pack") {
     let args = CommandLine.arguments
     guard i + 2 < args.count else { print("用法：swipecheck --pack 输入.txt 输出.bin"); exit(2) }
     let src = URL(fileURLWithPath: args[i + 1]), dst = URL(fileURLWithPath: args[i + 2])
-    let text = try String(contentsOf: src, encoding: .utf8)
-    let data: Data
-    let mismatch: Int
-    if src.lastPathComponent.hasPrefix("bigrams") {
-        data = try PackedBigrams.pack(text: text)
-        mismatch = try bigramMismatch(PackedBigrams.unpack(data), Lexicon.loadBigrams(from: src))
-    } else {
-        data = try PackedLexicon.pack(text: text)
-        mismatch = try lexiconMismatch(PackedLexicon.unpack(data), Lexicon.loadEntries(from: src))
+    do {
+        let text = try String(contentsOf: src, encoding: .utf8)
+        let data: Data
+        let mismatch: Int
+        if src.lastPathComponent.hasPrefix("bigrams") {
+            data = try PackedBigrams.pack(text: text)
+            mismatch = try bigramMismatch(PackedBigrams.unpack(data), Lexicon.loadBigrams(from: src))
+        } else {
+            data = try PackedLexicon.pack(text: text)
+            mismatch = try lexiconMismatch(PackedLexicon.unpack(data), Lexicon.loadEntries(from: src))
+        }
+        guard mismatch == 0 else { print("打包后读回来和文本不一样：\(mismatch) 处"); exit(1) }
+        try data.write(to: dst)
+    } catch {
+        FileHandle.standardError.write(Data("打包失败：\(error)\n".utf8))
+        exit(1)
     }
-    guard mismatch == 0 else { print("打包后读回来和文本不一样：\(mismatch) 处"); exit(1) }
-    try data.write(to: dst)
     exit(0)
 }
 // --learn-replay [--pairs] [--context] [--trace 答案] <文件或目录>...
@@ -240,6 +258,12 @@ if CommandLine.arguments.contains("--tune") {
 }
 
 if !evalOnly {
+    print("\n[回归检查]")
+    checkPackedData()
+    try checkPersonalFocus()
+    try checkLexiconMigration()
+    try checkTypedSymbol()
+    try checkResourceFallback()
     try checkWordLearning()
     try checkWordPairLearning()
     print("\n[输入逻辑]")

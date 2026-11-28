@@ -128,7 +128,7 @@ public final class ImplicitLabeler {
             // 解码器只收字母，整项含数字时不学习其中的字母片段。
             if typed.count <= UserLexicon.maxLength { typed.append(ch) }
         } else if ch != nil {
-            onLearningEvidence?(.boundary)
+            dropAll()
         }
     }
 
