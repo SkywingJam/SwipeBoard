@@ -1556,12 +1556,76 @@ enum DrawBench {
         var full: [Double] = []
         for _ in 0..<5 { full.append(view.fullRenderForBench()) }
 
+        // 第一次使用（放在整块重画之后，不改变前面各项的测量条件）：收起再显示键盘（缓存全清），空闲一会儿（窗口里空闲时提前画图：按窗口里的节奏，这段时间能画几张
+        // 算几张，见 KeyboardView.idleForBench），然后第一次做某个操作，取最长的一帧。
+        // - draw_first_toggle_max：空闲 1 秒后，符号层来回、Shift 两次、切换语言来回（光标先移到键上，大屏模式会浮起），
+        //   每两次之间空闲 0.3 秒，切换语言后 0.8 秒（--probe-frames 的节奏）。普通、大屏、高对比三种。
+        // - draw_first_hover_max：大屏模式（含高对比）空闲 4 秒后，鼠标划过字母层除数字行以外的每个键，再点每个字母
+        //   （弹出放大字母）。数字行的小图排在最后，缓存放不下时现画，不计。
+        var firstToggle: [Double] = []
+        var firstHover: [Double] = []
+        var topBaseMismatch = 0
+        let verbose = ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil
+        func tapKey(_ k: CGPoint, _ out: inout [Double]) {
+            out.append(step { view.hoverForBench(unit: k) })
+            out.append(step { view.beginForBench(units: [k]) })
+            out.append(step { view.endForBench(unit: k) })
+        }
+        for mode in ["普通", "大屏", "高对比"] {
+            var o = BigScreenOptions()
+            o.enabled = mode != "普通"
+            o.highContrast = mode == "高对比"
+            view.bigScreen = o
+            if controller.shift != .off { press(.shift, Date().addingTimeInterval(-5)) }
+            if controller.shift != .off { press(.shift, Date().addingTimeInterval(-4)) }
+            view.reshowForBench()
+            view.commitForBench()
+            var drawn = view.idleForBench(seconds: 1)
+            for (a, idle) in [(KeyAction.toggleLayer, 0.3), (.toggleLayer, 0.3), (.shift, 0.3), (.shift, 0.3), (.globe, 0.8), (.globe, 0.8)] {
+                // 两次 Shift 隔开 0.4 秒以上（不然是双击、大写锁定）。忙等而不是 sleep：sleep 时 CPU 降频，
+                // 下一步会比测速里其他步骤慢好几倍（实测 0.7 → 4.5 ms），数字没法比。
+                if a == .shift, controller.shift == .once { let t = CACurrentMediaTime(); while CACurrentMediaTime() - t < 0.45 {} }
+                let n = firstToggle.count
+                tapKey(center(a), &firstToggle)
+                check("第一次使用（\(mode)）：\(a)")
+                if verbose { print(String(format: "  第一次 %@ %@：移到键上 %.2f / 按下 %.2f / 松开 %.2f ms", mode, "\(a)", firstToggle[n], firstToggle[n + 1], firstToggle[n + 2])) }
+                drawn += view.idleForBench(seconds: idle)
+            }
+            if controller.shift != .off { press(.shift, Date().addingTimeInterval(-5)) }
+            if controller.shift != .off { press(.shift, Date().addingTimeInterval(-4)) }
+            let m = view.topBaseMismatchForBench()
+            if m != 0 { print("顶层铺底和整个现画不一样（\(mode)）：\(m) 像素"); topBaseMismatch = max(topBaseMismatch, m < 0 ? 1 : m) }
+            if verbose { print("  \(mode)：切换期间提前画了 \(drawn) 张") }
+            guard mode != "普通" else { continue }
+            view.reshowForBench()
+            view.commitForBench()
+            let pre = view.idleForBench(seconds: 4)
+            let letters = KeyboardLayout.keys(for: .letters).filter { !$0.label.allSatisfy(\.isNumber) }
+            for k in letters { firstHover.append(step { view.hoverForBench(unit: k.center) }) }
+            check("第一次使用（\(mode)）：鼠标划过每个键")
+            for k in letters where k.isLetter {
+                firstHover.append(step { view.beginForBench(units: [k.center]) })
+                firstHover.append(step { view.endForBench(unit: k.center) })
+            }
+            check("第一次使用（\(mode)）：点每个字符键")
+            let c = view.cacheBytesForBench
+            func mb(_ b: Int) -> String { String(format: "%.1f MB", Double(b) / 1_048_576) }
+            print("\(mode)：空闲 4 秒提前画了 \(pre) 张；缓存：按键底图 \(mb(c.keys))，按键小图 \(c.tileCount) 张 \(mb(c.tiles))，"
+                  + "放大字母 \(c.popupCount) 张 \(mb(c.popups))，顶层的底 \(mb(c.topBase))；整块键盘一张 \(mb(c.keyboard))")
+        }
+        if verbose, let i = firstHover.indices.max(by: { firstHover[$0] < firstHover[$1] }) { print(String(format: "  第一次划过 / 点键最长 %.2f ms（第 %d 步）", firstHover[i], i)) }
+        view.bigScreen = BigScreenOptions()
+        view.commitForBench()
+        if topBaseMismatch > 0 { stale = max(stale, topBaseMismatch); staleAt = "顶层铺底和整个现画不一样" }
+
+
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
         let out: [String: Double] = [
             "draw_frame_p50_ms": q(frame, 0.5), "draw_frame_p95_ms": q(frame, 0.95),
             "draw_tap_p95_ms": q(tap, 0.95), "draw_toggle_p95_ms": q(toggle, 0.95), "draw_release_p95_ms": q(release, 0.95),
             "draw_full_ms": q(full, 0.5), "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
             "draw_lang_big_max_ms": langBig.max() ?? -1,
+            "draw_first_toggle_max_ms": firstToggle.max() ?? -1, "draw_first_hover_max_ms": firstHover.max() ?? -1,
             "release_en_p50_ms": q(releaseLatency["en"] ?? [-1], 0.5), "release_en_p95_ms": q(releaseLatency["en"] ?? [-1], 0.95),
             "release_zh_p50_ms": q(releaseLatency["zh"] ?? [-1], 0.5), "release_zh_p95_ms": q(releaseLatency["zh"] ?? [-1], 0.95),
         ]

@@ -60,6 +60,7 @@ final class KeyboardView: NSView {
             if !bigScreen.focusOn { hoverKey = nil }
             else if hoverKey == nil, let p = hoverPoint { hoverKey = hoverKeyAt(p) }
             if !bigScreen.liveTopOn { setBubble(nil) }
+            prewarmGen += 1
             applyTheme()
             if bigScreen.effectiveFontScale != oldValue.effectiveFontScale {
                 // 字号变了：所有画好的图都作废。
@@ -122,7 +123,9 @@ final class KeyboardView: NSView {
     // - keysView：按键底图，永远是“没按下任何键”的样子，按样子（大小写、符号层、语言）缓存，切换时直接换图。
     // - tilesView：按下的键、删词时的退格键、移动光标时的空格键，各自一张键大小的小图盖在底图上。小图按状态缓存。
     // - trailView：滑动轨迹，CAShapeLayer。
-    // 顶层也按内容缓存几张。空闲时提前画好接下来可能要用的图（prewarmNext），切换语言那一帧只换图。
+    // 顶层也按内容缓存几张，候选变了重画时先铺一张不随候选变的底（topBase）。弹出的放大字母按键缓存。
+    // 空闲时提前画好接下来可能要用的图（prewarmNext）：切换语言、符号层、Shift 那一帧只换图，大屏模式第一次浮起、
+    // 弹出放大字母也不用现画。按键小图和放大字母按字节封顶（ImageCache）。
     // 背景是系统毛玻璃（glass）加一层半透明底色（tintView），由显卡合成。
 
     private lazy var keysView: PaintView = {
@@ -146,9 +149,11 @@ final class KeyboardView: NSView {
         let v = PaintView { [unowned self] r in
             let t0 = CACurrentMediaTime()
             defer { Self.topDrawSeconds += CACurrentMediaTime() - t0 }
-            self.drawHandles(self.unit)
+            if !self.topView.drawingOnBase { self.drawTopBase() }
             self.drawCandidates(self.unit * self.fontScale)
         }
+        // 拖动条、两角和两端的按钮先画好一张底（topBase），重画候选时直接铺上，只画文字。
+        v.base = { [unowned self] scale in self.topBaseCache[self.topBaseKey(scale: scale)] }
         // 显示系统候选时不用缓存：画的时候要记下各候选的点击范围（systemRects）。
         v.cachedImage = { [unowned self] scale in
             guard !self.showsSystem else { return nil }
@@ -182,30 +187,47 @@ final class KeyboardView: NSView {
     // 按键底图按样子缓存，其他常用样子在空闲时提前画好（见上面“分层重画”）。
     private var keysCache: [KeysLook: CGImage] = [:]
     private var prewarmScheduled = false
+    /// 停止操作（按下、拖动、松开、鼠标移动）多久之后开始提前画图，之后每两张之间留多久（让鼠标事件插得进来）。
+    /// 以前每 0.3 秒才画一张，刚显示键盘、刚切换样子后一两秒内要用的图常常还没画好
+    /// （2026-11-28 真实窗口：第一次切到符号层现画底图 10 ms，掉 1–2 帧）。
+    static let prewarmDelay = 0.3
+    static let prewarmGap = 0.03
+    /// 上一次鼠标事件（按下、拖动、松开、移动）的时间。
+    private var lastInput: CFTimeInterval = 0
+    /// 提前画图的“代”：键盘换了样子、主题、大屏选项就加一（见 ImageCache）。
+    private var prewarmGen = 0
 
-    /// 空闲时把接下来可能要用的图画好（见 prewarmNext），一次画一张，正在操作时往后推。
-    private func scheduleKeysPrewarm(after delay: Double = 0.3) {
+    /// 空闲时把接下来可能要用的图画好（见 prewarmNext），一次画一张；正在操作时往后推。
+    private func scheduleKeysPrewarm(after delay: Double = KeyboardView.prewarmDelay) {
         guard !prewarmScheduled else { return }
         prewarmScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.prewarmScheduled = false
             guard self.window?.isVisible == true else { return }
+            let idle = CACurrentMediaTime() - self.lastInput
             if self.downUnit != nil { self.scheduleKeysPrewarm(); return }
-            if self.prewarmNext() { self.scheduleKeysPrewarm() }
+            if idle < Self.prewarmDelay { self.scheduleKeysPrewarm(after: max(Self.prewarmGap, Self.prewarmDelay - idle)); return }
+            if self.prewarmNext() { self.scheduleKeysPrewarm(after: Self.prewarmGap) }
         }
     }
 
     /// 画一张还没画好的图，按用得到的先后：
     /// 1. 切换语言那一帧要用的：另一种语言同样层、同样 Shift 的底图（Shift 开着时也切得过去），另一种语言的小写；
-    ///    候选清空后的候选栏；地球键按下、松开后的小图（大屏模式是浮起的样子，带投影，现画最贵）。
-    /// 2. 当前语言的 Shift、大写锁定、符号层。
+    ///    顶层不随候选变的底（topBase，之后每次出候选都用）；候选清空后的候选栏；地球键按下、松开后的小图（大屏模式是浮起的样子，带投影，现画最贵）。
+    /// 2. 当前语言点一下就到的：另一层（字母层上是符号层）的底图，大屏模式（浮起）下符号层切换键浮起、浮起时按下的小图，
+    ///    和松开后光标下那个键的这两种小图（马上切回来也不用现画）；小写、Shift 的底图和 Shift 键的这几张小图；
+    ///    大写锁定、符号层的底图。
+    /// 3. 大屏模式：当前样子每个键浮起的小图，点字符键弹出的放大字母，其他键浮起时按下的小图。
+    ///    按键小图、放大字母各有字节上限（见 tileBudget），放不下就不画。
     /// 都画好了返回 false。
     @discardableResult
     private func prewarmNext() -> Bool {
         let scale = keysView.scale
         let cur = currentLook
         let others = controller.languages.map(\.label).filter { $0 != cur.language }
+        tileCache.budget = tileBudget
+        popupCache.budget = popupBudget
         func looks(_ ls: [KeysLook]) -> Bool {
             guard let look = ls.first(where: { keysCache[$0] == nil }), let img = renderKeys(look: look, scale: scale) else { return false }
             keysCache[look] = img
@@ -213,11 +235,23 @@ final class KeyboardView: NSView {
         }
         if looks([cur] + others.flatMap { [KeysLook(layer: cur.layer, shift: cur.shift, language: $0),
                                             KeysLook(layer: .letters, shift: .off, language: $0)] }) { return true }
+        if prewarmTopBase(scale: scale) { return true }
         if prewarmClearedTop(scale: scale) { return true }
         if prewarmGlobeTiles(others: others, scale: scale) { return true }
         let lang = cur.language
-        return looks([KeysLook(layer: .letters, shift: .off, language: lang), KeysLook(layer: .letters, shift: .once, language: lang),
-                      KeysLook(layer: .letters, shift: .locked, language: lang), KeysLook(layer: .symbols, shift: .off, language: lang)])
+        // 符号层来回比 Shift 常用：先画它的底图和小图，再画 Shift 的。
+        if looks([layerToggled(cur)]) { return true }
+        if prewarmToggleTiles(.toggleLayer, scale: scale) { return true }
+        if looks([KeysLook(layer: .letters, shift: .off, language: lang), KeysLook(layer: .letters, shift: .once, language: lang)]) { return true }
+        if prewarmToggleTiles(.shift, scale: scale) { return true }
+        if looks([KeysLook(layer: .letters, shift: .locked, language: lang), KeysLook(layer: .symbols, shift: .off, language: lang)]) { return true }
+        return prewarmKeyTiles(scale: scale)
+    }
+
+    /// 点一下符号层切换键之后的样子。
+    private func layerToggled(_ look: KeysLook) -> KeysLook {
+        look.layer == .letters ? KeysLook(layer: .symbols, shift: .off, language: look.language)
+                               : KeysLook(layer: .letters, shift: controller.shift, language: look.language)
     }
 
     /// 候选清空后的候选栏（切换语言时用）。系统候选的点击范围不能被这次画图改掉，画完恢复。
@@ -238,23 +272,80 @@ final class KeyboardView: NSView {
         let cur = currentLook
         guard let globe = KeyboardLayout.keys(for: cur.layer).first(where: { $0.action == .globe }) else { return false }
         let lifted = bigScreen.focusOn
-        var jobs: [(TileState, KeysLook)] = [(TileState(lifted: lifted, pressed: true), cur)]
+        var jobs: [(Key, TileState, KeysLook)] = [(globe, TileState(lifted: lifted, pressed: true), cur)]
         if lifted {
-            jobs.append((TileState(lifted: true), cur))
+            jobs.append((globe, TileState(lifted: true), cur))
             for o in others {
                 let look = KeysLook(layer: cur.layer, shift: cur.shift, language: o)
-                jobs += [(TileState(lifted: true), look), (TileState(lifted: true, pressed: true), look)]
+                jobs += [(globe, TileState(lifted: true), look), (globe, TileState(lifted: true, pressed: true), look)]
             }
         } else {
-            for o in others { jobs.append((TileState(pressed: true), KeysLook(layer: cur.layer, shift: cur.shift, language: o))) }
+            for o in others { jobs.append((globe, TileState(pressed: true), KeysLook(layer: cur.layer, shift: cur.shift, language: o))) }
         }
-        for (st, look) in jobs {
-            let rect = tileRect(for: globe, lifted: st.lifted)
-            let k = tileCacheKey(globe, st, look, rect: rect, scale: scale)
-            guard tileCache[k] == nil else { continue }
-            guard let img = renderTile(globe, st, look, rect: rect, scale: scale) else { return false }
-            storeTile(img, for: k)
-            return true
+        return prewarmTiles(jobs, scale: scale)
+    }
+
+    /// 大屏模式（浮起）：Shift、符号层切换键浮起、浮起时按下的小图，松开后（换了样子）光标下那个键浮起、浮起时按下的小图
+    /// （2026-11-28 真实窗口：第一次浮起“123”“ABC”“⇧”各现画 3.7–5 ms）。
+    private func prewarmToggleTiles(_ action: KeyAction, scale: CGFloat) -> Bool {
+        guard bigScreen.focusOn else { return false }
+        let cur = currentLook
+        var jobs: [(Key, TileState, KeysLook)] = []
+        for key in KeyboardLayout.keys(for: cur.layer) where key.action == action {
+            // Shift：按一下是 Shift（开着时是关），双击的大写锁定少用，不提前画。
+            let after = action == .toggleLayer ? layerToggled(cur)
+                                               : KeysLook(layer: .letters, shift: cur.shift == .off ? .once : .off, language: cur.language)
+            jobs += [(key, TileState(lifted: true), cur), (key, TileState(lifted: true, pressed: true), cur)]
+            if let k2 = KeyboardLayout.key(at: key.center, layer: after.layer) {
+                jobs += [(k2, TileState(lifted: true), after), (k2, TileState(lifted: true, pressed: true), after)]
+            }
+        }
+        return prewarmTiles(jobs, scale: scale)
+    }
+
+    /// 大屏模式：当前样子每个键浮起的小图，点字符键弹出的放大字母，其他键浮起时按下的小图
+    /// （弹出放大字母时按下的键不浮起，只是按下的小图，很便宜）。2026-11-28 真实窗口：第一次浮起一个键现画 3.7–5 ms，
+    /// 第一次弹出放大字母 3.3–3.7 ms。
+    private func prewarmKeyTiles(scale: CGFloat) -> Bool {
+        let cur = currentLook
+        // 先字母，再功能键和标点，数字最后（放不下时少画的是不常用的）。
+        func rank(_ k: Key) -> Int { k.isLetter ? 0 : (k.label.allSatisfy(\.isNumber) ? 2 : 1) }
+        let keys = KeyboardLayout.keys(for: cur.layer).enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+        if bigScreen.focusOn, prewarmTiles(keys.map { ($0, TileState(lifted: true), cur) }, scale: scale) { return true }
+        if bigScreen.popupOn, prewarmPopups(keys, look: cur, scale: scale) { return true }
+        guard bigScreen.focusOn else { return false }
+        let pressable = keys.filter { !(bigScreen.popupOn && $0.isChar) }
+        return prewarmTiles(pressable.map { ($0, TileState(lifted: true, pressed: true), cur) }, scale: scale)
+    }
+
+    /// 按字节估一张图（每行按 64 字节对齐，宁大勿小）。
+    private static func estimatedBytes(_ size: CGSize, scale: CGFloat) -> Int {
+        (PaintView.pixels(size.width, scale) * 4 + 63) / 64 * 64 * PaintView.pixels(size.height, scale)
+    }
+
+    /// 画 jobs 里第一张还没缓存的按键小图。放不下（字节上限，只能挤掉上一代的图）就算画完，返回 false。
+    private func prewarmTiles(_ jobs: [(Key, TileState, KeysLook)], scale: CGFloat) -> Bool {
+        for (key, st, look) in jobs {
+            let rect = tileRect(for: key, lifted: st.lifted)
+            let k = tileCacheKey(key, st, look, rect: rect, scale: scale)
+            guard !tileCache.contains(k) else { continue }
+            guard tileCache.fits(Self.estimatedBytes(rect.size, scale: scale), gen: prewarmGen),
+                  let img = renderTile(key, st, look, rect: rect, scale: scale) else { return false }
+            return tileCache.storePrewarmed(img, for: k, gen: prewarmGen)
+        }
+        return false
+    }
+
+    /// 画第一张还没缓存的放大字母。放不下就算画完，返回 false。
+    private func prewarmPopups(_ keys: [Key], look: KeysLook, scale: CGFloat) -> Bool {
+        for key in keys where key.isChar {
+            let k = popupCacheKey(key, look, scale: scale)
+            guard !popupCache.contains(k) else { continue }
+            let frame = popupFrame(for: key)
+            guard popupCache.fits(Self.estimatedBytes(frame.size, scale: scale), gen: prewarmGen),
+                  let img = renderPopup(key, look: look, frame: frame, scale: scale) else { return false }
+            return popupCache.storePrewarmed(img, for: k, gen: prewarmGen)
         }
         return false
     }
@@ -269,6 +360,57 @@ final class KeyboardView: NSView {
     /// 测速用：做完空闲时会做的提前画图（窗口里每 0.3 秒画一张）。
     func prewarmKeysForBench(scale: CGFloat) {
         while prewarmNext() {}
+    }
+
+    /// 测速用：窗口里空闲 seconds 秒能提前画几张就画几张（停手 prewarmDelay 秒后开始，每张之间隔 prewarmGap，
+    /// 每张按真实窗口里约 10 ms 算）。返回画了几张。
+    func idleForBench(seconds: Double) -> Int {
+        guard seconds >= Self.prewarmDelay else { return 0 }
+        let steps = 1 + Int((seconds - Self.prewarmDelay) / (Self.prewarmGap + 0.01))
+        var n = 0
+        while n < steps, prewarmNext() { n += 1 }
+        return n
+    }
+
+    /// 测速用：模拟收起再显示键盘（缓存全清，整块重画）。
+    func reshowForBench() {
+        releaseForHide()
+        prepareToShow()
+    }
+
+    /// 测速用：缓存占的内存。
+    var cacheBytesForBench: (keys: Int, tiles: Int, popups: Int, topBase: Int, keyboard: Int, tileCount: Int, popupCount: Int) {
+        (keysCache.values.reduce(0) { $0 + ImageCache.bytes(of: $1) }, tileCache.bytes, popupCache.bytes,
+         topBaseCache.values.reduce(0) { $0 + ImageCache.bytes(of: $1) },
+         PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count)
+    }
+
+    /// 测速用：顶层铺底生成的图和整个现画的逐字节比较（现在的状态和候选清空后的状态），返回不同的像素数。
+    /// 没有铺上底（底没画好、尺寸不对）返回 -1。
+    func topBaseMismatchForBench() -> Int {
+        let scale = topView.scale
+        while prewarmTopBase(scale: scale) {}
+        var n = 0
+        for cleared in [false, true] {
+            topCleared = cleared
+            defer { topCleared = false }
+            let rects = systemRects
+            let base = topView.base
+            guard topView.base?(scale) != nil, let a = topView.render(scale: scale) else { return -1 }
+            topView.base = nil
+            let b = topView.render(scale: scale)
+            topView.base = base
+            systemRects = rects
+            guard let b, let da = a.dataProvider?.data, let db = b.dataProvider?.data,
+                  a.width == b.width, a.height == b.height, a.bytesPerRow == b.bytesPerRow else { return -1 }
+            let pa = CFDataGetBytePtr(da)!, pb = CFDataGetBytePtr(db)!
+            for y in 0..<a.height {
+                let row = y * a.bytesPerRow
+                for i in stride(from: row, to: row + a.width * 4, by: 4)
+                where pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2] || pa[i + 3] != pb[i + 3] { n += 1 }
+            }
+        }
+        return n
     }
 
     /// 测速用：现在缓存里这种样子的底图和现画的比较（没有缓存时返回 nil）。
@@ -322,7 +464,7 @@ final class KeyboardView: NSView {
         if !popupView.isHidden { blit(popupView) }
         if !bubbleView.isHidden { blit(bubbleView) }
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
-            self.drawHandles(self.unit)
+            self.drawTopBase()
             self.drawCandidates(self.unit * self.fontScale)
             self.drawKeys(in: r, look: self.currentLook, live: false)
             self.trailView.draw(r)
@@ -360,8 +502,11 @@ final class KeyboardView: NSView {
     /// 释放缓存的图（缩放、换主题、字号时作废）。
     func releaseCaches() {
         keysCache = [:]
-        tileCache = [:]
-        tileCacheOrder = []
+        tileCache.removeAll()
+        popupCache.removeAll()
+        topBaseCache = [:]
+        topBaseOrder = []
+        prewarmGen += 1
         topCache = [:]
         topCacheOrder = []
         clearedTop = nil
@@ -425,19 +570,21 @@ final class KeyboardView: NSView {
     /// 各个变了样子的键的小图层（按键在 tilesView 里）。键 → (缓存键, 状态, 样子, 视图)。
     private var tiles: [String: (state: String, tile: TileState, look: KeysLook, view: PaintView)] = [:]
 
-    /// 按键小图层按“键、状态、样子、主题、字号、范围、缩放”缓存（大屏模式浮起的键带投影，现画一张 3–4 ms，
-    /// 2380 px 宽离屏测）。再次浮起、按下同一个键时直接用；切换语言要用的地球键几种状态在空闲时提前画好。
-    private var tileCache: [String: CGImage] = [:]
-    private var tileCacheOrder: [String] = []
-    private static let tileCacheLimit = 16
+    /// 按键小图层按“键、状态、样子、主题、字号、范围、缩放”缓存（大屏模式浮起的键带投影，现画一张离屏 2–3 ms、
+    /// 真实窗口 3.7–5 ms）。再次浮起、按下同一个键时直接用；要用的几种（见 prewarmNext）在空闲时提前画好。
+    private var tileCache = ImageCache()
+
+    /// 字节上限，按整块键盘一张图的大小算（530 × 340 pt、2 倍像素时一张 2.9 MB）：
+    /// - 按键小图 3 倍（8.6 MB）：字母层除数字行以外每个键浮起的小图，加上地球键、Shift、符号层切换键的几种状态。
+    /// - 放大字母 2.5 倍（7.2 MB）：一张约是整块键盘的 8%，放得下 26 个字母，数字的放不下时现画。
+    /// 浮起的小图四周大半是投影的余量（键 1 个键宽，小图约 1.9 个键宽见方），所以比按键底图还大。
+    private var keyboardBytes: Int { PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4 }
+    private var tileBudget: Int { 3 * keyboardBytes }
+    private var popupBudget: Int { 5 * keyboardBytes / 2 }
 
     private func tileID(_ key: Key) -> String { "\(key.label)|\(key.frame)" }
     private func tileCacheKey(_ key: Key, _ st: TileState, _ look: KeysLook, rect: CGRect, scale: CGFloat) -> String {
         "\(tileID(key))|\(st)|\(look)|\(theme.name)|\(fontScale)|\(rect)|\(scale)"
-    }
-    private func storeTile(_ img: CGImage, for k: String) {
-        if tileCache.updateValue(img, forKey: k) == nil { tileCacheOrder.append(k) }
-        if tileCacheOrder.count > Self.tileCacheLimit { tileCache[tileCacheOrder.removeFirst()] = nil }
     }
 
     /// 离屏画一张按键小图（和小图层 PaintView 现画的一样：图从范围左上角开始）。
@@ -456,6 +603,7 @@ final class KeyboardView: NSView {
         if look != drawnLook {
             keysView.needsDisplay = true
             drawnLook = look
+            prewarmGen += 1
             // 换了样子（如切换了语言），接下来可能用到的图也变了。
             scheduleKeysPrewarm()
             // 换了层（符号层、字母层），光标下的键也换了。
@@ -482,8 +630,13 @@ final class KeyboardView: NSView {
                     self.drawKey(key, look: t.look, state: t.tile, u: self.unit)
                 }
                 v.name = "按键 \(key.label)"
-                v.cachedImage = { [unowned self] _ in self.tiles[id].flatMap { self.tileCache[$0.state] } }
-                v.didRender = { [unowned self] img in if let k = self.tiles[id]?.state { self.storeTile(img, for: k) } }
+                v.cachedImage = { [unowned self] _ in self.tiles[id].flatMap { self.tileCache.get($0.state) } }
+                v.didRender = { [unowned self] img in
+                    guard let k = self.tiles[id]?.state else { return }
+                    self.tileCache.budget = self.tileBudget
+                    self.tileCache.store(img, for: k, gen: self.prewarmGen)
+                    self.scheduleKeysPrewarm()
+                }
                 self.tilesView.addSubview(v)
                 return v
             }()
@@ -556,6 +709,40 @@ final class KeyboardView: NSView {
     private func storeTop(_ img: CGImage, for k: String) {
         if topCache.updateValue(img, forKey: k) == nil { topCacheOrder.append(k) }
         if topCacheOrder.count > Self.topCacheLimit { topCache[topCacheOrder.removeFirst()] = nil }
+    }
+
+    /// 顶层不随候选变的部分（拖动条、隐藏和缩放按钮、撤销和麦克风按钮）先画在一张顶层大小的图上，按状态缓存。
+    /// 候选变了重画顶层时把它整张铺上（逐像素复制），再在上面画文字，和整个现画的结果一模一样（先画的就是这几样），
+    /// 省掉每次现画几个 SF Symbol 图标（2380 px 宽离屏测约占顶层重画的一半）。空闲时提前画好（prewarmTopBase）；
+    /// 没有现成的就整个现画。最多存 2 张（530 × 340 pt、2 倍像素时每张约 0.7 MB），常用的是能撤销、不能撤销两种。
+    private var topBaseCache: [String: CGImage] = [:]
+    private var topBaseOrder: [String] = []
+    private static let topBaseLimit = 2
+    private func topBaseKey(scale: CGFloat) -> String {
+        "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-") \(dictationActive) \(barCanUndo) \(barCanRedo)"
+            + "|\(theme.name)|\(fontScale)|\(bounds.size)|\(topView.bounds.size)|\(scale)"
+    }
+    private func drawTopBase() {
+        drawHandles(unit)
+        drawMicButton()
+        drawUndoButton()
+    }
+    /// 现在的状态和候选清空后的状态（切换语言、点键后不能撤销）各画一张底。
+    private func prewarmTopBase(scale: CGFloat) -> Bool {
+        for cleared in [false, true] {
+            topCleared = cleared
+            defer { topCleared = false }
+            let k = topBaseKey(scale: scale)
+            guard topBaseCache[k] == nil else { continue }
+            guard let ctx = PaintView.makeBitmap(size: topView.bounds.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return false }
+            PaintView.draw(in: ctx, rect: topView.bounds, scale: scale) { _ in self.drawTopBase() }
+            guard let img = ctx.makeImage() else { return false }
+            topBaseCache[k] = img
+            topBaseOrder.append(k)
+            if topBaseOrder.count > Self.topBaseLimit { topBaseCache[topBaseOrder.removeFirst()] = nil }
+            return true
+        }
+        return false
     }
 
     /// 为 true 时顶层按“候选清空后”（切换语言、点键之后）的状态画和算签名：没有候选、推荐、系统候选，不能撤销。
@@ -1016,8 +1203,41 @@ final class KeyboardView: NSView {
             self.drawPopup(for: k, look: self.currentLook)
         }
         v.name = "放大字母"
+        // 放大字母按“键、样子、主题、字号、缩放”缓存，空闲时提前画好当前样子的字符键（prewarmPopups）。
+        v.cachedImage = { [unowned self] scale in
+            guard let k = self.popupKey else { return nil }
+            return self.popupCache.get(self.popupCacheKey(k, self.currentLook, scale: scale))
+        }
+        v.didRender = { [unowned self] img in
+            guard let k = self.popupKey else { return }
+            self.popupCache.budget = self.popupBudget
+            self.popupCache.store(img, for: self.popupCacheKey(k, self.currentLook, scale: self.popupView.scale), gen: self.prewarmGen)
+            self.scheduleKeysPrewarm()
+        }
         return v
     }()
+    private var popupCache = ImageCache()
+    private func popupCacheKey(_ key: Key, _ look: KeysLook, scale: CGFloat) -> String {
+        "\(key.label)|\(key.frame)|\(look)|\(theme.name)|\(fontScale)|\(bounds.size)|\(scale)"
+    }
+
+    /// 放大字母图层的范围：头和键加一圈投影的余量，对齐到整像素。
+    private func popupFrame(for k: Key) -> CGRect {
+        let s = keysView.scale
+        let r = popupHead(for: k).union(keyRect(k)).insetBy(dx: -unit * 0.3, dy: -unit * 0.3)
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+    }
+
+    /// 离屏画一张放大字母（和 popupView 现画的一样：图从范围左上角开始）。
+    private func renderPopup(_ key: Key, look: KeysLook, frame: CGRect, scale: CGFloat) -> CGImage? {
+        guard let ctx = PaintView.makeBitmap(size: frame.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
+        PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: frame.size), scale: scale) { _ in
+            NSGraphicsContext.current?.cgContext.translateBy(x: -frame.minX, y: -frame.minY)
+            self.drawPopup(for: key, look: look)
+        }
+        return ctx.makeImage()
+    }
 
     /// 放大字母的“头”：比键宽一半、高 1.25 倍，压在键的上方，左右不出键盘。
     /// 弹出的放大字母（新版 iOS 的样子）：一块单独的圆角块，比键宽、高，底边贴在被按的键上方一点，盖住上一排的键。
@@ -1070,10 +1290,7 @@ final class KeyboardView: NSView {
         let id = "\(k.label)|\(k.frame)|\(currentLook)|\(theme.name)|\(fontScale)"
         guard id != shownPopup else { return }
         shownPopup = id
-        let s = keysView.scale
-        let r = popupHead(for: k).union(keyRect(k)).insetBy(dx: -unit * 0.3, dy: -unit * 0.3)
-        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
-        popupView.frame = CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+        popupView.frame = popupFrame(for: k)
         popupView.needsDisplay = true
         popupView.isHidden = false
     }
@@ -1217,10 +1434,9 @@ final class KeyboardView: NSView {
         ctx.restoreGState()
     }
 
+    /// 候选栏的文字（撤销、麦克风按钮在 drawTopBase 里，先画）。
     private func drawCandidates(_ u: CGFloat) {
         systemRects = []
-        drawMicButton()
-        drawUndoButton()
         if let notice, !deleteMode {
             drawCentered(notice, attrs: [.font: NSFont.systemFont(ofSize: u * 0.3, weight: .medium), .foregroundColor: theme.subtext], in: messageRow)
             return
@@ -1484,6 +1700,7 @@ final class KeyboardView: NSView {
     }
 
     func begin(at p: CGPoint) {
+        lastInput = CACurrentMediaTime()
         trail = [p]
         trailFaded = false
         isSwiping = false
@@ -1507,6 +1724,7 @@ final class KeyboardView: NSView {
     /// 大屏模式：记下光标所在的键（浮起）。
     private var hoverPoint: CGPoint?
     private func updateHover(at p: CGPoint?) {
+        lastInput = CACurrentMediaTime()
         hoverPoint = p
         let k = bigScreen.focusOn ? p.flatMap { hoverKeyAt($0) } : nil
         if k != hoverKey { hoverKey = k; syncKeys() }
@@ -1538,6 +1756,7 @@ final class KeyboardView: NSView {
     }
 
     func move(to p: CGPoint) {
+        lastInput = CACurrentMediaTime()
         guard let start = downUnit else { return }
         let up = toUnit(p)
         swipeUnits.append(up)
@@ -1586,6 +1805,7 @@ final class KeyboardView: NSView {
     }
 
     func end(at p: CGPoint) {
+        lastInput = CACurrentMediaTime()
         defer {
             downUnit = nil
             pressedKey = nil
@@ -1731,6 +1951,7 @@ final class PaintView: NSView {
         let t = CACurrentMediaTime()
         var cached = false
         let img: CGImage?
+        usedBase = false
         if let c = cachedImage?(s) {
             img = c; cached = true
         } else {
@@ -1743,14 +1964,33 @@ final class PaintView: NSView {
         KeyboardView.drawSeconds += CACurrentMediaTime() - t
         if Self.logSlow, CACurrentMediaTime() - t > Self.logSlowSeconds {
             FileHandle.standardError.write(String(format: "%@ %@ %.2f ms%@\n", name, NSStringFromSize(bounds.size), (CACurrentMediaTime() - t) * 1000,
-                                                  cached ? "（用缓存）" : "").data(using: .utf8)!)
+                                                  cached ? "（用缓存）" : usedBase ? "（铺底）" : "").data(using: .utf8)!)
         }
     }
+
+    /// 有的话，生成图时先把它整张逐像素铺上（尺寸要和这次的位图一样），paint 里看 drawingOnBase 跳过已经在底上的部分。
+    /// 只在生成图层的图时用；截图（draw）照常整个现画。
+    var base: ((CGFloat) -> CGImage?)?
+    private(set) var drawingOnBase = false
+    /// 上一次 updateLayer 生成图时铺了底（调试输出用）。
+    private var usedBase = false
 
     /// 按现在的内容生成一张图。
     func render(scale: CGFloat) -> CGImage? {
         guard let ctx = Self.makeBitmap(size: bounds.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
-        Self.draw(in: ctx, rect: bounds, scale: scale, paint: paint)
+        if let b = base?(scale), b.width == ctx.width, b.height == ctx.height {
+            ctx.saveGState()
+            ctx.setBlendMode(.copy)
+            ctx.interpolationQuality = .none
+            ctx.draw(b, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+            ctx.restoreGState()
+            drawingOnBase = true
+            usedBase = true
+            defer { drawingOnBase = false }
+            Self.draw(in: ctx, rect: bounds, scale: scale, clear: false, paint: paint)
+        } else {
+            Self.draw(in: ctx, rect: bounds, scale: scale, paint: paint)
+        }
         return ctx.makeImage()
     }
 
@@ -1793,6 +2033,78 @@ final class PaintView: NSView {
         }
         return n
     }
+}
+
+/// 按字节数封顶的图片缓存，最近用过的排在后面，超出上限先丢最久没用的。
+/// 每张图记下存进来时的“代”（KeyboardView.prewarmGen：键盘换了样子就加一）：提前画的图只能挤掉上一代的图，
+/// 不会把这一代刚提前画好的挤掉（不然空闲时会一直画了又丢）。
+struct ImageCache {
+    private var items: [String: (image: CGImage, gen: Int)] = [:]
+    /// 最久没用的在前。
+    private var order: [String] = []
+    private(set) var bytes = 0
+    var budget = 0
+    var count: Int { items.count }
+
+    static func bytes(of img: CGImage) -> Int { img.bytesPerRow * img.height }
+
+    func contains(_ k: String) -> Bool { items[k] != nil }
+
+    /// 取图，并记为最近用过。
+    mutating func get(_ k: String) -> CGImage? {
+        guard let e = items[k] else { return nil }
+        if order.last != k, let i = order.firstIndex(of: k) { order.remove(at: i); order.append(k) }
+        return e.image
+    }
+
+    /// 现画的图：存进去，超出上限时丢掉最久没用的（这张除外）。
+    mutating func store(_ img: CGImage, for k: String, gen: Int) {
+        insert(img, for: k, gen: gen)
+        var i = 0
+        while bytes > budget, i < order.count {
+            if order[i] == k { i += 1; continue }
+            remove(at: i)
+        }
+    }
+
+    /// 提前画之前问一下：挤掉上一代的图后放得下 n 字节吗。
+    func fits(_ n: Int, gen: Int) -> Bool {
+        bytes + n - items.values.reduce(0) { $0 + ($1.gen < gen ? Self.bytes(of: $1.image) : 0) } <= budget
+    }
+
+    /// 提前画的图：只挤掉上一代的图（最久没用的先挤），挤不出地方就不存，返回 false。
+    @discardableResult
+    mutating func storePrewarmed(_ img: CGImage, for k: String, gen: Int) -> Bool {
+        let n = Self.bytes(of: img)
+        guard fits(n, gen: gen) else { return false }
+        var i = 0
+        while bytes + n > budget, i < order.count {
+            if items[order[i]]!.gen < gen { remove(at: i) } else { i += 1 }
+        }
+        insert(img, for: k, gen: gen)
+        return true
+    }
+
+    mutating func removeAll() { items = [:]; order = []; bytes = 0 }
+
+    private mutating func insert(_ img: CGImage, for k: String, gen: Int) {
+        if let old = items[k] {
+            bytes -= Self.bytes(of: old.image)
+            if let i = order.firstIndex(of: k) { order.remove(at: i) }
+        }
+        items[k] = (img, gen)
+        order.append(k)
+        bytes += Self.bytes(of: img)
+    }
+
+    private mutating func remove(at i: Int) {
+        let k = order.remove(at: i)
+        if let e = items.removeValue(forKey: k) { bytes -= Self.bytes(of: e.image) }
+    }
+}
+
+private extension Key {
+    var isChar: Bool { if case .char = action { return true } else { return false } }
 }
 
 /// 滑动轨迹：CAShapeLayer 画，主线程只更新路径（显卡画线，不用每步在位图上画）。
