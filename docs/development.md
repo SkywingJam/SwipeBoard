@@ -81,6 +81,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 - 阈值在 `perf/thresholds.json`：耗时类约为基线的 1.5 倍（重画类上限 8.3 ms），准确率比基线低 2 个百分点。最长耗时受机器负载影响大（同一台机器连跑 50–109 ms），只设宽上限。改阈值要在提交说明里写理由。
 - 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
+- 合成集的样本是从当前词表的前 5000 词里抽的，改了词表样本也跟着变，数字前后不能直接比。改词表时要固定一份样本（如从旧词表抽）分别测新旧词表，再加上用户评测集和 FUTO 判断好坏。
 - 结果会和 `perf/history.jsonl` 的上一条比较。以后可以接到 CI。
 - 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度，`BENCH_VERBOSE=1` 打印每次切换的耗时，`BENCH_DUMP=文件夹` 把第一次漏画的两张图存成 `shown.png`、`fresh.png`）。
 - 离屏测速连续跑时 CPU 是热的，数字比真实使用乐观（2026-11-29 实测真实窗口里同样的画图慢 5–10 倍），只用来发现退步。改了绘制或图层结构之后，屏幕亮着时用 `--probe-frames` 测真实帧率。
@@ -126,7 +127,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 | 文件 | 生成方式 |
 |---|---|
-| `Resources/words-en.txt` | `python3 scripts/make-words-en.py count_1w.txt en_full.txt 50000 3`：Norvig 网页词频，只留在字幕全集里出现至少 3 次的纯字母词，取前 5 万 |
+| `Resources/words-en.txt` | `python3 scripts/make-words-en.py count_1w.txt en_full.txt 50000 3`：Norvig 网页词频，只留在字幕全集里出现至少 3 次的纯字母词；两字母词只留白名单里的；三四个字母的词，字幕里的相对词频不到网页里的 0.005 倍就去掉（网页和技术缩写），外加一小份黑名单（`nbsp`、`amp`、`aaa` 等）；取前 5 万 |
 | `Resources/bigrams-en.txt` | `python3 scripts/make-bigrams-en.py count_2w.txt`：合并大小写，只留两个词都在词表里的词对（要先生成词表） |
 | `Resources/pinyin-zh.txt` | `python3 scripts/make-pinyin-lexicon.py zh_cn_full.txt dict.txt 60000`：字幕词频为主，jieba × 0.3 补充，繁体转简体后合并，pypinyin 注音，同拼音的词频相加，取前 6 万；需要 `pip install pypinyin opencc-python-reimplemented` |
 
