@@ -173,6 +173,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         fullscreen.start()
         focusFollower.onFocus = { [weak self] _ in self?.focusMoved() }
         focusFollower.onBlur = { [weak self] in self?.focusLeft() }
+        if ProcessInfo.processInfo.environment["SWIPEBOARD_FOCUSLOG"] != nil {
+            focusFollower.onRead = { [weak self] f in
+                self?.focusLog(String(format: "%.2f", ProcessInfo.processInfo.systemUptime) + " 焦点 \(f.role) 可输入 \(f.editable) 输入框 \(f.field.map { NSStringFromRect($0) } ?? "-")")
+            }
+        }
         // 焦点监听一直开着：密码框判断要知道焦点换了（如按 Tab 从普通输入框换到密码框）；
         // 只有打开“跟着输入框”时才弹出、挪动、隐藏键盘，也才让 Chrome、Electron 打开辅助功能支持。
         focusFollower.onAnyChange = { [weak self] in self?.refreshFocusSecure() }

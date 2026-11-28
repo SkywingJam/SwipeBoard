@@ -8,6 +8,8 @@ final class FocusFollower {
     var onFocus: ((FocusReader.Focus) -> Void)?
     /// 焦点离开了可输入的元素（换到不能输入的元素、切到没有焦点元素的 App）。只在之前是可输入元素时通知一次。主线程。
     var onBlur: (() -> Void)?
+    /// 调试：每次读到焦点元素的信息（不管能不能输入）。
+    var onRead: ((FocusReader.Focus) -> Void)?
     /// 最近一次可输入元素的位置信息（显示键盘时用来直接放到附近）。
     private(set) var current: FocusReader.Focus?
     /// 焦点现在是不是在可输入的元素上（换 App 时保留，用来判断“离开了输入框”）。
@@ -105,6 +107,8 @@ final class FocusFollower {
         }
     }
 
+    static let suggestionRoles: Set<String> = [kAXStaticTextRole, kAXRowRole, kAXCellRole, kAXMenuItemRole, "AXListItem"]
+
     private func blurred() {
         current = nil
         guard editableFocus else { return }
@@ -124,6 +128,11 @@ final class FocusFollower {
             let info = FocusReader.info(of: element)
             DispatchQueue.main.async {
                 guard let self, mine == self.seq, pid == self.observedPID else { return }
+                self.onRead?(info)
+                // 输入框附带的下拉建议（Chrome 系浏览器地址栏打字时焦点会跳到高亮的那条建议上，是 AXStaticText；
+                // 自动补全列表的行、菜单项）不算离开输入框：打字还是打进原来的输入框。
+                // 2026-11-28 用户反馈：在 Helium 地址栏快速点 www，键盘被当成离开输入框藏起来了。
+                if !info.editable, Self.suggestionRoles.contains(info.role) { return }
                 guard info.editable else { self.blurred(); return }
                 self.editableFocus = true
                 self.current = info
