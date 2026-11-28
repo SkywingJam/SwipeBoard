@@ -327,8 +327,7 @@ final class KeyboardView: NSView {
 
     /// 键现在和“没按下”时不一样的话，返回它的状态（浮起、按下、删词、移动光标），否则 nil。
     private func liveState(of key: Key) -> String? {
-        // 弹出放大字母时，这个键由弹出层代替显示（底座盖住原来的键），不再画浮起、按下。
-        if key == popupKey { return nil }
+        // 弹出放大字母时，这个键照常显示按下的样子（字母块浮在它上方，不盖住它）；浮起见 liftedKey，弹出时不浮起。
         var parts: [String] = []
         if key == liftedKey { parts.append("浮起") }
         if key == highlightedKey { parts.append("按下") }
@@ -540,6 +539,13 @@ final class KeyboardView: NSView {
         if slack(micRect).contains(p) { return .mic }
         return nil
     }
+    /// 截图用：按住某个键不松开（看按下、弹出放大字母的样子）。
+    func pressForSnapshot(_ label: String) {
+        guard let key = KeyboardLayout.keys(for: controller.layer).first(where: { $0.label == label }) else { return }
+        let r = keyRect(key)
+        begin(at: CGPoint(x: r.midX, y: r.midY))
+    }
+
     /// 截图用：轨迹按滑动中的样子画（不变淡）。
     func showLiveTrailForSnapshot() { trailFaded = false }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
@@ -866,42 +872,39 @@ final class KeyboardView: NSView {
     }()
 
     /// 放大字母的“头”：比键宽一半、高 1.25 倍，压在键的上方，左右不出键盘。
+    /// 弹出的放大字母（新版 iOS 的样子）：一块单独的圆角块，比键宽、高，底边贴在被按的键上方一点，盖住上一排的键。
     private func popupHead(for key: Key) -> CGRect {
         let r = keyRect(key)
-        let w = max(r.width * 1.5, r.width + unit * 0.5), h = r.height * 1.25
+        let w = r.width * 1.7, h = r.height * 1.55
         var x = r.midX - w / 2
         x = min(max(x, pad * 0.5), bounds.width - pad * 0.5 - w)
-        return CGRect(x: x, y: r.minY - h + r.height * 0.1, width: w, height: h)
+        return CGRect(x: x, y: r.minY - unit * 0.06 - h, width: w, height: h)
     }
 
     private func drawPopup(for key: Key, look: KeysLook) {
         guard case .char(let c) = key.action else { return }
-        let r = keyRect(key)
         let head = popupHead(for: key)
-        let radius = unit * 0.2
-        // 头和键连成一个形状：头、键本身，中间用梯形接上（类似 iOS）。
+        let radius = unit * 0.3
         let path = NSBezierPath(roundedRect: head, xRadius: radius, yRadius: radius)
-        path.append(NSBezierPath(roundedRect: r, xRadius: unit * Self.keyRadiusUnits, yRadius: unit * Self.keyRadiusUnits))
-        let neck = NSBezierPath()
-        neck.move(to: CGPoint(x: head.minX, y: head.maxY - radius))
-        neck.line(to: CGPoint(x: head.maxX, y: head.maxY - radius))
-        neck.line(to: CGPoint(x: r.maxX, y: r.minY + unit * 0.2))
-        neck.line(to: CGPoint(x: r.minX, y: r.minY + unit * 0.2))
-        neck.close()
-        path.append(neck)
-        path.windingRule = .nonZero
         NSGraphicsContext.saveGraphicsState()
-        let sh = NSShadow()
-        sh.shadowColor = NSColor(white: 0, alpha: 0.4)
-        sh.shadowBlurRadius = unit * 0.2
-        sh.shadowOffset = NSSize(width: 0, height: -unit * 0.06)
-        sh.set()
+        // 柔和的投影，按像素比例放大（NSShadow 的偏移和模糊不随 2 倍像素放大）。
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            let s = ctx.ctm.a.magnitude
+            ctx.setShadow(offset: CGSize(width: 0, height: -unit * 0.08 * s), blur: unit * 0.3 * s,
+                          color: NSColor(white: 0, alpha: 0.45).cgColor)
+        }
         theme.popupFill.setFill()
         path.fill()
         NSGraphicsContext.restoreGraphicsState()
+        if let border = theme.popupBorder {
+            let b = NSBezierPath(roundedRect: head.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+            b.lineWidth = 1
+            border.setStroke()
+            b.stroke()
+        }
         let text = look.shift != .off ? String(c).uppercased() : String(c)
-        drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: unit * 0.78 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular),
-                                   .foregroundColor: theme.popupText], in: head.insetBy(dx: 0, dy: head.height * 0.04))
+        drawCentered(text, attrs: [.font: NSFont.systemFont(ofSize: unit * 0.82 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular),
+                                   .foregroundColor: theme.popupText], in: head)
     }
 
     /// 弹出的键变了：换位置、重画；没有就藏起来。

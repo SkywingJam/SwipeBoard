@@ -1122,6 +1122,8 @@ enum Snapshot {
         }
         // SNAP_LIVE_TRAIL=1：轨迹按滑动中的样子画（README 配图用）。
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
+        // SNAP_PRESS=字母：最后按住这个键不松开（大屏模式下会弹出放大字母）。
+        if let k = env["SNAP_PRESS"] { view.pressForSnapshot(k) }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。
         if ProcessInfo.processInfo.environment["SNAP_DICTATING"] != nil { view.dictationActive = true }
         // SNAP_HOVER=hide|grip|undo|mic：画指针停在这个按钮上的悬浮效果。

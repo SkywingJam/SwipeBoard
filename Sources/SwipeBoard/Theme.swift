@@ -56,8 +56,10 @@ struct KeyboardTheme: Equatable {
     var liftFill: NSColor = .white
     var liftText = NSColor(white: 0.07, alpha: 1)
     /// 大屏模式：点键时弹出的放大字母（类似 iOS）的底色和文字色。
-    var popupFill = NSColor(srgbRed: 0.42, green: 0.42, blue: 0.44, alpha: 1)
+    /// 不透明（盖住下面那排键的字），比按键亮一档；细边让它从键上浮出来。
+    var popupFill = NSColor(srgbRed: 0.31, green: 0.32, blue: 0.34, alpha: 1)
     var popupText: NSColor = .white
+    var popupBorder: NSColor? = NSColor(white: 1, alpha: 0.12)
     /// 大屏模式：实时首选气泡。
     var bubbleFill = NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1)
     var bubbleText: NSColor = .white
@@ -95,6 +97,7 @@ struct KeyboardTheme: Equatable {
         t.pressedSolid = (NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), .white)
         t.popupFill = .white
         t.popupText = NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1)
+        t.popupBorder = NSColor(white: 0, alpha: 0.08)
         return t
     }()
 
@@ -142,6 +145,7 @@ struct KeyboardTheme: Equatable {
         t.liftText = .black
         t.popupFill = yellow
         t.popupText = .black
+        t.popupBorder = nil
         t.bubbleFill = yellow
         t.bubbleText = .black
         return t
