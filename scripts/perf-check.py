@@ -6,7 +6,8 @@
 
 真实数据准确率（阈值里标了 "requires": "eval_data" 的指标）用仓库外的评测数据文件夹：
 $SWIPEBOARD_EVAL_DIR，没设时 ~/Working Bench/SwipeBoard-data（见 docs/development.md“评测数据”）。
-找不到时这几项标成“未测”，并跳过相应的真轨迹解码对比。旧版解码对比约需几分钟。
+默认目录不存在时标成“未测”，并跳过真轨迹解码对比。指定目录或默认目录存在时，先校验四份固定评测集。
+旧版解码对比约需几分钟。
 
 放行（perf/waivers.json）：超标但有正当理由时，加一条
   {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
@@ -34,6 +35,14 @@ def run(cmd, *, env=None):
 print("编译……")
 run(["swift", "build", "-c", "release", "-j", "4"])
 
+eval_dir = os.environ.get("SWIPEBOARD_EVAL_DIR", os.path.expanduser("~/Working Bench/SwipeBoard-data"))
+have_data = "SWIPEBOARD_EVAL_DIR" in os.environ or os.path.lexists(eval_dir)
+if have_data:
+    print("固定评测集校验……", flush=True)
+    check = subprocess.run([".build/release/swipecheck", "--check-replay-data", eval_dir])
+    if check.returncode != 0:
+        sys.exit("固定评测集校验失败")
+
 print("输入逻辑检查……")
 out = run([".build/release/swipecheck"])
 fails = [l for l in out.splitlines() if "FAIL" in l]
@@ -53,10 +62,8 @@ with tempfile.TemporaryDirectory() as tmp:
     print("重画耗时……")
     run([".build/release/SwipeBoard", "--bench-draw", f"{tmp}/draw.json"])
     metrics.update(json.load(open(f"{tmp}/draw.json")))
-    eval_dir = os.environ.get("SWIPEBOARD_EVAL_DIR", os.path.expanduser("~/Working Bench/SwipeBoard-data"))
     user_test = os.path.join(eval_dir, "user", "test")
     futo_test = os.path.join(eval_dir, "futo", "futo-test-3000.jsonl")
-    have_data = os.path.isdir(user_test) and os.path.isfile(futo_test)
     if have_data:
         print(f"真实数据准确率（{eval_dir}）……")
         run([".build/release/swipecheck", "--replay", user_test, "--json", f"{tmp}/user.json"])
@@ -71,12 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
     print("与旧版解码器逐笔对比……", flush=True)
     replay_paths = [os.path.join(eval_dir, name) for name in
                     ("user/train", "user/test", "futo/futo-dev-1000.jsonl", "futo/futo-test-3000.jsonl")]
-    missing = [path for path in replay_paths if not os.path.exists(path)]
-    if missing:
-        print(f"  未测（缺少评测数据）：{', '.join(missing)}", flush=True)
     env = dict(os.environ, SWIPEBOARD_LEXICON=f"{tmp}/decoder-words.json")
     print(run([".build/release/swipecheck", "--decoder-equivalence",
-               *(path for path in replay_paths if path not in missing)], env=env).rstrip())
+               *(replay_paths if have_data else [])], env=env).rstrip())
 
 thresholds = json.load(open("perf/thresholds.json"))["metrics"]
 waivers = json.load(open("perf/waivers.json"))

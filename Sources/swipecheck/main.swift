@@ -130,6 +130,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--decoder-equivalence") {
 if CommandLine.arguments.contains("--decoder-timing") {
     exit(try runDecoderTiming() ? 0 : 1)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--check-replay-data") {
+    guard i + 1 < CommandLine.arguments.count else {
+        print("用法：swipecheck --check-replay-data 评测数据目录")
+        exit(2)
+    }
+    exit(checkFixedReplayData(root: CommandLine.arguments[i + 1]) ? 0 : 1)
+}
 // --perf [--json 输出文件]：性能和准确率快速检测（scripts/perf-check.py 调用）。
 if CommandLine.arguments.contains("--perf") {
     let args = CommandLine.arguments

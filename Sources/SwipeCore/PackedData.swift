@@ -1,4 +1,5 @@
 import Foundation
+import zlib
 
 // 词表和二元组的紧凑格式（App 包里的 *.bin）。仓库里的 Resources/*.txt 是源头，打包时由
 // `swipecheck --pack 输入.txt 输出.bin` 生成（scripts/build-app.sh），不进仓库。
@@ -7,7 +8,27 @@ import Foundation
 // 二元组读文本约 390 ms、读紧凑格式约 11 ms）。次数存的是文本里的十进制数字本身（尾数和 10 的指数），
 // 还原时只做一次乘或除：尾数和 10 的幂都能用 Double 精确表示，IEEE 运算正确舍入，
 // 所以和直接解析文本（也是正确舍入）得到同一个 Double。打包时还会读回来和文本逐条比对。
-// 整数都是 LEB128 变长无符号数。
+// 文件末尾是前面所有字节的 CRC-32（4 字节，小端序）。其余整数都是 LEB128 变长无符号数。
+
+package enum PackedChecksum {
+    private static func checksum(_ bytes: UnsafeRawBufferPointer) -> UInt32 {
+        UInt32(crc32_z(0, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count))
+    }
+
+    package static func append(to data: inout Data) {
+        var crc = data.withUnsafeBytes { checksum($0) }.littleEndian
+        withUnsafeBytes(of: &crc) { data.append(contentsOf: $0) }
+    }
+
+    static func validate(_ raw: UnsafeRawBufferPointer, headerSize: Int) throws -> UnsafeBufferPointer<UInt8> {
+        let end = raw.count - MemoryLayout<UInt32>.size
+        guard end >= headerSize else { throw PackedFailure.corrupt }
+        let bytes = UnsafeRawBufferPointer(rebasing: raw[..<end])
+        let stored = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: end, as: UInt32.self))
+        guard checksum(bytes) == stored else { throw PackedFailure.corrupt }
+        return bytes.bindMemory(to: UInt8.self)
+    }
+}
 
 /// 写紧凑格式用的小工具。
 struct PackWriter {
@@ -41,7 +62,7 @@ struct PackReader {
         }
     }
     mutating func string(_ n: Int) throws -> String {
-        // 坏字节会换成替代字符，不会崩溃；严格校验 UTF-8 会让读入慢一倍（10.6 → 21 ms），不做。
+        // PackWriter 写入 UTF-8，解包前整块核对 CRC。
         String(decoding: try bytes(n), as: UTF8.self)
     }
     mutating func bytes(_ n: Int) throws -> UnsafeBufferPointer<UInt8> {
@@ -119,10 +140,10 @@ enum PackedDecimal {
 }
 
 /// 词表（words-en、pinyin-zh）：“词<TAB>次数[<TAB>提示]”，顺序不变。
-/// 格式：“SBLX”加版本号 1；条数 n；n 个词（字节数、UTF-8）；n 个次数；n 个提示（字节数加 1，0 表示没有提示）。
+/// 格式：“SBLX”加版本号 2；条数 n；n 个词（字节数、UTF-8）；n 个次数；n 个提示（字节数加 1，0 表示没有提示）；CRC。
 /// 按列存，zip 压得更好（pinyin-zh 0.90 → 0.73 MB）。
 public enum PackedLexicon {
-    static let magic: [UInt8] = Array("SBLX".utf8) + [1]
+    static let magic: [UInt8] = Array("SBLX".utf8) + [2]
 
     public static func isPacked(_ data: Data) -> Bool { data.starts(with: magic) }
 
@@ -141,13 +162,14 @@ public enum PackedLexicon {
         for r in rows {
             if let h = r.hint { w.int(h.utf8.count + 1); w.bytes(h.utf8) } else { w.int(0) }
         }
+        PackedChecksum.append(to: &w.data)
         return w.data
     }
 
     public static func unpack(_ data: Data) throws -> [(word: String, count: Double, hint: String?)] {
         guard isPacked(data) else { throw PackedFailure.corrupt }
         return try data.withUnsafeBytes { raw in
-            var r = PackReader(p: raw.bindMemory(to: UInt8.self), i: magic.count)
+            var r = PackReader(p: try PackedChecksum.validate(raw, headerSize: magic.count), i: magic.count)
             let n = try r.int()
             guard n <= (r.p.count - r.i) / 5 else { throw PackedFailure.corrupt }
             var words: [String] = []
@@ -176,13 +198,13 @@ public enum PackedLexicon {
 /// 读出来的词对和次数和读文本一样，只是顺序按词排好（二元组表里没有重复的词对，打包时检查；
 /// PathDecoder.setBigrams 的结果和顺序无关）。
 ///
-/// 格式：“SBBG”加版本号 1；
+/// 格式：“SBBG”加版本号 2；
 /// - 词数，按字节序排好的词，每个词：和上一个词相同的前缀字节数、其余字节数、其余字节；
 /// - 前一个词的组数；每组：前一个词的序号（和上一组的差减 1）、这一组的词对数、
 ///   每个后一个词的序号（和组内上一个的差减 1）；
-/// - 每个词对（顺序同上）的次数。
+/// - 每个词对（顺序同上）的次数，然后是 CRC。
 public enum PackedBigrams {
-    static let magic: [UInt8] = Array("SBBG".utf8) + [1]
+    static let magic: [UInt8] = Array("SBBG".utf8) + [2]
 
     public static func isPacked(_ data: Data) -> Bool { data.starts(with: magic) }
 
@@ -224,13 +246,14 @@ public enum PackedBigrams {
             for b in g.bs { w.int(b - lastB - 1); lastB = b }
         }
         for p in sorted { w.decimal(p.count) }
+        PackedChecksum.append(to: &w.data)
         return w.data
     }
 
     public static func unpack(_ data: Data) throws -> [(String, String, Double)] {
         guard isPacked(data) else { throw PackedFailure.corrupt }
         return try data.withUnsafeBytes { raw in
-            var r = PackReader(p: raw.bindMemory(to: UInt8.self), i: magic.count)
+            var r = PackReader(p: try PackedChecksum.validate(raw, headerSize: magic.count), i: magic.count)
             let nWords = try r.int()
             guard nWords <= (r.p.count - r.i) / 3 else { throw PackedFailure.corrupt }
             var vocab: [String] = []

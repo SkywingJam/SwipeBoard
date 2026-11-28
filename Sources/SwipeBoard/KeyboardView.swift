@@ -509,6 +509,27 @@ final class KeyboardView: NSView {
         return bad
     }
 
+    /// 松手测速专用：核对顶层实际提交的位图，并确认有候选的图与空候选的图有区别。
+    func candidatesPaintedForBench() -> Bool {
+        guard !barCandidates.isEmpty, let contents = topView.layer?.contents,
+              CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return false }
+        let shown = contents as! CGImage
+        let scale = topView.scale
+        func render() -> CGImage? {
+            guard let ctx = PaintView.makeBitmap(size: topView.bounds.size, scale: scale, colorSpace: nil) else { return nil }
+            PaintView.draw(in: ctx, rect: topView.bounds, scale: scale) { _ in
+                self.drawTopBase()
+                self.drawOwnCandidates(self.unit * self.fontScale, in: self.mainRow, small: false)
+            }
+            return ctx.makeImage()
+        }
+        guard let expected = render(), PaintView.diffPixels(shown, expected) == 0 else { return false }
+        topCleared = true
+        defer { topCleared = false }
+        guard let blank = render() else { return false }
+        return PaintView.diffPixels(shown, blank) > 0
+    }
+
     /// 测速用：整块重画（第一次显示、缩放松手，没有缓存时）的耗时，毫秒。
     func fullRenderForBench() -> Double {
         let t = CACurrentMediaTime()

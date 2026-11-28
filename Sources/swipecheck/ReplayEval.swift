@@ -26,59 +26,133 @@ struct RecordedSubmit {
     let editDistance: Int
 }
 
-/// 读一个或多个 .jsonl 文件（或目录下的全部 .jsonl）。
-func loadSessions(_ paths: [String]) -> (strokes: [RecordedStroke], submits: [RecordedSubmit], files: [String]) {
-    var files: [String] = []
-    for p in paths {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: p, isDirectory: &isDir) else { continue }
-        if isDir.boolValue {
-            let items = (try? FileManager.default.contentsOfDirectory(atPath: p)) ?? []
-            files += items.filter { $0.hasSuffix(".jsonl") }.sorted().map { (p as NSString).appendingPathComponent($0) }
-        } else {
-            files.append(p)
-        }
-    }
+struct ReplaySessions {
     var strokes: [RecordedStroke] = []
     var submits: [RecordedSubmit] = []
+    var files: [String] = []
+    var skippedLines = 0
+    var readFailures = 0
+}
+
+/// 读一个或多个 .jsonl 文件（或目录下的全部 .jsonl）。
+func loadSessions(_ paths: [String], requireLabels: Bool = false) -> ReplaySessions {
+    var result = ReplaySessions()
+    func unreadable(_ path: String, _ reason: String) {
+        result.readFailures += 1
+        print("\(path)：\(reason)")
+    }
+    for p in paths {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: p, isDirectory: &isDirectory) else {
+            unreadable(p, "找不到评测数据")
+            continue
+        }
+        guard isDirectory.boolValue else { result.files.append(p); continue }
+        do {
+            let items = try FileManager.default.contentsOfDirectory(atPath: p).filter { $0.hasSuffix(".jsonl") }.sorted()
+            result.files += items.map { (p as NSString).appendingPathComponent($0) }
+        } catch {
+            unreadable(p, "无法列出评测文件：\(error.localizedDescription)")
+        }
+    }
     var session = 0
-    for f in files {
-        guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
+    for f in result.files {
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: f))
+        } catch {
+            unreadable(f, "无法读取评测文件：\(error.localizedDescription)")
+            continue
+        }
+        guard !data.isEmpty else { continue }
         session += 1
         var sessionLang = "EN"
-        for line in text.split(separator: "\n") {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let type = obj["type"] as? String else { continue }
+        // 按 LF 分行，保留行号。最后一个 LF 是行结束符，不另算一条空行。
+        let body = data.last == 0x0a ? data.dropLast() : data[...]
+        for (index, line) in body.split(separator: 0x0a, omittingEmptySubsequences: false).enumerated() {
+            func skip(_ reason: String) {
+                result.skippedLines += 1
+                print("\(f):\(index + 1)：跳过，\(reason)")
+            }
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let type = obj["type"] as? String else {
+                skip("JSON 或记录类型无效")
+                continue
+            }
             switch type {
             case "session":
                 session += 1
                 sessionLang = obj["language"] as? String ?? sessionLang
             case "stroke":
-                let raw = obj["points"] as? [[Double]] ?? []
-                guard raw.allSatisfy({ $0.count >= 2 && $0[0].isFinite && $0[1].isFinite }) else { continue }
+                guard let raw = obj["points"] as? [[Double]], raw.count >= 2,
+                      raw.allSatisfy({ $0.count >= 2 && $0.allSatisfy(\.isFinite) }) else {
+                    skip("轨迹点无效")
+                    continue
+                }
+                let language = obj["language"] as? String ?? sessionLang
+                guard language == "EN" || language == "中" else {
+                    skip("滑动语言无效")
+                    continue
+                }
+                let label = obj["label"] as? String
+                if requireLabels, label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    skip("缺少有效答案")
+                    continue
+                }
                 let cands = (obj["candidates"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
-                strokes.append(RecordedStroke(
+                result.strokes.append(RecordedStroke(
                     file: (f as NSString).lastPathComponent,
-                    language: obj["language"] as? String ?? sessionLang,
+                    language: language,
                     points: raw.map { CGPoint(x: $0[0], y: $0[1]) },
                     times: raw.map { $0.count > 2 ? $0[2] : 0 },
-                    label: obj["label"] as? String,
+                    label: label,
                     recorded: cands,
                     context: obj["context"] as? String,
                     labelUnits: obj["units"] as? [String],
                     session: session))
             case "submit":
-                submits.append(RecordedSubmit(
+                result.submits.append(RecordedSubmit(
                     language: sessionLang,
                     target: obj["target"] as? String ?? "",
                     typed: obj["typed"] as? String ?? "",
                     seconds: obj["seconds"] as? Double ?? 0,
                     editDistance: obj["editDistance"] as? Int ?? 0))
-            default: break
+            case "tap", "pick", "language", "cursor", "deleteWords", "undo", "redo",
+                 "predict", "contextBreak", "skip", "prompt", "end":
+                break   // 有效的记录，但不参与轨迹或打字测试回放。
+            default:
+                skip("未知记录类型")
             }
         }
     }
-    return (strokes, submits, files)
+    if result.skippedLines > 0 || result.readFailures > 0 {
+        print("跳过 \(result.skippedLines) 行，\(result.readFailures) 处无法读取")
+    }
+    return result
+}
+
+func checkReplayCoverage(_ path: String, sessions: ReplaySessions, english: Int, chinese: Int) -> Bool {
+    let en = sessions.strokes.filter { $0.language == "EN" }.count
+    let zh = sessions.strokes.count - en
+    let ok = en == english && zh == chinese && sessions.skippedLines == 0 && sessions.readFailures == 0
+    print("\(path)：英文 \(en)/\(english) 笔，中文 \(zh)/\(chinese) 笔\(ok ? "" : "，评测数据校验失败")")
+    return ok
+}
+
+let fixedReplayDatasets: [(name: String, english: Int, chinese: Int)] = [
+    ("user/train", 28, 20), ("user/test", 37, 20),
+    ("futo/futo-dev-1000.jsonl", 1000, 0), ("futo/futo-test-3000.jsonl", 3000, 0),
+]
+
+/// 准确率和解码对比共用的固定评测集。换数据时同时更新这里的笔数和门禁的准确率基线。
+func checkFixedReplayData(root: String) -> Bool {
+    var valid = true
+    for (name, en, zh) in fixedReplayDatasets {
+        let path = (root as NSString).appendingPathComponent(name)
+        let sessions = loadSessions([path], requireLabels: true)
+        valid = checkReplayCoverage(path, sessions: sessions, english: en, chinese: zh) && valid
+    }
+    return valid
 }
 
 /// 识别器：每种语言新旧各一个。
@@ -214,7 +288,8 @@ func tuneOnReal(strokes: [RecordedStroke]) throws {
 /// `swipecheck --replay <文件或目录>...`：用真实轨迹对比新旧算法。
 /// `swipecheck --report out.html <文件或目录>...`：另外生成一页 HTML 报告。
 func runReplay(paths: [String], reportPath: String?, jsonPath: String? = nil) throws {
-    let (strokes, submits, files) = loadSessions(paths)
+    let sessions = loadSessions(paths)
+    let (strokes, submits, files) = (sessions.strokes, sessions.submits, sessions.files)
     print("读取 \(files.count) 个记录文件：\(strokes.count) 笔滑动，其中有正确答案的 \(strokes.filter { $0.label != nil }.count) 笔；\(submits.count) 条打字测试")
     guard !files.isEmpty else { return }
     if CommandLine.arguments.contains("--tune") { try tuneOnReal(strokes: strokes); return }
