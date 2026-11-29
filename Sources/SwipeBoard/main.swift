@@ -326,6 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         // 调试：--probe-native-drag <文件> 发真实的鼠标事件拖动键盘顶部横条（慢拖、快甩、拖出边缘），
         // 检查系统拖动下的收起和位置保存。会移动真实光标，结束后恢复键盘位置。
+        // 甩出去的判断和本机“三指拖移”设置有关：探针强制按“关”判断，只有标明“三指拖移”的项强制按“开”。
         if let i = CommandLine.arguments.firstIndex(of: "--probe-native-drag"), i + 1 < CommandLine.arguments.count {
             let out = CommandLine.arguments[i + 1]
             show()
@@ -333,11 +334,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             var log = ""
             func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
             func reset() { panel.setPlacement(saved); mode = .shown; apply() }
-            /// 从横条中间按下，用 duration 秒平滑拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
-            func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, grip: Bool = false, hideButton: Bool = false, then: @escaping () -> Void) {
+            /// 从横条中间按下，用 duration 秒拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
+            /// decel：最后这部分时间里速度线性降到 0（模拟真人停住）；0 表示匀速后突然停（像手指离开触控板）。
+            func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, decel: Double = 0, grip: Bool = false, hideButton: Bool = false, then: @escaping () -> Void) {
                 let f = panel.frame
                 let h = NSScreen.screens[0].frame.height
                 let start = CGPoint(x: grip ? f.maxX - 12 : hideButton ? f.minX + 12 : f.midX, y: h - (f.maxY - 6))
+                // 走过的比例：先匀速，最后 decel 部分速度线性降到 0。
+                let area = (1 - decel) + decel / 2
+                func s(_ u: Double) -> CGFloat {
+                    if u <= 1 - decel { return CGFloat(u / area) }
+                    let x = u - (1 - decel)
+                    return CGFloat(((1 - decel) + x - x * x / (2 * decel)) / area)
+                }
                 DispatchQueue.global().async {
                     func post(_ type: CGEventType, _ p: CGPoint) {
                         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -346,7 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                     post(.leftMouseDown, start); usleep(50_000)
                     let steps = max(2, Int(duration * 60))
                     for k in 1...steps {
-                        post(.leftMouseDragged, CGPoint(x: start.x + dx * CGFloat(k) / CGFloat(steps), y: start.y + dy * CGFloat(k) / CGFloat(steps)))
+                        let u = s(Double(k) / Double(steps))
+                        post(.leftMouseDragged, CGPoint(x: start.x + dx * u, y: start.y + dy * u))
                         usleep(useconds_t(duration / Double(steps) * 1_000_000))
                     }
                     usleep(useconds_t(hold * 1_000_000))
@@ -355,51 +365,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                     DispatchQueue.main.async(execute: then)
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+            /// 一项：next 在这项结束后调用。按顺序执行。
+            typealias Step = (_ next: @escaping () -> Void) -> Void
+            var steps: [Step] = []
+            func runSteps(_ k: Int) {
+                guard k < steps.count else { return }
+                let step = steps[k]
+                step { runSteps(k + 1) }
+            }
+            steps.append { [self] next in
                 let x0 = Int(panel.frame.minX)
                 drag(dx: -150, duration: 1.0, hold: 0.3) { [self] in
                     log += "1. 慢拖 150pt（1 秒）停 0.3 秒松手：原左边 \(x0)，\(state())（应为 shown、可见、左移约 150）\n"
-                    reset()
-                    drag(dx: -400, duration: 0.12, hold: 0.6) { [self] in
-                        log += "2. 从中间往左快甩 400pt（0.12 秒），停 0.6 秒才松手：\(state())（应为 docked）\n"
-                        reset()
-                        let x1 = Int(panel.frame.minX)
-                        drag(dx: 200, duration: 0.07, hold: 0.3) { [self] in
-                        log += "2b. 快速往右挪 200pt（0.07 秒）中途停住：原左边 \(x1)，\(state())（应为 shown、可见、右移约 200）\n"
-                        reset()
-                        drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
-                            log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
-                            reset()
-                            let f0 = panel.frame
-                            // 沿对角线往左下拖 100 pt 宽：右上角应跟着鼠标，左下角不动。
-                            let ddy = 100 * f0.height / f0.width
-                            drag(dx: -100, dy: ddy, duration: 1.0, hold: Double(ProcessInfo.processInfo.environment["PROBE_RESIZE_HOLD"] ?? "") ?? 2.5, grip: true) { [self] in
-                                let kv = panel.keyboardView
-                                let f = panel.frame
-                                // 手柄按下点在右上角往里 12 pt、往下 6 pt（drag 里的 grip 起点），松手时鼠标应在同样的相对位置。
-                                let mouseX = f0.maxX - 12 - 100, mouseY = f0.maxY - 6 - ddy
-                                log += "4. 沿对角线拖右上角缩小 100 pt 宽：宽 \(Int(f0.width)) → \(Int(f.width))（应少 100），"
-                                    + String(format: "右上角离鼠标 %.1f / %.1f pt（应约 12 / 6），左下角移动 %.1f / %.1f pt（应为 0），",
-                                             f.maxX - mouseX, f.maxY - mouseY, f.minX - f0.minX, f.minY - f0.minY)
-                                    + "键盘视图 \(kv.frame.size) 填满容器 \(kv.frame == panel.contentView!.bounds)，不透明度 \(kv.alphaValue)，"
-                                    + "图层数 \(panel.contentView!.layer!.sublayers?.count ?? 0)（应为 1，快照已移除），保存的宽度比例 \(String(format: "%.3f", panel.placement.width))\n"
-                                reset()
-                                // 左上角隐藏按钮：按下移开再松手不收起；原地点一下收起（mode 变 hidden）。
-                                drag(dx: 0, dy: 80, duration: 0.3, hold: 0.1, hideButton: true) { [self] in
-                                    log += "5. 按住隐藏按钮往下移开再松手：\(state())（应为 shown、可见）\n"
-                                    drag(dx: 0, duration: 0.05, hold: 0.05, hideButton: true) { [self] in
-                                        log += "6. 点一下隐藏按钮：\(state())（应为 hidden、不可见）\n"
-                                        reset()
-                                        try? log.write(toFile: out, atomically: true, encoding: .utf8)
-                                        NSApp.terminate(nil)
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
+                    reset(); next()
                 }
             }
+            steps.append { [self] next in
+                drag(dx: -400, duration: 0.12, hold: 0) { [self] in
+                    log += "2. 从中间往左快甩 400pt（0.12 秒），松手时还在动：\(state())（应为 docked）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                let x1 = Int(panel.frame.minX)
+                drag(dx: -400, duration: 0.12, hold: 0.6) { [self] in
+                    log += "2a. 从中间往左快甩 400pt（0.12 秒），停 0.6 秒才松手：原左边 \(x1)，\(state())（应为 shown、可见、左移约 400，贴边时停在屏幕左边）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                let x1 = Int(panel.frame.minX)
+                drag(dx: 200, duration: 0.07, hold: 0.3) { [self] in
+                    log += "2b. 快速往右挪 200pt（0.07 秒）中途停住，停 0.3 秒松手：原左边 \(x1)，\(state())（应为 shown、可见、右移约 200）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                let x1 = Int(panel.frame.minX)
+                panel.threeFingerDragOverride = true
+                drag(dx: 200, duration: 0.15, hold: 0.3, decel: 0.5) { [self] in
+                    panel.threeFingerDragOverride = false
+                    log += "2c. 三指拖移（强制按开判断）：快速往右挪 200pt（0.15 秒，后一半减速停住），停 0.3 秒松手：原左边 \(x1)，\(state())（应为 shown、可见、右移约 200）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                panel.threeFingerDragOverride = true
+                drag(dx: -400, duration: 0.12, hold: 0.6) { [self] in
+                    panel.threeFingerDragOverride = false
+                    log += "2d. 三指拖移（强制按开判断）：从中间往左快甩 400pt（0.12 秒）后突然停（像手指离开），0.6 秒后才松手：\(state())（应为 docked）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                drag(dx: -(panel.frame.minX + panel.frame.width * 0.6), duration: 1.5, hold: 0.3) { [self] in
+                    log += "3. 慢慢拖出左边缘：\(state())（应为 docked）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] next in
+                let f0 = panel.frame
+                // 沿对角线往左下拖 100 pt 宽：右上角应跟着鼠标，左下角不动。
+                let ddy = 100 * f0.height / f0.width
+                drag(dx: -100, dy: ddy, duration: 1.0, hold: Double(ProcessInfo.processInfo.environment["PROBE_RESIZE_HOLD"] ?? "") ?? 2.5, grip: true) { [self] in
+                    let kv = panel.keyboardView
+                    let f = panel.frame
+                    // 手柄按下点在右上角往里 12 pt、往下 6 pt（drag 里的 grip 起点），松手时鼠标应在同样的相对位置。
+                    let mouseX = f0.maxX - 12 - 100, mouseY = f0.maxY - 6 - ddy
+                    log += "4. 沿对角线拖右上角缩小 100 pt 宽：宽 \(Int(f0.width)) → \(Int(f.width))（应少 100），"
+                        + String(format: "右上角离鼠标 %.1f / %.1f pt（应约 12 / 6），左下角移动 %.1f / %.1f pt（应为 0），",
+                                 f.maxX - mouseX, f.maxY - mouseY, f.minX - f0.minX, f.minY - f0.minY)
+                        + "键盘视图 \(kv.frame.size) 填满容器 \(kv.frame == panel.contentView!.bounds)，不透明度 \(kv.alphaValue)，"
+                        + "图层数 \(panel.contentView!.layer!.sublayers?.count ?? 0)（应为 1，快照已移除），保存的宽度比例 \(String(format: "%.3f", panel.placement.width))\n"
+                    reset(); next()
+                }
+            }
+            // 左上角隐藏按钮：按下移开再松手不收起；原地点一下收起（mode 变 hidden）。
+            steps.append { [self] next in
+                drag(dx: 0, dy: 80, duration: 0.3, hold: 0.1, hideButton: true) { [self] in
+                    log += "5. 按住隐藏按钮往下移开再松手：\(state())（应为 shown、可见）\n"
+                    next()
+                }
+            }
+            steps.append { [self] next in
+                drag(dx: 0, duration: 0.05, hold: 0.05, hideButton: true) { [self] in
+                    log += "6. 点一下隐藏按钮：\(state())（应为 hidden、不可见）\n"
+                    reset(); next()
+                }
+            }
+            steps.append { [self] _ in
+                panel.threeFingerDragOverride = nil
+                try? log.write(toFile: out, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+            panel.threeFingerDragOverride = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { runSteps(0) }
         }
         // 调试：--probe-frames <结果文件> 在真实窗口里发真实鼠标事件：滑词、滑完马上点空格和标点、Shift、
         // 符号层、切换语言，同时用显示器刷新回调记下每一帧的时间，统计掉帧；另外记下出字顺序是否正确。

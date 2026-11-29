@@ -316,27 +316,21 @@ final class KeyboardPanel: NSPanel {
     /// 收起成贴边小图标时调用。参数是边和当时键盘的高度（中心 y）。
     var onDock: ((Edge, CGFloat) -> Void)?
 
-    /// 移动时最近的鼠标位置和时间（秒），用来算最后一次移动的速度，判断是不是“甩出去”。
-    private var recent: [(p: CGPoint, t: TimeInterval)] = []
-    /// 最近一次判断甩出去时的速度和拖动距离（写进 SWIPEBOARD_DRAGLOG 调试日志）。
-    private(set) var lastRelease: (v: CGVector, moved: CGFloat)?
-    /// 甩出去的速度门槛（pt/秒）和最短拖动距离。
-    static let flingSpeed: CGFloat = 1500
-    static let flingMinDistance: CGFloat = 40
-    /// 移动停下多久后检查是不是甩出去（不等松手：三指拖移抬手后系统要再等近 1 秒才算松手）。
-    static let flingSettle: TimeInterval = 0.08
-    /// 停下多久以内松手还算甩（更久就当成拖到这里停住了）。
-    static let flingMaxHold: TimeInterval = 1.2
-    /// 甩的惯性：键盘按停下前的速度再滑这么久（秒），会超出屏幕边缘（和拖出边缘同一标准）才算甩出去。
-    /// 只看速度时，快速挪个位置、中途停住也会被收起（用户反馈，2026-11-29）。
-    /// 0.2 秒的依据（--probe-native-drag 实测，1920 宽的屏、25% 宽的键盘）：从中间往左甩 400 pt、约 2900 pt/秒要收起；
-    /// 往右快挪 200 pt、约 2500 pt/秒要留下。
-    static let flingCoast: TimeInterval = 0.2
+    /// 移动时最近的光标轨迹（保留 Fling.trackSpan 秒），用来判断是不是“甩出去”。规则见 SwipeCore 的 Fling。
+    private var recent: [Fling.Sample] = []
+    /// 最近一次甩出去判断的说明（写进 SWIPEBOARD_DRAGLOG 调试日志）。
+    private var lastFlingNote = ""
+    /// 这次拖动是否按“三指拖移”判断（开始拖动时读系统设置）。
+    private var threeFingerDrag = false
+    /// 调试：探针强制按三指拖移开 / 关判断（nil 表示读系统设置）。
+    var threeFingerDragOverride: Bool?
+    /// 三指拖移开时，鼠标停下 Fling.settle 秒后的判断。
     private var flingCheck: DispatchWorkItem?
 
     func dragBegin(resize: Bool, at mouse: CGPoint) {
         drag = (resize, mouse, frame)
-        recent = [(mouse, ProcessInfo.processInfo.systemUptime)]
+        recent = [Fling.Sample(mouse, ProcessInfo.processInfo.systemUptime)]
+        lastFlingNote = ""
         flingCheck?.cancel()
         if resize { beginLiveResize() }
     }
@@ -410,34 +404,23 @@ final class KeyboardPanel: NSPanel {
         CATransaction.commit()
     }
 
-    /// 最后一次移动前约 80 毫秒内的平均速度（pt/秒）。看的是“移动时”的速度，不是松手时的。
-    private func lastMoveVelocity() -> CGVector {
-        guard let last = recent.last else { return .zero }
-        let window = recent.filter { last.t - $0.t <= 0.08 }
-        guard let first = window.first, last.t - first.t > 0.005 else { return .zero }
-        let dt = CGFloat(last.t - first.t)
-        return CGVector(dx: (last.p.x - first.p.x) / dt, dy: (last.p.y - first.p.y) / dt)
-    }
-
-    /// 是不是甩出去：停下前那一下横向够快、主要是横向、整次拖得够远、停下没太久，
-    /// 而且键盘按这个速度再滑 flingCoast 秒会出屏幕边缘。是的话返回方向。
-    private func flingEdge(now: TimeInterval) -> Edge? {
-        guard let d = drag, !d.resize, let last = recent.last, now - last.t <= Self.flingMaxHold else { return nil }
-        let v = lastMoveVelocity()
-        let moved = hypot(last.p.x - d.mouse.x, last.p.y - d.mouse.y)
-        lastRelease = (v, moved)
-        guard abs(v.dx) > Self.flingSpeed, abs(v.dx) > 2 * abs(v.dy), moved > Self.flingMinDistance,
-              let vf = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
-        // 停下时键盘的位置（按光标推算，系统拖动时窗口位置的通知太稀），再按速度往前滑。
-        let f = d.frame.offsetBy(dx: last.p.x - d.mouse.x + v.dx * CGFloat(Self.flingCoast), dy: 0)
-        let edge: Edge = v.dx < 0 ? .left : .right
-        let out = edge == .left ? f.minX < vf.minX - f.width / 4 : f.maxX > vf.maxX + f.width / 4
-        dragLog.append(String(format: "甩：速度 %.0f，滑到左边 %.0f、右边 %.0f，%@", v.dx, f.minX, f.maxX, out ? "出边缘" : "没出边缘"))
-        return out ? edge : nil
+    /// 是不是甩出去（规则见 Fling.judge）：released 表示松手时判断，否则是三指拖移下停下 Fling.settle 秒时判断。
+    /// 是的话返回方向。
+    private func flingEdge(now: TimeInterval, released: Bool) -> Edge? {
+        guard let d = drag, !d.resize, let vf = screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return nil }
+        let verdict = Fling.judge(track: recent, startMouse: d.mouse, startFrame: d.frame, screen: vf,
+                                  now: now, released: released, threeFingerDrag: threeFingerDrag)
+        lastFlingNote = verdict.note
+        dragLog.append(verdict.note)
+        switch verdict.edge {
+        case .left?: return .left
+        case .right?: return .right
+        case nil: return nil
+        }
     }
 
     private func checkFling(now: TimeInterval) {
-        if let edge = flingEdge(now: now) { dragLog.append("甩出去，收起"); dockNow(edge) }
+        if let edge = flingEdge(now: now, released: false) { dragLog.append("甩出去，收起"); dockNow(edge) }
     }
 
     /// 收起：位置回到拖动前（展开时用），不保存这次拖动；之后的拖动事件和松手都忽略。
@@ -467,7 +450,11 @@ final class KeyboardPanel: NSPanel {
         finishNativeMove()
         dragBegin(resize: false, at: NSEvent.mouseLocation)
         nativeMoving = true
-        dragLog = ["开始 \(ProcessInfo.processInfo.systemUptime)"]
+        // 三指拖移设置只读不写；读不到按没开处理。
+        let three = Fling.readThreeFingerDrag()
+        threeFingerDrag = threeFingerDragOverride ?? three.on
+        dragLog = ["开始 \(ProcessInfo.processInfo.systemUptime)",
+                   "三指拖移：\(three.raw)，按\(threeFingerDrag ? "开" : "关")判断\(threeFingerDragOverride == nil ? "" : "（探针强制）")"]
         moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: self, queue: .main) { [weak self] _ in
             self?.nativeMoved()
         }
@@ -478,7 +465,7 @@ final class KeyboardPanel: NSPanel {
             self.finishNativeMove()
             self.dragLog.append("轨迹 \(self.recent.map { "(\(Int($0.p.x)),\(Int($0.p.y)) @\(String(format: "%.3f", $0.t)))" })")
             if self.drag != nil { self.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) }
-            self.dragLog.append("结束时速度 \(String(describing: self.lastRelease))")
+            self.dragLog.append("结束时判断 \(self.lastFlingNote)")
             if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_DRAGLOG"] {
                 // 追加：一次运行里的每次拖动都留下来（探针连续拖好几次）。
                 let text = self.dragLog.joined(separator: "\n") + "\n\n"
@@ -513,18 +500,21 @@ final class KeyboardPanel: NSPanel {
         checkEdge(frame)
     }
 
-    /// 系统拖动中收到的每个鼠标拖动事件（约 60 Hz）：记下光标位置算速度，按光标推算窗口位置检查边缘，
-    /// 停下 flingSettle 秒后检查是不是甩出去。
+    /// 系统拖动中收到的每个鼠标拖动事件（约 60 Hz）：记下光标轨迹，按光标推算窗口位置检查边缘。
+    /// 没开三指拖移时，甩出去只在松手时判断（dragEnd），拖动中停下不会收起；
+    /// 开了三指拖移时，松手信号要晚近 1 秒，所以停下 Fling.settle 秒后就判断。
     func nativeTrack(time: TimeInterval) {
         guard nativeMoving, let d = drag else { return }
         let mouse = NSEvent.mouseLocation
-        recent.append((mouse, time))
-        if recent.count > 12 { recent.removeFirst(recent.count - 12) }
+        recent.append(Fling.Sample(mouse, time))
+        if let i = recent.firstIndex(where: { time - $0.t <= Fling.trackSpan }), i > 0 { recent.removeFirst(i) }
+        if recent.count > 240 { recent.removeFirst(recent.count - 240) }
         if checkEdge(d.frame.offsetBy(dx: mouse.x - d.mouse.x, dy: mouse.y - d.mouse.y)) { return }
         flingCheck?.cancel()
-        let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Self.flingSettle) }
+        guard threeFingerDrag else { return }
+        let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Fling.settle) }
         flingCheck = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.flingSettle, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Fling.settle, execute: item)
     }
 
     /// 窗口超出屏幕左右边缘自身宽度的 1/4 就收起。返回是否收起了。
@@ -540,7 +530,7 @@ final class KeyboardPanel: NSPanel {
         flingCheck?.cancel()
         endLiveResize()
         guard let d = drag else { return }   // 已经收起了
-        if !d.resize, let edge = flingEdge(now: time) {
+        if !d.resize, let edge = flingEdge(now: time, released: true) {
             dockNow(edge)
             return
         }

@@ -111,6 +111,11 @@ if CommandLine.arguments.contains("--check-input-regressions") {
     try checkLexiconMigration()
     try checkTypedSymbol()
     try checkResourceFallback()
+    checkFling()
+    exit(failures == 0 ? 0 : 1)
+}
+if CommandLine.arguments.contains("--check-fling") {
+    checkFling()
     exit(failures == 0 ? 0 : 1)
 }
 
@@ -279,6 +284,7 @@ if !evalOnly {
     try checkLexiconMigration()
     try checkTypedSymbol()
     try checkResourceFallback()
+    checkFling()
     try checkWordLearning()
     try checkWordPairLearning()
     print("\n[输入逻辑]")
