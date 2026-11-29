@@ -211,13 +211,14 @@ func runDecoderEquivalence(paths: [String], extended: Bool) throws -> Bool {
     for path in paths {
         let filename = URL(fileURLWithPath: path).lastPathComponent
         let fixed = fixedReplayDatasets.first { $0.name == "futo/\(filename)" }
-        let sessions = loadSessions([path], requireLabels: fixed != nil)
+        let sessions = loadSessions([path], fixedDataset: fixed != nil)
         let recorded = sessions.strokes
         guard !recorded.isEmpty, sessions.skippedLines == 0, sessions.readFailures == 0 else {
             print("没有有效评测数据，或轨迹格式有误：\(path)")
             return false
         }
-        if let fixed, !checkReplayCoverage(path, sessions: sessions, english: fixed.english, chinese: fixed.chinese) {
+        if let fixed, !checkReplayCoverage(path, sessions: sessions, english: fixed.english, chinese: fixed.chinese,
+                                           stationary: fixed.stationary) {
             return false
         }
         for (language, pair, fallback) in [("EN", en, "the"), ("中", zh, "wo")] {

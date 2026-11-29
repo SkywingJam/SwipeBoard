@@ -48,9 +48,9 @@ public enum Lexicon {
         return out
     }
 
-    /// 先读 App 包里的 .bin，再试包内和源码仓库的 .txt。
+    /// 先读包内的 .bin，再试包内的 .txt。开发时直接运行可执行文件，也可以读源码仓库的 .txt。
     public static func loadEntries(named name: String) throws -> [(word: String, count: Double, hint: String?)] {
-        try loadEntries(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: sourceDirectory)
+        try loadEntries(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
     }
 
     package static func loadEntries(named name: String, resourceDirectory: URL?, sourceDirectory: URL?)
@@ -59,7 +59,12 @@ public enum Lexicon {
     }
 
     public static func loadBigrams(named name: String) throws -> [(String, String, Double)] {
-        try loadResource(name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: sourceDirectory, using: loadBigrams(from:))
+        try loadBigrams(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
+    }
+
+    package static func loadBigrams(named name: String, resourceDirectory: URL?, sourceDirectory: URL?)
+        throws -> [(String, String, Double)] {
+        try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory, using: loadBigrams(from:))
     }
 
     private static func loadResource<T>(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?,
@@ -88,8 +93,12 @@ public enum Lexicon {
     public static func url(named name: String) -> URL? {
         if let url = Bundle.main.url(forResource: name, withExtension: "txt") { return url }
         if let url = Bundle.main.url(forResource: name, withExtension: "bin") { return url }
-        let repo = sourceDirectory.appendingPathComponent("\(name).txt")
+        guard let repo = developmentSourceDirectory?.appendingPathComponent("\(name).txt") else { return nil }
         return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
+    }
+
+    private static var developmentSourceDirectory: URL? {
+        Bundle.main.bundleURL.pathExtension == "app" ? nil : sourceDirectory
     }
 
     private static let sourceDirectory = URL(fileURLWithPath: #filePath)

@@ -4,13 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product SwipeBoard
-# swipecheck 用来把二元组打包成紧凑格式。
-swift build -c release --product swipecheck
+# 同时编译 App 和用于生成、校验紧凑格式资源的 swipecheck。
+swift build -c release -j 4
 # 先在 build/.staging 里装好、签好，全部成功后再替换 build/SwipeBoard.app：中途失败时保留上一份可用的包。
 FINAL=build/SwipeBoard.app
 APP=build/.staging/SwipeBoard.app
 rm -rf build/.staging
+trap 'rm -rf build/.staging' EXIT
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/SwipeBoard "$APP/Contents/MacOS/SwipeBoard"
 # 去掉本地符号表（1.9 MB → 1.1 MB），要在签名之前。
@@ -41,6 +41,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# 从暂存 App 的资源目录重新加载三份 .bin，和源文本逐条比对。
+.build/release/swipecheck --verify-app-resources "$APP" Resources
 # 优先用本机自签名证书“SwipeBoard Dev”签名：签名身份绑定证书，重新打包后辅助功能授权仍然有效。
 # 没有这个证书时退回临时签名，那样每次打包都要重新授权。证书的建法见 docs/development.md。
 if security find-certificate -c "SwipeBoard Dev" >/dev/null 2>&1; then

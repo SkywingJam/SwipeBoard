@@ -136,8 +136,8 @@ public final class SwipeRecognizer {
     }
 }
 
-enum Geometry {
-    static func pathLength(_ pts: [CGPoint]) -> CGFloat {
+package enum Geometry {
+    package static func pathLength(_ pts: [CGPoint]) -> CGFloat {
         guard pts.count > 1 else { return 0 }
         var total: CGFloat = 0
         for i in 1..<pts.count { total += pts[i - 1].distance(to: pts[i]) }

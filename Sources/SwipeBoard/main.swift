@@ -59,25 +59,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 删除预览读取的序号，只认最新一次。
     private var deletePreviewSeq = 0
     private let systemCandidates = SystemCandidates()
+    private var pinyinNotice: LexiconStartupNotice?
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        SettingsMigration.run()
-        let languages: [Language]
+        let input: (languages: [Language], pinyinNotice: LexiconStartupNotice?)
         do {
-            languages = try Self.loadInputLanguages()
+            input = try Self.loadInputLanguages()
         } catch {
-            let alert = NSAlert()
-            if let resourceError = error as? Lexicon.ResourceError, case .missing = resourceError {
-                alert.messageText = tr("找不到英文词表 words-en", "English word list words-en is missing")
-            } else {
-                alert.messageText = tr("英文词表 words-en 损坏或无法读取", "English word list words-en is damaged or unreadable")
-                NSLog("SwipeBoard: \(error)")
-            }
-            alert.runModal()
+            NSLog("SwipeBoard: \(error)")
+            showLexiconNotice(LexiconStartupNotice(language: .english, error: error))
             NSApp.terminate(nil)
             return
         }
-        controller = InputController(sink: EventTextSink(), languages: languages)
+        SettingsMigration.run()
+        pinyinNotice = input.pinyinNotice
+        controller = InputController(sink: EventTextSink(), languages: input.languages)
         // 识别放到后台（每笔几十毫秒，放在主线程会让松手那一下掉帧），结果回主线程出字。
         let recognitionQueue = DispatchQueue(label: "SwipeBoard.Recognition", qos: .userInteractive)
         controller.runRecognition = { work, done in
@@ -797,24 +793,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 英文必有；系统启用了“拼音 - 简体”且有拼音词表时，再加中文。
     static func loadLanguages() -> [Language] {
-        (try? loadInputLanguages()) ?? []
+        (try? loadInputLanguages().languages) ?? []
     }
 
-    private static func loadInputLanguages() throws -> [Language] {
+    private static func loadInputLanguages() throws -> (languages: [Language], pinyinNotice: LexiconStartupNotice?) {
         let en = PathDecoder(entries: try Lexicon.loadEntries(named: "words-en"), joiner: " ")
         do { en.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
         catch Lexicon.ResourceError.missing { }
         catch { NSLog("SwipeBoard: \(error)") }
         var langs = [Language(label: "EN", kind: .english, recognizer: en)]
+        var notice: LexiconStartupNotice?
         if InputSourceGuard.pinyinAvailable {
             do {
                 let zh = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
                 langs.append(Language(label: "中", kind: .pinyin, recognizer: zh))
             } catch {
                 NSLog("SwipeBoard: \(error)")
+                notice = LexiconStartupNotice(language: .pinyin, error: error)
             }
         }
-        return langs
+        return (langs, notice)
+    }
+
+    private func showLexiconNotice(_ notice: LexiconStartupNotice) {
+        let alert = NSAlert()
+        alert.messageText = tr(notice.title.zh, notice.title.en)
+        alert.informativeText = tr(notice.recovery.zh, notice.recovery.en)
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    @objc private func showPinyinNotice() {
+        if let pinyinNotice { showLexiconNotice(pinyinNotice) }
     }
 
     private func setUpStatusItem() {
@@ -1063,6 +1073,7 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard controller != nil else { return }
         daily.flush(wait: true)
         saveLearnedWords(wait: true)
     }
@@ -1175,6 +1186,12 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(sizeItem)
 
         menu.addItem(.separator())
+        if let pinyinNotice {
+            let item = NSMenuItem(title: tr(pinyinNotice.title.zh, pinyinNotice.title.en),
+                                  action: #selector(showPinyinNotice), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
         if !AXIsProcessTrusted() {
             let item = NSMenuItem(title: tr("⚠️ 辅助功能未授权（点此设置）", "⚠️ Accessibility Not Allowed (Set Up…)"), action: #selector(openSettings), keyEquivalent: "")
             item.target = self
