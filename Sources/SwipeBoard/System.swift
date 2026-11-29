@@ -286,7 +286,7 @@ final class KeyboardPanel: NSPanel {
 
     func setPlacement(_ p: Placement) {
         placement = p
-        placement.save()
+        savePlacement(placement)
         placeOnCurrentScreen()
         onPlacementChange?()
     }
@@ -313,8 +313,14 @@ final class KeyboardPanel: NSPanel {
     }
 
     enum Edge { case left, right }
-    /// 收起成贴边小图标时调用。参数是边和当时键盘的高度（中心 y）。
-    var onDock: ((Edge, CGFloat) -> Void)?
+    /// 收起成贴边小图标时调用。参数是边、当时键盘的高度（中心 y）和判断收起时用的屏幕
+    /// （窗口恢复到拖动前的位置之前取的：跨屏甩出时，窗口恢复后可能回到起始屏）。
+    var onDock: ((Edge, CGFloat, NSScreen?) -> Void)?
+
+    /// 测试用的接口（--check-logic）：开始系统拖动（默认 performDrag）、读鼠标左键是否按着、保存位置。
+    var startSystemDrag: ((NSEvent) -> Void)?
+    var isMouseDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    var savePlacement: (Placement) -> Void = { $0.save() }
 
     /// 移动时最近的光标轨迹（保留 Fling.trackSpan 秒），用来判断是不是“甩出去”。规则见 SwipeCore 的 Fling。
     private var recent: [Fling.Sample] = []
@@ -326,6 +332,10 @@ final class KeyboardPanel: NSPanel {
     var threeFingerDragOverride: Bool?
     /// 三指拖移开时，鼠标停下 Fling.settle 秒后的判断。
     private var flingCheck: DispatchWorkItem?
+    /// 第几次移动。松手轮询、排队的甩出判断都带着开始时的代数，对不上（拖动已取消或开始了新的一次）就什么都不做。
+    private(set) var dragGeneration = 0
+    /// 这次拖动收到的拖动事件的 subtype（写进 SWIPEBOARD_DRAGLOG，看鼠标和三指拖移能不能分开，见 Fling）。
+    private var dragSubtypes: [String: Int] = [:]
 
     func dragBegin(resize: Bool, at mouse: CGPoint) {
         drag = (resize, mouse, frame)
@@ -424,13 +434,40 @@ final class KeyboardPanel: NSPanel {
     }
 
     /// 收起：位置回到拖动前（展开时用），不保存这次拖动；之后的拖动事件和松手都忽略。
+    /// 判断时用的屏幕在恢复位置之前取下来交给 onDock（跨屏甩出时，恢复后窗口回到起始屏）。
     private func dockNow(_ edge: Edge) {
         guard let start = drag?.frame else { return }
         flingCheck?.cancel()
         drag = nil
         let y = frame.midY
+        let judgedScreen = screen ?? NSScreen.main
         setFrame(start, display: false)
-        onDock?(edge, y)
+        onDock?(edge, y, judgedScreen)
+    }
+
+    /// 移动中收起键盘（快捷键、全屏自动收起）：放弃这次移动。清掉拖动状态、松手轮询、移动监听和排队的甩出判断，
+    /// 代数加一，这一轮已经排上的回调都不再起作用：不保存位置、不收起成小图标、不调 nativeMove 的 done。
+    /// 位置不保存，下次显示时按保存的位置摆（placeOnCurrentScreen）。缩放不走这里（收起时和松手一样收尾）。
+    func cancelMove() {
+        dragGeneration += 1
+        flingCheck?.cancel()
+        flingCheck = nil
+        let wasMoving = nativeMoving
+        finishNativeMove()
+        if drag?.resize == false { drag = nil }
+        recent = []
+        if wasMoving { dragLog.append("收起键盘，取消这次移动 \(ProcessInfo.processInfo.systemUptime)"); flushDragLog() }
+    }
+
+    /// 测试用：是不是还留着移动的状态（拖动、松手轮询、移动监听、排队的甩出判断）。
+    var moveStateForCheck: [String] {
+        var left: [String] = []
+        if drag != nil { left.append("拖动状态") }
+        if nativeMoving { left.append("系统拖动标记") }
+        if releaseTimer != nil { left.append("松手轮询") }
+        if moveObserver != nil { left.append("移动监听") }
+        if let f = flingCheck, !f.isCancelled { left.append("甩出判断") }
+        return left
     }
 
     // MARK: - 系统拖动（移动）
@@ -448,8 +485,11 @@ final class KeyboardPanel: NSPanel {
     /// 并每 30 毫秒看一次鼠标松开没有（系统拖动时本视图收不到 mouseUp）。松开后调用 done。
     func nativeMove(with event: NSEvent, done: @escaping () -> Void) {
         finishNativeMove()
+        dragGeneration += 1
+        let gen = dragGeneration
         dragBegin(resize: false, at: NSEvent.mouseLocation)
         nativeMoving = true
+        dragSubtypes = [:]
         // 三指拖移设置只读不写；读不到按没开处理。
         let three = Fling.readThreeFingerDrag()
         threeFingerDrag = threeFingerDragOverride ?? three.on
@@ -458,24 +498,29 @@ final class KeyboardPanel: NSPanel {
         moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: self, queue: .main) { [weak self] _ in
             self?.nativeMoved()
         }
-        performDrag(with: event)
+        if let start = startSystemDrag { start(event) } else { performDrag(with: event) }
         releaseTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-            guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            guard let self, gen == self.dragGeneration, !self.isMouseDown() else { return }
             self.dragLog.append("松开 \(ProcessInfo.processInfo.systemUptime)")
             self.finishNativeMove()
             self.dragLog.append("轨迹 \(self.recent.map { "(\(Int($0.p.x)),\(Int($0.p.y)) @\(String(format: "%.3f", $0.t)))" })")
+            self.dragLog.append("拖动事件 subtype \(self.dragSubtypes.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: " "))")
             if self.drag != nil { self.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) }
             self.dragLog.append("结束时判断 \(self.lastFlingNote)")
-            if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_DRAGLOG"] {
-                // 追加：一次运行里的每次拖动都留下来（探针连续拖好几次）。
-                let text = self.dragLog.joined(separator: "\n") + "\n\n"
-                if let h = FileHandle(forWritingAtPath: path) {
-                    h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close()
-                } else {
-                    try? text.write(toFile: path, atomically: true, encoding: .utf8)
-                }
-            }
+            self.flushDragLog()
             done()
+        }
+    }
+
+    /// 调试：把这次拖动的日志追加到 SWIPEBOARD_DRAGLOG 指定的文件（一次运行里的每次拖动都留下来，探针连续拖好几次）。
+    private func flushDragLog() {
+        defer { dragLog = [] }
+        guard let path = ProcessInfo.processInfo.environment["SWIPEBOARD_DRAGLOG"] else { return }
+        let text = dragLog.joined(separator: "\n") + "\n\n"
+        if let h = FileHandle(forWritingAtPath: path) {
+            h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close()
+        } else {
+            try? text.write(toFile: path, atomically: true, encoding: .utf8)
         }
     }
 
@@ -503,16 +548,21 @@ final class KeyboardPanel: NSPanel {
     /// 系统拖动中收到的每个鼠标拖动事件（约 60 Hz）：记下光标轨迹，按光标推算窗口位置检查边缘。
     /// 没开三指拖移时，甩出去只在松手时判断（dragEnd），拖动中停下不会收起；
     /// 开了三指拖移时，松手信号要晚近 1 秒，所以停下 Fling.settle 秒后就判断。
-    func nativeTrack(time: TimeInterval) {
+    /// subtype 是事件的 NSEvent.subtype 和 CGEvent 的 mouseEventSubtype（只记进日志，不参与判断）。
+    func nativeTrack(time: TimeInterval, mouse: CGPoint = NSEvent.mouseLocation, subtype: String? = nil) {
         guard nativeMoving, let d = drag else { return }
-        let mouse = NSEvent.mouseLocation
+        if let subtype { dragSubtypes[subtype, default: 0] += 1 }
         recent.append(Fling.Sample(mouse, time))
         if let i = recent.firstIndex(where: { time - $0.t <= Fling.trackSpan }), i > 0 { recent.removeFirst(i) }
         if recent.count > 240 { recent.removeFirst(recent.count - 240) }
         if checkEdge(d.frame.offsetBy(dx: mouse.x - d.mouse.x, dy: mouse.y - d.mouse.y)) { return }
         flingCheck?.cancel()
         guard threeFingerDrag else { return }
-        let item = DispatchWorkItem { [weak self] in self?.checkFling(now: time + Fling.settle) }
+        let gen = dragGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.dragGeneration else { return }
+            self.checkFling(now: time + Fling.settle)
+        }
         flingCheck = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Fling.settle, execute: item)
     }
@@ -542,7 +592,7 @@ final class KeyboardPanel: NSPanel {
         f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.height)
         if f != frame { setFrame(f, display: true) }
         placement = Self.placement(for: frame, in: vf)
-        placement.save()
+        savePlacement(placement)
         onPlacementChange?()
     }
 }

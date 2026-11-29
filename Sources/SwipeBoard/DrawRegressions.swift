@@ -11,8 +11,9 @@ enum DrawRegressions {
     }
 
     /// finishRecognitions：把测速里排着的识别跑完，返回跑了几次（检查收起时没把那一笔交给识别）。
+    /// takePreviews：取走排着的实时首选任务（每个调用一次就算完并送达结果），和松手识别是两个队列。
     static func run(view: KeyboardView, clock: BenchClock, controller: InputController,
-                    finishRecognitions: () -> Int) -> Result {
+                    takePreviews: () -> [() -> Void], finishRecognitions: () -> Int) -> Result {
         var r = Result()
         let oldFresh = view.onFreshRender
         var fresh: [String] = []
@@ -100,6 +101,40 @@ enum DrawRegressions {
             if controller.canUndoDelete { r.prewarm.append("删词中收起后，迟到的松手删了词") }
             if clock.idle(4) == 0 { r.prewarm.append("删词中收起，重新显示后空闲 4 秒预画 0 张") }
             if view.staleForBench() != 0 { r.stale.append("删词中收起，重新显示后有漏画") }
+            clock.idleUntilQuiet()
+
+            // 滑动中收起时，实时首选的任务已经排上、结果还没回来：收起、展开、开始下一笔（已经在滑）之后才送达，
+            // 气泡不能显示上一笔的结果；送达后下一笔的实时首选照常排上、显示。收起（cancelGesture）和开始下一笔（begin）
+            // 都会让这一笔的编号作废，两处都去掉时这里会报（2026-11-29 试过）。
+            for p in takePreviews() { p() }   // 先送达前面留下的，从空队列开始
+            _ = finishRecognitions()
+            view.commitForBench()
+            var rng2 = SeededRandom(seed: 29)
+            let old = SwipeSynth.path(for: "weather", noise: 0.2, rng: &rng2)
+            let next = SwipeSynth.path(for: "morning", noise: 0.2, rng: &rng2)
+            view.beginForBench(units: old)
+            for p in old.prefix(10).dropFirst() { view.moveForBench(unit: p) }
+            view.commitForBench()
+            let stalePreviews = takePreviews()
+            if stalePreviews.isEmpty { r.stale.append("滑动中没有排上实时首选，收起时迟到的结果检查不到") }
+            view.reshowForBench()
+            view.commitForBench()
+            view.beginForBench(units: next)
+            for p in next.prefix(10).dropFirst() { view.moveForBench(unit: p) }
+            view.commitForBench()
+            for p in stalePreviews { p() }
+            view.commitForBench()
+            if let b = view.bubbleTextForBench { r.stale.append("滑动中收起后，上一笔迟到的实时首选显示在下一笔的气泡里（\(b)）") }
+            let fresh = takePreviews()
+            for p in fresh { p() }
+            view.commitForBench()
+            if fresh.isEmpty || view.bubbleTextForBench == nil {
+                r.stale.append("滑动中收起后，下一笔的实时首选没有排上或没显示（排上 \(fresh.count) 个）")
+            }
+            view.endForBench(unit: next.last!)
+            view.commitForBench()
+            _ = finishRecognitions()
+            view.commitForBench()
             clock.idleUntilQuiet()
         }
 

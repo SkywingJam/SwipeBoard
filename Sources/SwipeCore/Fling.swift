@@ -9,6 +9,12 @@ import Foundation
 /// - 开了“三指拖移”（辅助功能里的触控板设置）：手指抬起后系统要再等近 1 秒才报松手，所以鼠标停下 settle 秒时就判断。
 ///   这时靠最后一段的速度区分：手指离开时还在快速移动，事件突然断掉，最后一段速度接近峰值，算甩；
 ///   挪了停住，最后一段会减速到很慢（不到峰值的 peakRatio），不算。
+///
+/// 开了三指拖移的 Mac 接上鼠标时，鼠标拖动也走“停下就判断”：分不出这一次拖动来自鼠标还是三指拖移
+/// （2026-11-29 查过：系统拖动时收到的拖动事件，NSEvent.subtype 和 CGEvent 的 mouseEventSubtype 等字段没有文档说明
+/// 能区分触控板合成的拖动，又没法在真机上验证，就不靠它）。所以鼠标快挪后突然停住、按住超过 settle 秒，
+/// 会被当成抬手甩出去（swipecheck 里有用例记下这个行为）。拖动日志（SWIPEBOARD_DRAGLOG）记了每次拖动事件的 subtype，
+/// 以后有真机数据再看能不能分。
 public enum Fling {
     public enum Edge: Equatable { case left, right }
 
@@ -38,6 +44,8 @@ public enum Fling {
     public static let coast: TimeInterval = 0.2
     /// 轨迹保留最近这么久（秒），峰值速度在这里面找。
     public static let trackSpan: TimeInterval = 0.5
+    /// 测速的两个相邻事件最多隔这么久（秒）：拖动事件约 17 毫秒一个，隔太久说明中间丢了事件，算不出那时的速度，不算甩。
+    public static let maxSampleGap: TimeInterval = 0.05
 
     public struct Verdict {
         /// 收起的方向；nil 表示不收起。
@@ -47,15 +55,23 @@ public enum Fling {
     }
 
     /// 输入：光标轨迹、拖动开始时的光标位置和键盘位置、屏幕可用区域、判断的时间、是不是松手时、是否开了三指拖移。
-    public static func judge(track: [Sample], startMouse: CGPoint, startFrame: CGRect, screen vf: CGRect,
+    /// 时间不递增的事件（时间戳倒序或重复）丢掉；判断时间早于最后一个事件不判。
+    public static func judge(track raw: [Sample], startMouse: CGPoint, startFrame: CGRect, screen vf: CGRect,
                              now: TimeInterval, released: Bool, threeFingerDrag: Bool) -> Verdict {
+        var track: [Sample] = []
+        track.reserveCapacity(raw.count)
+        for s in raw where track.last.map({ s.t > $0.t }) ?? true { track.append(s) }
         guard let last = track.last else { return Verdict(edge: nil, note: "没有轨迹") }
+        guard now >= last.t else {
+            return Verdict(edge: nil, note: String(format: "甩？判断时间早于最后一个事件 %.3f 秒：不判", last.t - now))
+        }
         let idle = now - last.t
         let v = velocity(track, at: track.count - 1)
         let peak = track.indices.map { abs(velocity(track, at: $0).dx) }.max() ?? 0
         let moved = hypot(last.p.x - startMouse.x, last.p.y - startMouse.y)
         var note = String(format: "甩？三指拖移%@，%@，停了 %.3f 秒，最后一段速度 %.0f/%.0f，峰值 %.0f，拖了 %.0f",
                           threeFingerDrag ? "开" : "关", released ? "松手" : "停下", idle, v.dx, v.dy, peak, moved)
+        if raw.count != track.count { note += "，丢掉 \(raw.count - track.count) 个时间不递增的事件" }
         func no(_ why: String) -> Verdict { Verdict(edge: nil, note: note + "：" + why) }
         if threeFingerDrag {
             guard idle <= maxHold else { return no("停太久") }
@@ -74,8 +90,9 @@ public enum Fling {
     }
 
     /// 第 i 个事件处的速度（pt/秒）：取它之前 velocityWindow 秒内最早的事件到它的位移；窗口里只有它自己时用前一个事件。
+    /// 它和前一个事件隔了超过 maxSampleGap 时算不出，当成 0。轨迹的时间要递增（judge 已经去掉了不递增的）。
     static func velocity(_ track: [Sample], at i: Int) -> CGVector {
-        guard i > 0 else { return .zero }
+        guard i > 0, track[i].t - track[i - 1].t <= maxSampleGap else { return .zero }
         var j = i - 1
         while j > 0, track[i].t - track[j - 1].t <= velocityWindow { j -= 1 }
         let dt = CGFloat(track[i].t - track[j].t)
