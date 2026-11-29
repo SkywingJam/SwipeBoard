@@ -44,6 +44,7 @@ struct KeyboardTheme: Equatable {
     let systemText: NSColor
     let systemNumber: NSColor
     let subtext: NSColor
+    /// 滑动轨迹（彗星尾）的颜色，整条一样、半透明：深色白 0.5、浅色黑 0.36、高对比黄 0.9（照 iOS 录屏估，2026-11-29）。
     let trail: NSColor
     /// 键上文字的粗细；功能键文字颜色（nil 时同 keyText）；键的内描边（高对比）。
     var labelWeight: NSFont.Weight = .regular
@@ -83,7 +84,7 @@ struct KeyboardTheme: Equatable {
         accentText: NSColor(srgbRed: 10 / 255, green: 132 / 255, blue: 1, alpha: 1),
         systemText: NSColor(white: 1, alpha: 0.9), systemNumber: NSColor(white: 1, alpha: 0.45),
         subtext: NSColor(white: 1, alpha: 0.55),
-        trail: NSColor(white: 1, alpha: 0.65))
+        trail: NSColor(white: 1, alpha: 0.5))
 
     static let macDark: KeyboardTheme = {
         var t = macDarkBase
@@ -119,7 +120,7 @@ struct KeyboardTheme: Equatable {
         accentText: NSColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 1),
         systemText: NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1), systemNumber: NSColor(white: 0, alpha: 0.4),
         subtext: NSColor(white: 0, alpha: 0.5),
-        trail: NSColor(white: 0, alpha: 0.3))
+        trail: NSColor(white: 0, alpha: 0.36))
 
     /// C. 高对比（大屏模式里的选项）：纯黑底、描边键、粗体字、黄色强调，远看最清楚。不跟随系统外观。
     static let highContrast: KeyboardTheme = {

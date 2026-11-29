@@ -5,10 +5,9 @@ import SwipeCore
 final class KeyboardView: NSView {
     let controller: InputController
 
-    /// 本次滑动的轨迹（视图坐标），松手后保留到下次按下，便于看清刚才画了什么。
-    /// 轨迹由 CAShapeLayer 画（显卡），主线程只更新路径。
-    private var trail: [CGPoint] = [] { didSet { trailView.points = trail } }
-    private var trailFaded = false { didSet { trailView.faded = trailFaded } }
+    /// 本次滑动的轨迹（视图坐标）。轨迹画成彗星尾（见 TrailView），松手后约 0.28 秒缩没。
+    /// 由 CAShapeLayer 画（显卡），主线程只更新路径。
+    private var trail: [CGPoint] { trailView.points }
     private var pressedKey: Key?
     private var isSwiping = false
     private var downUnit: CGPoint?
@@ -125,7 +124,7 @@ final class KeyboardView: NSView {
     // - topView：拖动条和候选栏，只有顶部那一条。
     // - keysView：按键底图，永远是“没按下任何键”的样子，按样子（大小写、符号层、语言）缓存，切换时直接换图。
     // - tilesView：按下的键、删词时的退格键、移动光标时的空格键，各自一张键大小的小图盖在底图上。小图按状态缓存。
-    // - trailView：滑动轨迹，CAShapeLayer。
+    // - trailView：滑动轨迹（彗星尾），CAShapeLayer 填充一条路径；尾巴随时间缩短时由它自己的定时器更新路径。
     // 顶层也按内容缓存几张，候选变了重画时先铺一张不随候选变的底（topBase）。弹出的放大字母按键缓存。
     // 空闲时提前画好接下来可能要用的图（prewarmNext）：切换语言、符号层、Shift 那一帧只换图，大屏模式第一次浮起、
     // 弹出放大字母也不用现画。按键小图和放大字母按字节封顶（ImageCache）。
@@ -603,11 +602,9 @@ final class KeyboardView: NSView {
     /// 选区不是空的才发取消选区的按键。
     /// 迟到的实时首选结果（strokeSerial 对不上）不再显示；之后才收到的松手（end 看 downUnit）什么都不做。
     private func cancelGesture() {
-        if downUnit != nil {
-            if deleteMode { finishDelete(commit: false) }
-            trail = []
-            trailFaded = false
-        }
+        if downUnit != nil, deleteMode { finishDelete(commit: false) }
+        // 轨迹清掉，包括松手后还在缩的（收起后定时器不用再跑）。
+        trailView.clear()
         clearGesture()
         swipeUnits = []
         swipeTimes = []
@@ -948,7 +945,7 @@ final class KeyboardView: NSView {
         keysView.frame = keysFrame
         tilesView.frame = bounds
         trailView.frame = bounds
-        trailView.lineWidth = trailWidth
+        trailView.headWidth = trailWidth
         for (_, t) in tiles { t.view.removeFromSuperview() }
         tiles = [:]
         // 气泡的范围也按像素倍数对齐（setBubble 重新算）。
@@ -978,7 +975,8 @@ final class KeyboardView: NSView {
         syncKeys()
     }
 
-    private var trailWidth: CGFloat { unit * 0.14 }
+    /// 轨迹圆头的直径（彗星尾最粗处，照 iOS 录屏估的）。
+    private var trailWidth: CGFloat { unit * 0.38 }
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
@@ -1040,8 +1038,15 @@ final class KeyboardView: NSView {
         begin(at: CGPoint(x: r.midX, y: r.midY))
     }
 
-    /// 截图用：轨迹按滑动中的样子画（不变淡）。
-    func showLiveTrailForSnapshot() { trailFaded = false }
+    /// 截图用：轨迹按滑动中（还没松手）的样子画。
+    func showLiveTrailForSnapshot() { trailView.showLiveForSnapshot() }
+    /// 截图用：轨迹的时钟停在一个固定时间，模拟滑动的点都在同一时刻，整条彗星都在、按弧长收尖，每次画得一样。
+    func freezeTrailClockForSnapshot() {
+        let t = CACurrentMediaTime()
+        trailView.clock = { t }
+    }
+    /// 检查用：轨迹视图。
+    var trailViewForCheck: TrailView { trailView }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
     func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
     /// 角上两个按钮的悬停效果：不画底色，只把图标调亮（2026-11-28 用户定：角上的底色和窗口圆角对不齐）。
@@ -1885,8 +1890,7 @@ final class KeyboardView: NSView {
 
     func begin(at p: CGPoint) {
         lastInput = prewarmClock.now()
-        trail = [p]
-        trailFaded = false
+        trailView.begin(at: p)
         isSwiping = false
         let up = toUnit(p)
         downUnit = up
@@ -1945,14 +1949,14 @@ final class KeyboardView: NSView {
         let up = toUnit(p)
         swipeUnits.append(up)
         swipeTimes.append(Date().timeIntervalSince(downTime) * 1000)
-        trail.append(p)
+        trailView.add(p)
         if !isSwiping, controller.layer == .letters, pressedKey?.isLetter == true,
            up.distance(to: start) > swipeThreshold {
             isSwiping = true
         }
         // 按住退格往左滑：选要删几个词，松手再删（仿 Gboard）。
         if pressedKey?.action == .backspace || deleteMode {
-            trail = []
+            trailView.clear()
             let n = max(0, Int((start.x - up.x) / deleteStep))
             if n > 0 { deleteMode = true }
             if deleteMode, n != deleteCount {
@@ -1967,7 +1971,7 @@ final class KeyboardView: NSView {
         }
         // 按住空格左右滑：移动光标（仿 Gboard）。
         if pressedKey?.action == .space || cursorMode {
-            trail = []
+            trailView.clear()
             let steps = Int((up.x - cursorAnchorX) / cursorStep)
             if steps != 0 {
                 cursorMode = true
@@ -1984,7 +1988,7 @@ final class KeyboardView: NSView {
         // 实时首选：气泡跟着指针走（只挪位置），识别完了换字。
         if bubbleText != nil { setBubble(bubbleText, anchor: p) } else { bubbleAnchor = p }
         updateLivePreview()
-        // 滑动中候选栏不变，只同步按键层（按下的键可能换了），轨迹层由 trail 自己通知。
+        // 滑动中候选栏不变，只同步按键层（按下的键可能换了），轨迹层由 trailView 自己更新。
         syncKeys()
     }
 
@@ -2017,7 +2021,7 @@ final class KeyboardView: NSView {
         lastInput = prewarmClock.now()
         defer {
             clearGesture()
-            trailFaded = true
+            trailView.release()
             setBubble(nil)
             needsDisplay = true
             controller.whenIdle { [weak self] in self?.afterInput?() }
@@ -2027,7 +2031,7 @@ final class KeyboardView: NSView {
             controller.swipe(swipeUnits, times: swipeTimes)
             return
         }
-        trail = []
+        trailView.clear()
         if cursorMode { return }
         if deleteMode {
             finishDelete(commit: true)
@@ -2323,86 +2327,4 @@ struct ImageCache {
 
 private extension Key {
     var isChar: Bool { if case .char = action { return true } else { return false } }
-}
-
-/// 滑动轨迹：CAShapeLayer 画，主线程只更新路径（显卡画线，不用每步在位图上画）。
-final class TrailView: NSView {
-    var points: [CGPoint] = [] { didSet { updatePath() } }
-    var faded = false { didSet { if faded != oldValue { updateColor() } } }
-    var lineWidth: CGFloat = 4 { didSet { shape.lineWidth = lineWidth } }
-    private var shape: CAShapeLayer { layer as! CAShapeLayer }
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        shape.fillColor = nil
-        shape.lineCap = .round
-        shape.lineJoin = .round
-        updateColor()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func makeBackingLayer() -> CALayer { CAShapeLayer() }
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {}
-
-    /// 轨迹颜色（主题给），松手后变淡。
-    var color: NSColor = .systemBlue { didSet { updateColor() } }
-    private var strokeColor: NSColor { faded ? color.withAlphaComponent(color.alphaComponent * 0.35) : color }
-    private func updateColor() { shape.strokeColor = strokeColor.cgColor }
-
-    private func updatePath() {
-        guard points.count > 1 else { shape.path = nil; return }
-        shape.path = Self.smoothPath(points)
-    }
-
-    /// 测速比较用：按图层上实际的路径和颜色画（检查图层状态有没有跟上）。
-    func drawLayerState() { stroke(shape.path, color: shape.strokeColor, width: shape.lineWidth) }
-
-    /// 截图（cacheDisplay）和测速比较走这里：按现在的点和状态算出路径和颜色。
-    /// 和 drawLayerState 用同一段描边代码，两边只差在路径、颜色从哪来。
-    override func draw(_ dirtyRect: NSRect) {
-        guard points.count > 1 else { return }
-        stroke(Self.smoothPath(points), color: strokeColor.cgColor, width: lineWidth)
-    }
-
-    /// 画出来的轨迹（只影响显示，识别用原始的点）：先对每个点取前后各 2 个点的平均，去掉手抖和触控板采样的锯齿
-    /// （两端的点不动，起点、终点不缩回去）；再用经过相邻两点中点的二次曲线连起来，拐角变成圆弧。
-    static func smoothPath(_ raw: [CGPoint]) -> CGPath {
-        let n = raw.count
-        var pts = raw
-        if n > 4 {
-            for i in 1..<(n - 1) {
-                let k = min(2, i, n - 1 - i)   // 靠近两端时窗口缩小，保持对称
-                var x: CGFloat = 0, y: CGFloat = 0
-                for j in (i - k)...(i + k) { x += raw[j].x; y += raw[j].y }
-                let c = CGFloat(2 * k + 1)
-                pts[i] = CGPoint(x: x / c, y: y / c)
-            }
-        }
-        let path = CGMutablePath()
-        path.move(to: pts[0])
-        guard n > 2 else { path.addLine(to: pts[n - 1]); return path }
-        for i in 1..<(n - 1) {
-            let mid = CGPoint(x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2)
-            path.addQuadCurve(to: mid, control: pts[i])
-        }
-        path.addLine(to: pts[n - 1])
-        return path
-    }
-
-    private func stroke(_ path: CGPath?, color: CGColor?, width: CGFloat) {
-        guard let path, let color, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setLineWidth(width)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.setStrokeColor(color)
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
 }

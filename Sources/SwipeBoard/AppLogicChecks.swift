@@ -7,10 +7,11 @@ import SwipeCore
 /// - 滑动删词中收起键盘（2026-11-29 代码审核 P1）：同一 App 里收起、切到别的 App 后收起、重开后在另一个 App 删词。
 /// - 跟着输入框的自动弹出（用户要求，2026-11-29）：主动隐藏后不弹、贴边小图标照样弹并回到小图标。
 /// - 移动键盘中收起（审核 P2）：KeyboardPanel 的拖动状态、松手轮询、移动监听、排队的甩出判断都要清掉，旧回调不起作用。
+/// - 滑动轨迹的彗星尾（TrailChecks.swift）：收尖、时间窗、松手后消失并停掉定时器、按着不动只剩圆头、自交不出空洞。
 enum AppLogicChecks {
     private static var failures = 0
 
-    private static func check(_ cond: Bool, _ msg: String) {
+    static func check(_ cond: Bool, _ msg: String) {
         if cond { print("  ok   \(msg)") } else { print("  FAIL \(msg)"); failures += 1 }
     }
 
@@ -21,6 +22,7 @@ enum AppLogicChecks {
         checkDeleteCancel()
         checkMoveCancel()
         checkVisibility()
+        checkTrail()
         print(failures == 0 ? "全部通过" : "\(failures) 项失败")
         return failures == 0 ? 0 : 1
     }
