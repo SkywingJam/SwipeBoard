@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>SwipeBoard 滑动轨迹：彗星尾方案对比（2026-11-29）</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 24px 28px 40px; background: #15161a; color: #e8e8ea;
+         font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 16px; color: #a8a8ae; max-width: 1100px; }
+  .bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+  .seg { display: inline-flex; border: 1px solid #3a3b42; border-radius: 8px; overflow: hidden; }
+  .seg button { background: none; border: 0; color: #c8c8cc; padding: 6px 12px; font: inherit; cursor: pointer; }
+  .seg button.on { background: #0a84ff; color: #fff; }
+  label { color: #a8a8ae; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; max-width: 1280px; }
+  .card { background: #1d1e23; border: 1px solid #2c2d33; border-radius: 12px; padding: 12px 14px 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 2px; }
+  .card .desc { color: #a0a0a6; font-size: 13px; margin: 0 0 10px; min-height: 40px; }
+  .stage { position: relative; border-radius: 10px; overflow: hidden; }
+  .stage.bg-dark { background: radial-gradient(120% 140% at 30% 0%, #3b4a7a 0%, #1c2440 45%, #0e1020 100%); }
+  .stage.bg-light { background: radial-gradient(120% 140% at 30% 0%, #f4f1ea 0%, #d9dde8 60%, #c5cad8 100%); }
+  .stage.bg-contrast { background: #000; }
+  canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
+  .note { margin-top: 22px; max-width: 1100px; color: #a8a8ae; font-size: 13px; }
+  .note b { color: #e8e8ea; }
+</style>
+</head>
+<body>
+<h1>滑动轨迹：彗星尾方案对比</h1>
+<p class="lead">六块键盘同时自动滑同一个词（hello → world → this → swipe 循环）。用鼠标在任何一块上按住拖动，可以自己试；拖动时该块暂停自动演示。A 是现在的样子，B–D 是彗星尾的三种做法，E、F 照你发的 iOS 录屏做。</p>
+
+<div class="bar">
+  <span class="seg" id="theme">
+    <button data-v="dark" class="on">深色（默认）</button>
+    <button data-v="light">浅色</button>
+    <button data-v="contrast">高对比</button>
+  </span>
+  <span class="seg" id="speed">
+    <button data-v="0.6">慢</button>
+    <button data-v="1" class="on">正常</button>
+    <button data-v="1.6">快</button>
+  </span>
+  <label><input type="checkbox" id="slowmo"> 慢动作 ×0.25（看清尾巴怎么收）</label>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="note">
+  <p><b>A 现在</b>：整条线一样粗、一样亮；松手后变淡，留到下次按下。好处是能看清刚才滑过的整条路，认错时能对照。</p>
+  <p><b>B 彗星尾（按时间消失）</b>：只有最近约 0.35 秒的轨迹可见，越往后越细、越淡；头部有一点光晕。停在一个键上时尾巴会缩回头部。松手后约 0.35 秒全部消失。最干净，但看不到刚才完整的路。</p>
+  <p><b>C 彗星尾 + 淡淡的整条路</b>：B 的彗星画在上面，下面保留一条很淡的整条轨迹；松手后彗星收掉，淡轨迹留到下次按下（和现在一样）。动感和“能对照”兼顾。</p>
+  <p><b>E 仿 iOS 录屏</b>：照录屏逐帧看的样子：圆头较粗（约 0.38 个键宽，比现在的线粗一倍多），半透明灰白，尾巴收成尖、几乎不变淡；只显示最近约 0.28 秒，慢下来尾巴就短，停住只剩圆头；松手后尾巴往终点缩、整条消失。没有光晕。</p>
+  <p><b>F 仿 iOS + 淡淡的整条路</b>：E 加一条很淡的完整轨迹，松手后留到下次按下。</p>
+  <p><b>D 彗星尾（按长度）</b>：尾巴长度固定（约 2.5 个键宽），沿着路走；停住时尾巴不缩、一直在。松手后尾巴用 0.25 秒收进终点。停顿多的人（电视上常见）看着更稳。</p>
+</div>
+
+<script>
+const THEMES = {
+  dark:     { panel: "rgba(30,32,44,0.55)", border: "rgba(255,255,255,0.14)", key: "rgba(255,255,255,0.12)", fn: "rgba(255,255,255,0.07)", text: "rgba(255,255,255,0.92)", fnText: "rgba(255,255,255,0.7)", trail: [255,255,255], trailA: 0.65, glow: [160,200,255] },
+  light:    { panel: "rgba(236,236,240,0.72)", border: "rgba(0,0,0,0.12)", key: "#ffffff", fn: "rgb(211,212,218)", text: "rgb(29,29,31)", fnText: "rgb(29,29,31)", trail: [0,0,0], trailA: 0.32, glow: [0,122,255] },
+  contrast: { panel: "#000", border: "rgba(255,255,255,0.5)", key: "#000", fn: "#000", text: "#fff", fnText: "#fff", trail: [255,214,10], trailA: 0.9, glow: [255,214,10], outline: "rgba(255,255,255,0.75)" },
+};
+const VARIANTS = [
+  { id: "A", name: "A 现在：整条线，松手变淡", desc: "一样粗、一样亮；松手后变淡留到下次按下。" },
+  { id: "B", name: "B 彗星尾（按时间消失）", desc: "最近约 0.35 秒可见，越往后越细越淡，头部微光；松手后很快消失。" },
+  { id: "C", name: "C 彗星尾 + 淡淡的整条路", desc: "B 的彗星在上，下面一条很淡的完整轨迹；松手后淡轨迹留到下次按下。" },
+  { id: "D", name: "D 彗星尾（按长度）", desc: "尾巴固定约 2.5 个键宽，停住时不缩；松手后 0.25 秒收进终点。" },
+  { id: "E", name: "E 仿 iOS 录屏", desc: "粗圆头（约 0.38 键宽）、半透明、尾巴收成尖；约 0.28 秒内的轨迹可见，没有光晕；松手后尾巴缩进终点。" },
+  { id: "F", name: "F 仿 iOS + 淡淡的整条路", desc: "E 的样子，下面垫一条很淡的完整轨迹，松手后留到下次按下（可对照刚才滑过的路）。" },
+];
+let theme = "dark", speedMul = 1, slowmo = false;
+
+// 键盘布局（单位：键宽 1）。
+const ROWS = [
+  { y: 0, keys: "1234567890".split("").map(c => ({ c })) },
+  { y: 1, keys: "qwertyuiop".split("").map(c => ({ c })) },
+  { y: 2, x0: 0.5, keys: "asdfghjkl".split("").map(c => ({ c })) },
+  { y: 3, keys: [{ c: "⇧", w: 1.4, fn: 1 }, ..."zxcvbnm".split("").map(c => ({ c, x: 0 })), { c: "⌫", w: 1.4, fn: 1 }], mid: true },
+  { y: 4, keys: [{ c: "123", w: 1.4, fn: 1 }, { c: "🌐", w: 1.1, fn: 1 }, { c: "space", w: 4.6 }, { c: ".", w: 1.1 }, { c: "↵", w: 1.8, fn: 1 }] },
+];
+function layout(W) {
+  const pad = W * 0.02, gap = W * 0.012, top = W * 0.075;
+  const unit = (W - pad * 2 - gap * 9) / 10;
+  const kh = unit * 0.92;
+  const keys = [];
+  for (const r of ROWS) {
+    let x = pad + (r.x0 || 0) * (unit + gap);
+    if (r.mid) {
+      const total = r.keys.reduce((s, k) => s + (k.w || 1) * unit, 0) + gap * (r.keys.length - 1);
+      x = (W - total) / 2;
+    }
+    if (r.y === 4) {
+      const total = r.keys.reduce((s, k) => s + (k.w || 1) * unit, 0) + gap * (r.keys.length - 1);
+      x = (W - total) / 2;
+    }
+    for (const k of r.keys) {
+      const w = (k.w || 1) * unit;
+      keys.push({ ...k, x, y: top + r.y * (kh + gap), w, h: kh });
+      x += w + gap;
+    }
+  }
+  const H = top + 5 * (kh + gap) + pad - gap;
+  return { keys, unit, H, top };
+}
+const WORDS = ["hello", "world", "this", "swipe"];
+
+class Board {
+  constructor(v) {
+    this.v = v;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h2>${v.name}</h2><p class="desc">${v.desc}</p><div class="stage"><canvas></canvas></div>`;
+    document.getElementById("grid").appendChild(card);
+    this.stage = card.querySelector(".stage");
+    this.cv = card.querySelector("canvas");
+    this.ctx = this.cv.getContext("2d");
+    this.pts = [];         // {x,y,t}
+    this.down = false;
+    this.releasedAt = null;
+    this.manualUntil = 0;
+    this.auto = null;
+    this.wordIdx = 0;
+    this.pressedKey = null;
+    this.resize();
+    this.cv.addEventListener("pointerdown", e => this.pdown(e));
+    this.cv.addEventListener("pointermove", e => this.pmove(e));
+    window.addEventListener("pointerup", e => this.pup(e));
+  }
+  resize() {
+    const W = this.stage.clientWidth;
+    this.L = layout(W);
+    const dpr = window.devicePixelRatio || 1;
+    this.cv.width = W * dpr; this.cv.height = this.L.H * dpr;
+    this.cv.style.height = this.L.H + "px";
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.W = W;
+  }
+  pos(e) { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  pdown(e) { this.cv.setPointerCapture(e.pointerId); this.manual = true; this.auto = null; this.begin(this.pos(e), now()); }
+  pmove(e) { if (this.manual && this.down) this.add(this.pos(e), now()); }
+  pup() { if (this.manual && this.down) { this.end(now()); this.manualUntil = now() + 1.2; } this.manual = false; }
+  begin(p, t) { this.pts = [{ ...p, t }]; this.down = true; this.releasedAt = null; }
+  add(p, t) { const l = this.pts[this.pts.length - 1]; if (Math.hypot(p.x - l.x, p.y - l.y) > 0.5) this.pts.push({ ...p, t }); }
+  end(t) { this.down = false; this.releasedAt = t; }
+  keyFor(c) { return this.L.keys.find(k => k.c === c); }
+  startAuto(t) {
+    const word = WORDS[this.wordIdx++ % WORDS.length];
+    const centers = [];
+    for (const ch of word) {
+      const k = this.keyFor(ch); const c = { x: k.x + k.w / 2, y: k.y + k.h / 2 };
+      const last = centers[centers.length - 1];
+      if (last && last.x === c.x && last.y === c.y) { centers.push({ x: c.x + this.L.unit * 0.25, y: c.y - this.L.unit * 0.2 }); centers.push(c); }
+      else centers.push(c);
+    }
+    // Catmull-Rom 采样，速度约 9 个键宽 / 秒（×速度档）。
+    const path = [];
+    for (let i = 0; i < centers.length - 1; i++) {
+      const p0 = centers[Math.max(0, i - 1)], p1 = centers[i], p2 = centers[i + 1], p3 = centers[Math.min(centers.length - 1, i + 2)];
+      const n = 24;
+      for (let j = 0; j < n; j++) {
+        const s = j / n, s2 = s * s, s3 = s2 * s;
+        const f = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * s + (2 * a - 5 * b + 4 * c - d) * s2 + (-a + 3 * b - 3 * c + d) * s3);
+        path.push({ x: f(p0.x, p1.x, p2.x, p3.x), y: f(p0.y, p1.y, p2.y, p3.y) });
+      }
+    }
+    path.push(centers[centers.length - 1]);
+    const lens = [0];
+    for (let i = 1; i < path.length; i++) lens.push(lens[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
+    this.auto = { path, lens, total: lens[lens.length - 1], t0: t + 0.15, word, phase: "pre" };
+    this.pts = []; this.releasedAt = null;
+  }
+  stepAuto(t) {
+    const a = this.auto;
+    if (!a) { if (!this.manual && t > this.manualUntil) this.startAuto(t); return; }
+    if (t < a.t0) return;
+    const v = this.L.unit * 9 * speedMul;
+    const d = (t - a.t0) * v;
+    if (a.phase === "pre") { a.phase = "move"; this.begin(a.path[0], t); }
+    if (a.phase === "move") {
+      let i = a.lens.findIndex(l => l >= d);
+      if (i < 0) { this.add(a.path[a.path.length - 1], t); this.end(t); a.phase = "after"; a.tEnd = t; return; }
+      const j = Math.max(1, i), seg = a.lens[j] - a.lens[j - 1] || 1, f = (d - a.lens[j - 1]) / seg;
+      const p = { x: a.path[j - 1].x + (a.path[j].x - a.path[j - 1].x) * f, y: a.path[j - 1].y + (a.path[j].y - a.path[j - 1].y) * f };
+      this.add(p, t);
+    } else if (a.phase === "after" && t - a.tEnd > 1.3 / speedMul) {
+      this.auto = null;
+    }
+  }
+  drawKeys(T, t) {
+    const c = this.ctx, L = this.L;
+    c.clearRect(0, 0, this.W, L.H);
+    c.fillStyle = T.panel; rr(c, 0, 0, this.W, L.H, 14); c.fill();
+    c.strokeStyle = T.border; c.lineWidth = 1; rr(c, 0.5, 0.5, this.W - 1, L.H - 1, 14); c.stroke();
+    // 顶栏：候选
+    c.fillStyle = T.fnText; c.font = `${L.unit * 0.34}px -apple-system, sans-serif`; c.textAlign = "center"; c.textBaseline = "middle";
+    const word = this.auto && this.auto.phase === "after" ? this.auto.word : "";
+    c.fillText(word, this.W / 2, L.top * 0.5);
+    const head = this.pts[this.pts.length - 1];
+    for (const k of L.keys) {
+      const hot = this.down && head && head.x >= k.x && head.x <= k.x + k.w && head.y >= k.y && head.y <= k.y + k.h && !k.fn && k.c !== "space";
+      c.fillStyle = hot ? (theme === "light" ? "rgb(29,29,31)" : (theme === "contrast" ? "#ffd60a" : "#fff")) : (k.fn ? T.fn : T.key);
+      rr(c, k.x, k.y, k.w, k.h, L.unit * 0.16); c.fill();
+      if (T.outline) { c.strokeStyle = T.outline; c.lineWidth = 1.5; c.stroke(); }
+      c.fillStyle = hot ? (theme === "light" ? "#fff" : "#000") : (k.fn ? T.fnText : T.text);
+      c.font = `${k.fn || k.c.length > 1 ? L.unit * 0.3 : L.unit * 0.44}px -apple-system, sans-serif`;
+      c.fillText(k.c, k.x + k.w / 2, k.y + k.h / 2 + 1);
+    }
+  }
+  smooth(raw) {
+    const n = raw.length; if (n <= 4) return raw.slice();
+    const out = raw.map(p => ({ ...p }));
+    for (let i = 1; i < n - 1; i++) {
+      const k = Math.min(2, i, n - 1 - i); let x = 0, y = 0;
+      for (let j = i - k; j <= i + k; j++) { x += raw[j].x; y += raw[j].y; }
+      out[i].x = x / (2 * k + 1); out[i].y = y / (2 * k + 1);
+    }
+    return out;
+  }
+  drawLine(pts, rgb, a, w) {
+    if (pts.length < 2) return;
+    const c = this.ctx;
+    c.strokeStyle = `rgba(${rgb},${a})`; c.lineWidth = w; c.lineCap = "round"; c.lineJoin = "round";
+    c.beginPath(); c.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) { const m = { x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2 }; c.quadraticCurveTo(pts[i].x, pts[i].y, m.x, m.y); }
+    c.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y); c.stroke();
+  }
+  // 彗星：weights[i] ∈ [0,1] 决定每个点的粗细和透明度（1 = 头部）。
+  drawComet(pts, weights, rgb, a, w, glowRGB, headK, opt = {}) {
+    const c = this.ctx, n = pts.length;
+    if (n < 2) return;
+    // 每段画成梯形（两端半径不同），段间无圆帽，透明度不叠。
+    const minW = opt.minW ?? 0.12, ap = opt.alphaPow ?? 1.4;
+    const half = i => Math.max(0.3, w * 0.5 * (minW + (1 - minW) * weights[i]));
+    const nrm = i => {
+      const p = pts[Math.max(0, i - 1)], q = pts[Math.min(n - 1, i + 1)];
+      const dx = q.x - p.x, dy = q.y - p.y, l = Math.hypot(dx, dy) || 1; return { x: -dy / l, y: dx / l };
+    };
+    const N = pts.map((_, i) => nrm(i));
+    for (let i = 0; i < n - 1; i++) {
+      const wa = weights[i], wb = weights[i + 1];
+      if (wa <= 0.001 && wb <= 0.001) continue;
+      const al = a * Math.pow((wa + wb) / 2, ap);
+      const ha = half(i), hb = half(i + 1);
+      c.fillStyle = `rgba(${rgb},${al})`;
+      c.beginPath();
+      c.moveTo(pts[i].x + N[i].x * ha, pts[i].y + N[i].y * ha);
+      c.lineTo(pts[i + 1].x + N[i + 1].x * hb, pts[i + 1].y + N[i + 1].y * hb);
+      c.lineTo(pts[i + 1].x - N[i + 1].x * hb, pts[i + 1].y - N[i + 1].y * hb);
+      c.lineTo(pts[i].x - N[i].x * ha, pts[i].y - N[i].y * ha);
+      c.closePath(); c.fill();
+    }
+    // 头部：圆头 + 光晕
+    const h = pts[n - 1], hw = weights[n - 1] * headK;
+    if (hw > 0.01) {
+      c.fillStyle = `rgba(${rgb},${a * Math.pow(hw, ap)})`;
+      c.beginPath(); c.arc(h.x, h.y, half(n - 1), 0, Math.PI * 2); c.fill();
+      if (opt.noGlow) return;
+      const g = c.createRadialGradient(h.x, h.y, 0, h.x, h.y, w * 2.4);
+      g.addColorStop(0, `rgba(${glowRGB},${0.35 * hw})`); g.addColorStop(1, `rgba(${glowRGB},0)`);
+      c.fillStyle = g; c.beginPath(); c.arc(h.x, h.y, w * 2.4, 0, Math.PI * 2); c.fill();
+    }
+  }
+  drawTrail(T, t) {
+    const raw = this.pts; if (raw.length < 2) return;
+    const pts = this.smooth(raw);
+    const rgb = T.trail.join(","), glow = T.glow.join(","), w = this.L.unit * 0.14 * 1.6, wA = this.L.unit * 0.14;
+    const rel = this.releasedAt;
+    const id = this.v.id;
+    if (id === "A") {
+      this.drawLine(pts, rgb, rel ? T.trailA * 0.35 : T.trailA, wA);
+      return;
+    }
+    if (id === "C") this.drawLine(pts, rgb, (rel ? 0.35 : 0.3) * T.trailA, wA * 0.6);
+    if (id === "B" || id === "C") {
+      const life = 0.35;
+      // 停住时尾巴也随时间缩短：按点的时间算。头部时间 = 现在（还按着）或松手时刻之后继续老化。
+      const ws = pts.map(p => Math.max(0, 1 - (t - p.t) / life));
+      // 头部始终是 1（还按着时）；松手后整体继续衰减。
+      if (!rel) ws[ws.length - 1] = 1;
+      let first = ws.findIndex(x => x > 0); if (first < 0) return; first = Math.max(0, first - 1);
+      this.drawComet(pts.slice(first), ws.slice(first), rgb, Math.min(1, T.trailA * 1.35), w, glow, rel ? Math.max(0, 1 - (t - rel) / life) : 1);
+      return;
+    }
+    if (id === "E" || id === "F") {
+      if (id === "F") this.drawLine(pts, rgb, (rel ? 0.3 : 0.22) * T.trailA, wA * 0.55);
+      const life = 0.28;
+      const ws = pts.map(p => Math.max(0, 1 - (t - p.t) / life));
+      if (!rel) ws[ws.length - 1] = 1;
+      let first = ws.findIndex(x => x > 0); if (first < 0) return; first = Math.max(0, first - 1);
+      const head = rel ? Math.max(0, 1 - (t - rel) / life) : 1;
+      // iOS 录屏：白色约 45% 不透明（深色）；浅色、高对比沿用主题颜色。
+      const a = theme === "dark" ? 0.5 : Math.min(1, T.trailA * 1.2);
+      this.drawComet(pts.slice(first), ws.slice(first), rgb, a, this.L.unit * 0.38, glow, head, { minW: 0, alphaPow: 0.5, noGlow: true });
+      return;
+    }
+    if (id === "D") {
+      const tailLen = this.L.unit * 2.5;
+      let k = 1;
+      if (rel) k = Math.max(0, 1 - (t - rel) / 0.25);
+      const L = tailLen * k;
+      if (L <= 0.5) return;
+      // 从头往回累计长度
+      const ws = new Array(pts.length).fill(0); let acc = 0; ws[pts.length - 1] = 1;
+      let first = pts.length - 1;
+      for (let i = pts.length - 2; i >= 0; i--) {
+        acc += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+        ws[i] = Math.max(0, 1 - acc / L); first = i;
+        if (acc > L) break;
+      }
+      this.drawComet(pts.slice(first), ws.slice(first), rgb, Math.min(1, T.trailA * 1.35), w, glow, k);
+    }
+  }
+  frame(t) {
+    const T = THEMES[theme];
+    this.stage.className = "stage bg-" + theme;
+    this.stepAuto(t);
+    this.drawKeys(T, t);
+    this.drawTrail(T, t);
+  }
+}
+function rr(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+let clock = 0, lastReal = performance.now() / 1000;
+function now() { return clock; }
+const boards = VARIANTS.map(v => new Board(v));
+function tick() {
+  const real = performance.now() / 1000;
+  clock += (real - lastReal) * (slowmo ? 0.25 : 1); lastReal = real;
+  for (const b of boards) b.frame(clock);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+window.addEventListener("resize", () => boards.forEach(b => b.resize()));
+for (const [id, set] of [["theme", v => theme = v], ["speed", v => speedMul = +v]]) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.remove("on")); b.classList.add("on"); set(b.dataset.v);
+  });
+}
+document.getElementById("slowmo").onchange = e => slowmo = e.target.checked;
+</script>
+</body>
+</html>
