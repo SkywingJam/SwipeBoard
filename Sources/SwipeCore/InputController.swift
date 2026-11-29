@@ -585,6 +585,20 @@ public final class InputController {
         onChange?()
     }
 
+    /// 滑动删词取消（收起键盘时还按着退格）：不删，sameTarget、selectionEmpty 同 commitDelete。
+    /// 只有焦点还在开始时的 App、选区不是空的，才取消选区（→ 键）；否则什么都不发：
+    /// 焦点换了 App 时 → 键会落到新的 App，选区是空的时 → 键会把光标挪一格。
+    public func cancelDelete(sameTarget: Bool = true, selectionEmpty: Bool = false) {
+        if deferIfBusy({ [unowned self] in self.cancelDelete(sameTarget: sameTarget, selectionEmpty: selectionEmpty) }) { return }
+        let n = pendingDeleteCount
+        pendingDeleteCount = 0
+        guard n > 0 else { onChange?(); return }
+        if sameTarget, !selectionEmpty { sink.collapseSelection() }
+        clearSwipe()
+        lastWasWordChar = false
+        onChange?()
+    }
+
     /// 按住退格往左滑：一次删掉 count 个词（仿 Gboard）。不需要预览时直接用这个。
     public func deleteWords(_ count: Int) {
         if deferIfBusy({ [unowned self] in self.deleteWords(count) }) { return }

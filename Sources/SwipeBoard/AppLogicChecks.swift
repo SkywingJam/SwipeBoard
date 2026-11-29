@@ -1,0 +1,206 @@
+import AppKit
+import SwipeCore
+
+/// `SwipeBoard --check-logic`：App 这一层的无界面逻辑检查（不显示窗口，不发按键，不读写设置）。
+/// 输出格式和 swipecheck 一样（"  ok" / "  FAIL"），scripts/perf-check.py 一起计数。返回失败数。
+///
+/// - 滑动删词中收起键盘（2026-11-29 代码审核 P1）：同一 App 里收起、切到别的 App 后收起、重开后在另一个 App 删词。
+/// - 移动键盘中收起（审核 P2）：KeyboardPanel 的拖动状态、松手轮询、移动监听、排队的甩出判断都要清掉，旧回调不起作用。
+enum AppLogicChecks {
+    private static var failures = 0
+
+    private static func check(_ cond: Bool, _ msg: String) {
+        if cond { print("  ok   \(msg)") } else { print("  FAIL \(msg)"); failures += 1 }
+    }
+
+    static func run() -> Int32 {
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        print("App 逻辑检查")
+        checkDeleteCancel()
+        checkMoveCancel()
+        print(failures == 0 ? "全部通过" : "\(failures) 项失败")
+        return failures == 0 ? 0 : 1
+    }
+
+    /// 不识别：这里只测删词、移动，用不到识别结果。
+    private final class NoRecognizer: StrokeRecognizer {
+        func recognize(_ points: [CGPoint], limit: Int, context: String?, times: [Double]?) -> [SwipeCandidate] { [] }
+    }
+
+    /// 记下每个按键发给了哪个 App（假的前台 App）。
+    private final class Sink: TextSink {
+        var front: () -> String = { "?" }
+        var ops: [String] = []
+        private func log(_ s: String) { ops.append("\(front()):\(s)") }
+        func insert(_ text: String) { log("insert(\(text))") }
+        func deleteBackward(_ count: Int) { log("deleteBackward(\(count))") }
+        func pressReturn() { log("return") }
+        func moveCursor(by steps: Int) { log("moveCursor(\(steps))") }
+        func deleteWords(_ count: Int) { log("deleteWords(\(count))") }
+        func extendSelectionByWords(_ delta: Int) { log("extend(\(delta))") }
+        func collapseSelection() { log("collapse") }
+        func deleteSelection() { log("deleteSelection") }
+        func undo() { log("undo") }
+        func redo() { log("redo") }
+    }
+
+    // MARK: - 滑动删词中收起
+
+    private static func checkDeleteCancel() {
+        let pids: [String: pid_t] = ["A": 101, "B": 202]
+        var front = "A"
+        let sink = Sink()
+        sink.front = { front }
+        let controller = InputController(sink: sink, languages: [Language(label: "EN", kind: .english, recognizer: NoRecognizer())])
+        let view = KeyboardView(controller: controller)
+        view.frame = CGRect(x: 0, y: 0, width: 1000, height: KeyboardView.height(forWidth: 1000).rounded())
+        // 读选区和延迟执行都手动完成：排着的预览读取先不送达，检查迟到的结果。
+        var scheduled: [() -> Void] = []
+        var selection: [String: String] = ["A": "hello world", "B": "foo bar"]
+        let target = DeleteTarget(frontPID: { pids[front] },
+                                  readSelectedText: { done in done(selection[front]) },
+                                  after: { _, f in scheduled.append(f) })
+        target.attach(to: view, controller: controller)
+        func runScheduled() { let s = scheduled; scheduled = []; s.forEach { $0() } }
+        let bs = KeyboardLayout.keys(for: .letters).first { $0.action == .backspace }!.center
+        /// 按住退格往左滑 1.3 个键宽（选中 2 个词），不松手。
+        func slide() {
+            view.beginForBench(units: [bs])
+            for i in 1...13 { view.moveForBench(unit: CGPoint(x: bs.x - CGFloat(i) * 0.1, y: bs.y)) }
+        }
+        func release() { view.endForBench(unit: CGPoint(x: bs.x - 1.3, y: bs.y)) }
+        func hideAndReshow() { view.releaseForHide(); controller.reset(); view.prepareToShow() }
+
+        // 1. 在 A 里选中后收起（焦点还在 A）：取消选区（→ 键发给 A），不删。
+        slide()
+        runScheduled()
+        check(controller.pendingDeleteCount > 0 && view.deletePreview == "hello world",
+              "删词中收起（同一 App）：收起前选中了词、读到了预览（\(controller.pendingDeleteCount) 个词，预览 \(view.deletePreview ?? "无")）")
+        var mark = sink.ops.count
+        hideAndReshow()
+        var after = Array(sink.ops[mark...])
+        check(after == ["A:collapse"], "删词中收起（同一 App）：只给 A 发一次取消选区，实际 \(after)")
+        check(target.targetPID == nil, "删词中收起（同一 App）：清掉了删词目标")
+
+        // 2. 在 A 里选中，焦点切到 B 后收起：什么都不发（→ 键会落到 B）。
+        slide()
+        runScheduled()
+        let staleRead = { () -> [() -> Void] in
+            // A 的选区又变了一次，预览读取排着还没送达（迟到的结果）。
+            view.moveForBench(unit: CGPoint(x: bs.x - 1.9, y: bs.y))
+            let s = scheduled; scheduled = []; return s
+        }()
+        front = "B"
+        mark = sink.ops.count
+        hideAndReshow()
+        after = Array(sink.ops[mark...])
+        check(after.isEmpty, "删词中切到别的 App 后收起：不发任何按键，实际 \(after)")
+        check(target.targetPID == nil, "删词中切到别的 App 后收起：清掉了删词目标（还留着 \(target.targetPID.map { "\($0)" } ?? "")）")
+
+        // 3. 重开后在 B 里删词：选中、松手时删掉；A 迟到的预览不显示。
+        mark = sink.ops.count
+        slide()
+        staleRead.forEach { $0() }
+        check(view.deletePreview == nil, "重开后在另一个 App 删词：前一次手势迟到的预览不显示（显示了 \(view.deletePreview ?? "")）")
+        runScheduled()
+        check(view.deletePreview == "foo bar", "重开后在另一个 App 删词：读到 B 的预览（\(view.deletePreview ?? "无")）")
+        release()
+        after = Array(sink.ops[mark...])
+        check(after.first == "B:extend(1)" && after.last == "B:deleteSelection" && !after.contains { $0.hasPrefix("A:") },
+              "重开后在另一个 App 删词：在 B 里选中并删掉，实际 \(after)")
+        check(controller.canUndoDelete, "重开后在另一个 App 删词：删了之后可以撤销")
+
+        // 4. 选区是空的（文本框本来是空的）时收起：不发 → 键（会把光标挪一格）。
+        selection["B"] = ""
+        slide()
+        runScheduled()
+        mark = sink.ops.count
+        hideAndReshow()
+        after = Array(sink.ops[mark...])
+        check(view.deletePreview == nil && after.isEmpty, "删词中收起（选区是空的）：不发任何按键，实际 \(after)")
+
+        // 5. 松手前焦点切走：和以前一样不删，也不发 → 键；之后在 A 里删词照常。
+        selection["B"] = "foo bar"
+        slide()
+        runScheduled()
+        front = "A"
+        mark = sink.ops.count
+        release()
+        slide()
+        runScheduled()
+        release()
+        after = Array(sink.ops[mark...])
+        check(after.first == "A:extend(1)" && after.last == "A:deleteSelection" && !after.contains { $0.hasPrefix("B:") },
+              "松手前切走 App：不删，之后在 A 里删词照常，实际 \(after)")
+    }
+
+    // MARK: - 移动中收起
+
+    private static func checkMoveCancel() {
+        let controller = InputController(sink: Sink(), languages: [Language(label: "EN", kind: .english, recognizer: NoRecognizer())])
+        let view = KeyboardView(controller: controller)
+        let panel = KeyboardPanel(view: view)
+        guard let main = NSScreen.main?.visibleFrame else {
+            check(false, "移动中收起：没有屏幕，检查不了")
+            return
+        }
+        // 键盘靠近左边缘（往左甩一下惯性就出边缘，拖动本身没出）。窗口不显示；按它所在屏幕（panel.screen）的可用区域摆。
+        let w: CGFloat = 400, h = KeyboardView.height(forWidth: w).rounded()
+        panel.setFrame(CGRect(x: main.minX + 40, y: main.minY + 40, width: w, height: h), display: false)
+        let vf = (panel.screen ?? NSScreen.main)?.visibleFrame ?? main
+        panel.setFrame(CGRect(x: vf.minX + 40, y: vf.minY + 40, width: w, height: h), display: false)
+        var mouseDown = true
+        var saved = 0, docked = 0
+        panel.startSystemDrag = { _ in }
+        panel.isMouseDown = { mouseDown }
+        panel.savePlacement = { _ in saved += 1 }
+        panel.onDock = { _, _, _ in docked += 1 }
+        panel.threeFingerDragOverride = true
+        func pump(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        func press() -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: w / 2, y: 10), modifierFlags: [], timestamp: 0,
+                               windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        /// 开始移动（和按下顶部横条一样）。
+        func beginMove() { view.beginMove(with: press()) }
+
+        // 1. 慢慢拖着时收起，然后松手：不保存位置，旧的松手轮询不再起作用。
+        beginMove()
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let m0 = NSEvent.mouseLocation
+        for k in 1...5 { panel.nativeTrack(time: t0 + Double(k) * 0.016, mouse: CGPoint(x: m0.x - CGFloat(k), y: m0.y)) }
+        view.releaseForHide()
+        check(panel.moveStateForCheck.isEmpty, "移动中收起：拖动状态、松手轮询、移动监听、甩出判断都清掉了（还剩 \(panel.moveStateForCheck)）")
+        mouseDown = false
+        pump(0.2)
+        check(saved == 0, "移动中收起后松手：不保存位置（保存了 \(saved) 次）")
+        check(docked == 0, "移动中收起后松手：不收起成小图标（收起了 \(docked) 次）")
+
+        // 2. 三指拖移下往左一甩、鼠标停下（甩出判断排上了）时收起：排着的判断作废，不收起成小图标。
+        mouseDown = true
+        beginMove()
+        let t1 = ProcessInfo.processInfo.systemUptime
+        let m1 = NSEvent.mouseLocation
+        for k in 1...4 { panel.nativeTrack(time: t1 + Double(k) * 0.016, mouse: CGPoint(x: m1.x - 32 * CGFloat(k), y: m1.y)) }
+        let queued = panel.moveStateForCheck.contains("甩出判断")
+        view.releaseForHide()
+        pump(0.3)
+        check(queued && docked == 0, "移动中（甩出判断排着）收起：排着的判断作废，不收起成小图标（排上了 \(queued)，收起了 \(docked) 次）")
+        // 3. 松手前重新展开、又开始一次移动：上一轮的回调不影响这一次。
+        view.prepareToShow()
+        beginMove()
+        pump(0.3)
+        check(docked == 0 && saved == 0 && !panel.moveStateForCheck.isEmpty && view.isMovingForCheck,
+              "收起后重新展开并开始新的移动：旧回调没有收起、保存或清掉新的移动（收起 \(docked)、保存 \(saved)、视图在移动 \(view.isMovingForCheck)、面板 \(panel.moveStateForCheck)）")
+        // 对照：同样一甩、不收起时会收起成小图标（上面没收起不是因为轨迹不够）。
+        let t2 = ProcessInfo.processInfo.systemUptime
+        let m2 = NSEvent.mouseLocation
+        for k in 1...4 { panel.nativeTrack(time: t2 + Double(k) * 0.016, mouse: CGPoint(x: m2.x - 32 * CGFloat(k), y: m2.y)) }
+        pump(0.3)
+        check(docked == 1, "对照：同样一甩、没收起键盘时收起成小图标（收起了 \(docked) 次）")
+        mouseDown = false
+        pump(0.1)
+        panel.cancelMove()
+    }
+}

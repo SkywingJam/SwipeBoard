@@ -54,10 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private var noticeSerial = 0
     private lazy var settings = SettingsWindow(host: self)
     private let daily = DailyRecorder()
-    /// 滑动删词开始时的前台 App；松手时焦点不在它上面就不删。
-    private var deleteTargetPID: pid_t?
-    /// 删除预览读取的序号，只认最新一次。
-    private var deletePreviewSeq = 0
+    /// 滑动删词开始时的前台 App 和选区预览；松手时焦点不在它上面就不删，收起时不发取消选区的按键。
+    private lazy var deleteTarget = DeleteTarget(
+        frontPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        readSelectedText: { [weak self] done in
+            guard let self else { done(nil); return }
+            self.systemCandidates.readSelectedText(completion: done)
+        })
     private let systemCandidates = SystemCandidates()
     private var pinyinNotice: LexiconStartupNotice?
 
@@ -137,29 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             self.dictation.toggle { [weak self] error in if let error { self?.showNotice(error) } }
         }
         dictation.onChange = { [weak view] on in view?.dictationActive = on }
-        // 滑动删词的预览：选区变了就读一下选中的文字（等目标 App 处理完按键）。
-        // 每次读都带上序号，只用最新一次的结果：前一次手势或前一次选区的迟到结果不覆盖预览。
-        view.onDeleteSelectionChange = { [weak self, weak view] in
-            guard let self else { return }
-            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            if self.deleteTargetPID == nil { self.deleteTargetPID = front }
-            self.deletePreviewSeq += 1
-            let seq = self.deletePreviewSeq
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-                self?.systemCandidates.readSelectedText { text in
-                    guard let self, seq == self.deletePreviewSeq, self.controller.pendingDeleteCount > 0,
-                          NSWorkspace.shared.frontmostApplication?.processIdentifier == self.deleteTargetPID else { return }
-                    view?.deletePreview = text
-                }
-            }
-        }
-        view.isDeleteTargetUnchanged = { [weak self] in
-            guard let self else { return true }
-            let target = self.deleteTargetPID
-            self.deleteTargetPID = nil
-            self.deletePreviewSeq += 1
-            return target == nil || target == NSWorkspace.shared.frontmostApplication?.processIdentifier
-        }
+        // 滑动删词的预览和目标 App（见 DeleteTarget）。
+        deleteTarget.attach(to: view, controller: controller)
 
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -173,10 +155,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
 
         // 拖到屏幕左右边缘外：收起成贴边小图标；点图标展开。
-        panel.onDock = { [weak self] edge, y in
+        panel.onDock = { [weak self] edge, y, screen in
             // 甩出去的判断是延迟执行的：这期间用户已经用快捷键隐藏、或全屏把键盘藏起来了，就不再收起成图标。
+            // （隐藏时 KeyboardPanel.cancelMove 已经作废了这一轮的判断，这里再兜一层。）
             guard let self, self.mode == .shown, !self.suppressedByFullscreen, self.panel.isVisible else { return }
-            self.dockIcon.dock(on: edge, y: y, screen: self.panel.screen)
+            // 用判断收起时的屏幕：窗口已经恢复到拖动前的位置，跨屏甩出时 panel.screen 是起始屏。
+            self.dockIcon.dock(on: edge, y: y, screen: screen ?? self.panel.screen)
             self.mode = .docked
             self.apply()
         }
@@ -1813,7 +1797,11 @@ enum DrawBench {
         if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏后和整张图不一样" }
 
         // 预画调度和图片缓存的回归检查（缩放时停、收起时按着键、换像素倍数、打开放大字母），见 DrawRegressions。
-        let reg = DrawRegressions.run(view: view, clock: clock, controller: controller) {
+        let reg = DrawRegressions.run(view: view, clock: clock, controller: controller, takePreviews: {
+            let ps = previews
+            previews = []
+            return ps.map { p in { p.done(p.work()) } }
+        }) {
             var ran = 0
             while !recognitions.isEmpty, ran < 8 {
                 let jobs = recognitions
@@ -1854,6 +1842,10 @@ let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--bench-draw"), i + 1 < args.count {
     _ = NSApplication.shared
     exit(DrawBench.run(path: args[i + 1]))
+}
+// `SwipeBoard --check-logic`：App 这一层的无界面逻辑检查（见 AppLogicChecks）。
+if args.contains("--check-logic") {
+    exit(AppLogicChecks.run())
 }
 // `SwipeBoard --render-banner out.png [--zh]`：画 README 顶部和 GitHub 社交预览用的横幅（1280×640，2 倍像素）。
 if let i = args.firstIndex(of: "--render-banner"), i + 1 < args.count {

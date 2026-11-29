@@ -45,6 +45,8 @@ if have_data:
 
 print("输入逻辑检查……")
 out = run([".build/release/swipecheck"])
+# App 这一层的无界面检查（滑动删词、移动键盘时收起等，见 Sources/SwipeBoard/AppLogicChecks.swift），一起计数。
+out += run([".build/release/SwipeBoard", "--check-logic"])
 fails = [l for l in out.splitlines() if "FAIL" in l]
 oks = sum(1 for l in out.splitlines() if l.startswith("  ok"))
 if fails:

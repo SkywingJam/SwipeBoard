@@ -598,28 +598,27 @@ final class KeyboardView: NSView {
 
     /// 收起时还按着键盘（滑动、删词、移动光标、拖动窗口、按着隐藏按钮）：之后视图可能收不到松手，
     /// 不取消的话 downUnit 一直留着，重新显示后空闲预画一直往后推，按下的键、放大字母也还在。
-    /// 和松手取消一样不出字：滑动不交给识别，点击不出字；删词和滑回 0 一样取消选区（不删），移动光标已经移了的不动。
+    /// 和松手取消一样不出字：滑动不交给识别，点击不出字；删词不删，移动光标已经移了的不动。
+    /// 删词和松手走同一个收尾（finishDelete）：清掉删词目标、作废迟到的预览；只有焦点还在原来的 App、
+    /// 选区不是空的才发取消选区的按键。
     /// 迟到的实时首选结果（strokeSerial 对不上）不再显示；之后才收到的松手（end 看 downUnit）什么都不做。
     private func cancelGesture() {
         if downUnit != nil {
-            if deleteMode, deleteCount > 0 { controller.previewDelete(0) }
+            if deleteMode { finishDelete(commit: false) }
             trail = []
             trailFaded = false
         }
-        downUnit = nil
-        pressedKey = nil
-        isSwiping = false
+        clearGesture()
         swipeUnits = []
         swipeTimes = []
-        cursorMode = false
-        deleteMode = false
-        deleteCount = 0
         if deletePreview != nil { deletePreview = nil }
-        strokeSerial += 1
         hidePressed = false
-        // 缩放中收起：和松手一样收尾（窗口设成最终大小、去掉快照）。移动由系统拖动，松手后 nativeMove 自己收尾。
+        // 缩放中收起：和松手一样收尾（窗口设成最终大小、去掉快照）。
+        // 移动中收起：放弃这次移动（不保存位置；松手轮询、排队的甩出判断作废，不会把之后重新展开的键盘收起成小图标）。
         if windowDrag == .resize {
             (window as? KeyboardPanel)?.dragEnd(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+        } else if windowDrag == .move {
+            (window as? KeyboardPanel)?.cancelMove()
         }
         if windowDrag != nil { windowDrag = nil }
     }
@@ -1157,8 +1156,9 @@ final class KeyboardView: NSView {
     var afterInput: (() -> Void)?
     /// 滑动删词时选区变了（App 用它去读选中的文字）。
     var onDeleteSelectionChange: (() -> Void)?
-    /// 滑动删词松手时问 App：焦点还在开始滑动时的那个 App 吗？不在就不删。
-    var isDeleteTargetUnchanged: (() -> Bool)?
+    /// 滑动删词结束（松手或收起）时问 App：焦点还在开始滑动时的那个 App 吗？不在就不删、不取消选区。
+    /// App 同时清掉记下的目标、作废迟到的预览（见 DeleteTarget.finish）。
+    var finishDeleteTarget: (() -> Bool)?
     /// 滑动删词时要删掉的文字（从目标文本框读到的选区），显示在候选栏。
     var deletePreview: String? { didSet { needsDisplay = true } }
     /// 最近一次绘制时各系统候选的位置，用于点击判断。
@@ -1817,12 +1817,7 @@ final class KeyboardView: NSView {
         } else if resizeGrip.contains(p) {
             beginWindowDrag(.resize, at: screenPoint(event))
         } else if handleStrip.contains(p) {
-            windowDrag = .move
-            needsDisplay = true
-            (window as? KeyboardPanel)?.nativeMove(with: event) { [weak self] in
-                self?.windowDrag = nil
-                self?.needsDisplay = true
-            }
+            beginMove(with: event)
         } else {
             begin(at: p)
         }
@@ -1833,7 +1828,12 @@ final class KeyboardView: NSView {
         defer { Self.handlerSeconds += CACurrentMediaTime() - tH }
         // 移动由系统拖动（KeyboardPanel.nativeMove），这里只把光标位置交给它算速度、查边缘，不挪窗口，
         // 否则两边会互相拉扯。
-        if windowDrag == .move { (window as? KeyboardPanel)?.nativeTrack(time: event.timestamp); return }
+        if windowDrag == .move {
+            // subtype 只记进拖动日志：看鼠标和三指拖移的拖动事件能不能分开（见 Fling）。
+            let subtype = "\(event.subtype.rawValue)/\(event.cgEvent?.getIntegerValueField(.mouseEventSubtype) ?? -1)"
+            (window as? KeyboardPanel)?.nativeTrack(time: event.timestamp, subtype: subtype)
+            return
+        }
         if hidePressed { return }
         if windowDrag != nil {
             (window as? KeyboardPanel)?.dragUpdate(to: screenPoint(event), time: event.timestamp)
@@ -1860,6 +1860,16 @@ final class KeyboardView: NSView {
             return
         }
         end(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 按下顶部横条：交给系统拖动窗口（KeyboardPanel.nativeMove），松手后清掉 windowDrag。
+    func beginMove(with event: NSEvent) {
+        windowDrag = .move
+        needsDisplay = true
+        (window as? KeyboardPanel)?.nativeMove(with: event) { [weak self] in
+            self?.windowDrag = nil
+            self?.needsDisplay = true
+        }
     }
 
     /// 事件在屏幕上的位置。用事件自带的坐标而不是 NSEvent.mouseLocation，合成的鼠标事件也能正确处理。
@@ -1978,17 +1988,36 @@ final class KeyboardView: NSView {
         syncKeys()
     }
 
+    /// 一笔结束（松手或收起时取消）：清掉按下的状态，这一笔的编号作废（迟到的实时首选不显示）。
+    private func clearGesture() {
+        downUnit = nil
+        pressedKey = nil
+        isSwiping = false
+        cursorMode = false
+        deleteMode = false
+        deleteCount = 0
+        strokeSerial += 1
+    }
+
+    /// 滑动删词结束，松手（commit）和收起时取消共用：问 App 焦点还在不在开始时的 App（同时清掉删词目标、作废迟到的预览），
+    /// 松手时删掉选区，取消时取消选区；焦点换了 App、读到选区是空的，都什么按键都不发（见 commitDelete / cancelDelete）。
+    /// 读到的选区是空字符串：没选中任何东西（文本框是空的），松手时不删也不提供撤销。读不到（nil）时照常处理。
+    private func finishDelete(commit: Bool) {
+        let sameTarget = finishDeleteTarget?() ?? true
+        let empty = deletePreview == ""
+        if commit {
+            controller.commitDelete(sameTarget: sameTarget, selectionEmpty: empty)
+        } else {
+            controller.cancelDelete(sameTarget: sameTarget, selectionEmpty: empty)
+        }
+        if deletePreview != nil { deletePreview = nil }
+    }
+
     func end(at p: CGPoint) {
         lastInput = prewarmClock.now()
         defer {
-            downUnit = nil
-            pressedKey = nil
-            isSwiping = false
-            cursorMode = false
-            deleteMode = false
-            deleteCount = 0
+            clearGesture()
             trailFaded = true
-            strokeSerial += 1
             setBubble(nil)
             needsDisplay = true
             controller.whenIdle { [weak self] in self?.afterInput?() }
@@ -2001,9 +2030,7 @@ final class KeyboardView: NSView {
         trail = []
         if cursorMode { return }
         if deleteMode {
-            // 读到的选区是空字符串：没选中任何东西（文本框是空的），不删也不提供撤销。读不到（nil）时照常删。
-            controller.commitDelete(sameTarget: isDeleteTargetUnchanged?() ?? true, selectionEmpty: deletePreview == "")
-            deletePreview = nil
+            finishDelete(commit: true)
             return
         }
         // 点击：候选栏或键。
@@ -2041,6 +2068,8 @@ final class KeyboardView: NSView {
     private func unitToView(_ p: CGPoint) -> CGPoint { CGPoint(x: keysOrigin.x + p.x * unit, y: keysOrigin.y + p.y * unit) }
     /// 调试（--probe-drag）：模拟拖动缩放的开始和结束（缩放手柄高亮）。
     func setResizingForProbe(_ on: Bool) { windowDrag = on ? .resize : nil; needsDisplay = true }
+    /// 检查用（--check-logic）：是不是正在移动窗口。
+    var isMovingForCheck: Bool { windowDrag == .move }
     /// 测速用：现在有没有弹出放大字母。
     var popupShownForBench: Bool { !popupView.isHidden }
 
