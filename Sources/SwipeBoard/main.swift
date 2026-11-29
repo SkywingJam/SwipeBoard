@@ -14,8 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private let fullscreen = FullscreenWatcher()
 
     /// 用户想要的状态：隐藏、显示、收起成贴边小图标。
-    private enum Mode { case hidden, shown, docked }
-    private var mode: Mode = .hidden
+    private var visibility = KeyboardVisibility()
+    private var mode: KeyboardVisibility.Mode { visibility.mode }
     /// 因为前台 App 全屏而暂时藏起来（键盘和小图标都不显示）。
     private var suppressedByFullscreen = false
     var autoHideInFullscreen: Bool {
@@ -161,11 +161,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, self.mode == .shown, !self.suppressedByFullscreen, self.panel.isVisible else { return }
             // 用判断收起时的屏幕：窗口已经恢复到拖动前的位置，跨屏甩出时 panel.screen 是起始屏。
             self.dockIcon.dock(on: edge, y: y, screen: screen ?? self.panel.screen)
-            self.mode = .docked
+            self.visibility.dock()
             self.apply()
         }
         dockIcon.onTap = { [weak self] in
-            self?.mode = .shown
+            self?.visibility.userShow()
             self?.apply()
         }
 
@@ -313,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             let saved = panel.placement
             var log = ""
             func state() -> String { "状态 \(mode)，键盘可见 \(panel.isVisible)，左边 \(Int(panel.frame.minX))" }
-            func reset() { panel.setPlacement(saved); mode = .shown; apply() }
+            func reset() { panel.setPlacement(saved); visibility.userShow(); apply() }
             /// 从横条中间按下，用 duration 秒拖动 dx，停 hold 秒再松手。在后台线程发事件，主线程空出来处理拖动。
             /// decel：最后这部分时间里速度线性降到 0（模拟真人停住）；0 表示匀速后突然停（像手指离开触控板）。
             func drag(dx: CGFloat, dy: CGFloat = 0, duration: Double, hold: Double, decel: Double = 0, grip: Bool = false, hideButton: Bool = false, then: @escaping () -> Void) {
@@ -820,24 +820,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     /// 快捷键、四指轻点、菜单：显示 ↔ 隐藏；收起状态下展开；全屏被藏起来时也直接显示（用户主动要用）。
+    /// 主动隐藏后不再自动弹出、贴边小图标照样弹出等规则见 KeyboardVisibility。
     @objc func toggle() {
-        if suppressedByFullscreen {
-            suppressedByFullscreen = false
-            mode = .shown
-        } else {
-            mode = mode == .shown ? .hidden : .shown
-        }
-        apply()
-    }
-
-    func show() {
-        mode = .shown
+        visibility.userToggle(forceShow: suppressedByFullscreen)
         suppressedByFullscreen = false
         apply()
     }
 
+    func show() {
+        visibility.userShow()
+        suppressedByFullscreen = false
+        apply()
+    }
+
+    /// 键盘上的隐藏按钮。
     func hide() {
-        mode = .hidden
+        visibility.userHide()
         apply()
     }
 
@@ -850,8 +848,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, self.followFocus, self.mode == .shown, !self.focusFollower.editableFocus else { return }
             // 正按着鼠标（滑动、拖动键盘中）：等松开再说。
             if NSEvent.pressedMouseButtons != 0 { self.focusLeft(); return }
-            self.focusLog("离开输入框，隐藏")
-            self.hide()
+            // 从贴边小图标自动弹出来的回到小图标，其余隐藏（不算用户主动隐藏）。
+            if self.visibility.focusLeft() {
+                self.focusLog(self.mode == .docked ? "离开输入框，回到贴边小图标" : "离开输入框，隐藏")
+                self.apply()
+            }
         }
         blurWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
@@ -864,7 +865,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         else { try? text.write(toFile: path, atomically: true, encoding: .utf8) }
     }
 
-    /// 跟着输入框：焦点换到新的输入框。键盘隐藏着就弹出来，显示着就挪过去；收起成小图标、全屏藏起来时不动。
+    /// 跟着输入框：焦点换到新的输入框。键盘隐藏着或收成小图标就弹出来，显示着就挪过去；
+    /// 用户主动隐藏过（hiddenByUser）、全屏藏起来时不动。
     private func focusMoved() {
         // 读不到该躲开的位置（如 Chrome 报的整个网页区域）：不弹出也不挪，免得键盘跳回平常的位置再跳回来。
         blurWork?.cancel()
@@ -872,10 +874,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
               f.target(in: (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero) != nil else { return }
         controller.breakContext()
         switch mode {
-        case .hidden:
-            // 前台 App 全屏时不弹（全屏检测只在状态变化时通知，隐藏着时没有记下“被全屏藏起来”）。
-            if autoHideInFullscreen, fullscreen.isFullscreen { return }
-            mode = .shown; apply()
+        case .hidden, .docked:
+            // 用户主动隐藏过的不弹；前台 App 全屏时不弹（全屏检测只在状态变化时通知，隐藏着时没有记下“被全屏藏起来”）。
+            if visibility.focusEntered(fullscreenBlocks: autoHideInFullscreen && fullscreen.isFullscreen) { apply() }
+            else if visibility.hiddenByUser { focusLog("用户主动隐藏过，不自动弹出") }
         case .shown:
             // 还是同一个输入框（位置没变）、键盘也没盖住它：不挪。打拼音时输入框和光标会变、有的 App 还会重发焦点通知，
             // 每次都重摆的话键盘会跳。
@@ -886,7 +888,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 let covered = f.target(in: vf).map { panel.frame.intersects($0) } ?? false
                 if !sameField || covered { panel.placeNear(f); placedField = f.field }
             }
-        case .docked: break
         }
         // 调试：SWIPEBOARD_FOCUSLOG=文件 记下每次焦点变化后键盘的位置，和有没有盖住光标 / 输入框。
         if let path = ProcessInfo.processInfo.environment["SWIPEBOARD_FOCUSLOG"], let f = focusFollower.current {

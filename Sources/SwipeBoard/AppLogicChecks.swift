@@ -5,6 +5,7 @@ import SwipeCore
 /// 输出格式和 swipecheck 一样（"  ok" / "  FAIL"），scripts/perf-check.py 一起计数。返回失败数。
 ///
 /// - 滑动删词中收起键盘（2026-11-29 代码审核 P1）：同一 App 里收起、切到别的 App 后收起、重开后在另一个 App 删词。
+/// - 跟着输入框的自动弹出（用户要求，2026-11-29）：主动隐藏后不弹、贴边小图标照样弹并回到小图标。
 /// - 移动键盘中收起（审核 P2）：KeyboardPanel 的拖动状态、松手轮询、移动监听、排队的甩出判断都要清掉，旧回调不起作用。
 enum AppLogicChecks {
     private static var failures = 0
@@ -19,6 +20,7 @@ enum AppLogicChecks {
         print("App 逻辑检查")
         checkDeleteCancel()
         checkMoveCancel()
+        checkVisibility()
         print(failures == 0 ? "全部通过" : "\(failures) 项失败")
         return failures == 0 ? 0 : 1
     }
@@ -202,5 +204,46 @@ enum AppLogicChecks {
         mouseDown = false
         pump(0.1)
         panel.cancelMove()
+    }
+
+    private static func checkVisibility() {
+        typealias V = KeyboardVisibility
+        // 启动时隐藏着：点进输入框弹出，离开后隐藏。
+        var v = V()
+        check(v.focusEntered(fullscreenBlocks: false) && v.mode == .shown, "跟着输入框：隐藏着，点进输入框弹出")
+        check(v.focusLeft() && v.mode == .hidden && !v.hiddenByUser, "跟着输入框：离开输入框后隐藏，不算主动隐藏")
+        check(v.focusEntered(fullscreenBlocks: false) && v.mode == .shown, "跟着输入框：自动隐藏后再点进输入框照样弹出")
+        // 快捷键 / 四指 / 菜单隐藏：不再弹，直到主动叫出。
+        v.userToggle()
+        check(v.mode == .hidden && v.hiddenByUser, "跟着输入框：快捷键隐藏记为主动隐藏")
+        check(!v.focusEntered(fullscreenBlocks: false) && v.mode == .hidden, "跟着输入框：主动隐藏后点进输入框不弹")
+        check(!v.focusEntered(fullscreenBlocks: false) && v.mode == .hidden, "跟着输入框：再换一个输入框也不弹")
+        v.userToggle()
+        check(v.mode == .shown && !v.hiddenByUser, "跟着输入框：快捷键叫出后恢复")
+        check(v.focusLeft() && v.focusEntered(fullscreenBlocks: false), "跟着输入框：叫出过一次后恢复自动弹出")
+        // 隐藏按钮也算主动隐藏；点贴边小图标、主动显示都算叫出。
+        v = V(); v.userShow(); v.userHide()
+        check(!v.focusEntered(fullscreenBlocks: false), "跟着输入框：隐藏按钮隐藏后不弹")
+        v.userShow()
+        check(v.mode == .shown && !v.hiddenByUser, "跟着输入框：主动显示后恢复")
+        // 贴边小图标：照样弹出，离开后回到小图标；全屏时不弹。
+        v = V(); v.userShow(); v.dock()
+        check(!v.focusEntered(fullscreenBlocks: true) && v.mode == .docked, "跟着输入框：贴边小图标、前台全屏时不弹")
+        check(v.focusEntered(fullscreenBlocks: false) && v.mode == .shown, "跟着输入框：贴边小图标时照样弹出")
+        check(v.focusLeft() && v.mode == .docked, "跟着输入框：从小图标弹出的，离开后回到小图标")
+        check(v.focusEntered(fullscreenBlocks: false) && v.focusLeft() && v.mode == .docked, "跟着输入框：小图标反复弹出、收回")
+        // 从小图标弹出后用户自己操作过：不再回小图标。
+        _ = v.focusEntered(fullscreenBlocks: false); v.userToggle()
+        check(v.mode == .hidden && v.hiddenByUser, "跟着输入框：小图标弹出后按快捷键，按主动隐藏处理")
+        v = V(); v.userShow(); v.dock(); _ = v.focusEntered(fullscreenBlocks: false); v.userShow()
+        check(v.focusLeft() && v.mode == .hidden, "跟着输入框：小图标弹出后主动显示过，离开输入框时普通隐藏")
+        // 隐藏着、全屏时不弹；快捷键在全屏藏起来时直接显示。
+        v = V()
+        check(!v.focusEntered(fullscreenBlocks: true) && v.mode == .hidden, "跟着输入框：前台全屏时不弹")
+        v.userShow(); v.userToggle(forceShow: true)
+        check(v.mode == .shown && !v.hiddenByUser, "快捷键：全屏藏起来时直接显示")
+        // 已经显示：焦点进入不变，离开才隐藏。
+        v = V(); v.userShow()
+        check(!v.focusEntered(fullscreenBlocks: false) && v.mode == .shown, "跟着输入框：已经显示时焦点进入不变")
     }
 }
