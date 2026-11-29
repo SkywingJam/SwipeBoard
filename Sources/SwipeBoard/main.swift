@@ -1240,12 +1240,14 @@ enum Snapshot {
         }
         view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
         var rng = SeededRandom(seed: 3)
+        // 轨迹按时间显示：截图把轨迹的时钟停住，模拟滑动的点都在同一时刻，整条彗星都画出来，每次一样。
+        view.freezeTrailClockForSnapshot()
         view.simulateSwipe(units: SwipeSynth.path(for: word, noise: 0.2, rng: &rng))
         // 截图用的假系统候选（TextEdit 里 nihao 的实测结果）。
         if chinese, CommandLine.arguments.contains("--fake-system") {
             view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
         }
-        // SNAP_LIVE_TRAIL=1：轨迹按滑动中的样子画（README 配图用）。
+        // SNAP_LIVE_TRAIL=1：轨迹按滑动中（没松手）的样子画（README 配图用）。时钟停住时和刚松手那一刻一样。
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
         // SNAP_SPACE=1：滑完再点一下空格（看下一个词推荐）。
         if env["SNAP_SPACE"] != nil, let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .space }) { controller.tap(k) }

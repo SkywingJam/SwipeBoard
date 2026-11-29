@@ -5,7 +5,7 @@
 | 目录 | 内容 |
 |---|---|
 | `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder` 新解码器，`SwipeRecognizer` 旧的简化 SHARK2，只留着对比）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`）、个人词库（`UserLexicon`） |
-| `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`）、调试探针（`IMEProbe`） |
+| `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`，滑动轨迹 `TrailView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`）、调试探针（`IMEProbe`） |
 | `Sources/swipecheck` | 命令行检查和评测工具 |
 | `Resources` | 英文词表、英文二元组、拼音词表 |
 | `scripts` | 打包脚本、词表生成脚本、FUTO 数据转换脚本 |
@@ -150,7 +150,8 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 - 第一次使用（`draw_first_toggle_max_ms`、`draw_first_hover_max_ms`）：收起再显示键盘（缓存全清），空闲 1 秒后第一次切符号层、Shift、语言（之间空闲 0.3 / 0.8 秒），大屏模式空闲 4 秒后第一次划过每个键、点每个字母。改了提前画图的先后或节奏，这两项会变；漏了某张图，这两项会报出现画的那一帧。输出里还有各缓存占的内存。
 - 上面这些帧另外检查有没有用上提前画好的图（`draw_prewarm_miss`，必须为 0）：每层没用缓存、现画一张图时 `KeyboardView.onFreshRender` 会报一声，这些帧里现画了按键底图、浮起的按键小图、放大字母或没有底的顶层就算一帧；普通（不浮起）的按键小图很便宜、不提前画，不算。耗时阈值只能发现慢，这项直接查缓存。2026-11-29 反向验证：让调度的定时器永不触发，三项耗时和这项（149 帧）都报超标。
 - 测速最后有几项预画和缓存的回归检查（`DrawRegressions`，2026-11-29 审核报的四种情况）：缩放窗口期间不预画、松手后重新计空闲；滑动中、删词中收起（收不到松手）后不出字、不留选区，重新显示后照常预画；2 倍屏按住键换到 1 倍屏后各层图的像素尺寸、范围对齐都对（用 `PaintView.fallbackScale` 加 `viewDidChangeBackingProperties` 模拟换屏，宽 530 pt）；关掉再打开“弹出放大字母”后重新预画。调度类的没通过计入 `draw_prewarm_miss`，尺寸、漏画类的计入 `draw_stale_px`，输出里逐条写着哪项没过。改前跑这几项全部报出（9 项预画、7 项绘制）。滑动中收起时实时首选已经排上、结果迟到（收起、展开、下一笔已经在滑之后才送达）：气泡不显示上一笔的结果，下一笔的实时首选照常出来。
-- `SwipeBoard --check-logic`：App 这一层的无界面检查（`AppLogicChecks`，不显示窗口、不发按键、不读写设置），`perf-check.py` 把它的 `ok` / `FAIL` 和 `swipecheck` 的一起计数。现在有：滑动删词中收起（同一 App 收起只发一次取消选区；切到别的 App 后收起什么都不发；选区是空的不发；重开后在另一个 App 删词正常、前一次迟到的预览不显示），用记录每个按键发给哪个假前台 App 的 sink 和注入的前台 App（`DeleteTarget`）；移动键盘中收起（`KeyboardPanel` 的拖动状态、松手轮询、移动监听、排着的甩出判断都清掉，之后松手不保存位置、不收起成小图标，重新展开再拖时旧回调不影响新的一次），系统拖动、鼠标按键、保存位置都换成假的（`startSystemDrag`、`isMouseDown`、`savePlacement`）。
+- `SwipeBoard --check-logic`：App 这一层的无界面检查（`AppLogicChecks`，不显示窗口、不发按键、不读写设置），`perf-check.py` 把它的 `ok` / `FAIL` 和 `swipecheck` 的一起计数。现在有：滑动删词中收起（同一 App 收起只发一次取消选区；切到别的 App 后收起什么都不发；选区是空的不发；重开后在另一个 App 删词正常、前一次迟到的预览不显示），用记录每个按键发给哪个假前台 App 的 sink 和注入的前台 App（`DeleteTarget`）；移动键盘中收起（`KeyboardPanel` 的拖动状态、松手轮询、移动监听、排着的甩出判断都清掉，之后松手不保存位置、不收起成小图标，重新展开再拖时旧回调不影响新的一次），系统拖动、鼠标按键、保存位置都换成假的（`startSystemDrag`、`isMouseDown`、`savePlacement`）；滑动轨迹的彗星尾（`TrailChecks`，假时钟）：半宽从尾到头单调变粗、尾端为 0，只画最近 0.28 秒（快一倍尾巴长一倍），松手 0.1 秒圆头和尾巴都在缩、0.3 秒后路径为空且定时器停掉，按着不动只剩圆头且定时器停掉，画圈自交时中心线和两侧的采样点按 nonzero 都在路径里（对照 even-odd 有空洞）、每个子路径面积都为正，点击不画、收起时清空。2026-11-29 反向验证：去掉时间窗、改成等宽、松手不开定时器、定时器永不停、多边形方向反过来、拐角不补，各自都有检查报 FAIL。
+- 滑动轨迹（`TrailView`）是 `CAShapeLayer` 填充的一条路径：每段一个梯形，拐角外侧补三角形（超过 15° 补圆），头上一个圆，方向一致，nonzero 填充成并集。曲线按弯曲程度细分（偏离不超过 0.25 pt，直的不分）。点带时间戳，尾巴随时间缩短时开 120 Hz 定时器（common 模式）只重算路径，形状不再变就停。路径只由点、时间、松手时间和最后一次更新图层用的“现在”（`renderTime`）决定，`draw(_:)` 和 `drawLayerState` 都用它，所以 `draw_stale_px` 照样能比较轨迹层。
 - 松手到出字（`release_*_p50_ms`）的每一笔都要识别完、候选栏出了新候选，做不到的计入 `release_incomplete`（必须为 0），否则耗时测的是空跑。2026-11-29 反向验证：松手不发识别时 `release_*_p50_ms` 是 0.0（照样“达标”），`release_incomplete` 是 24（全部 24 笔）。
 - 顶层重画时先铺一张提前画好的“底”（拖动条和几个按钮，`topBase`），再画候选文字。`--bench-draw` 把铺底生成的图和整个现画的逐字节比较，不一样就计入 `draw_stale_px`。截图（`--snapshot`）不走铺底，照常整个现画。`release_*_p50_ms` 是松手到出字的总耗时（识别在窗口里是后台的，这里计入），基本等于识别耗时。
 - 离屏测速连续跑时 CPU 是热的，数字比真实使用乐观（2026-11-29 实测真实窗口里同样的画图慢 5–10 倍），只用来发现退步。改了绘制或图层结构之后，屏幕亮着时用 `--probe-frames` 测真实帧率。
@@ -188,7 +189,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | 环境变量 `SWIPEBOARD_FOCUSLOG=文件`（探针运行时不学用词，免得测试词进用户词库） | 跟着输入框：每次读到焦点元素都记一行（时刻、角色、能不能输入、范围），挪键盘、因离开输入框隐藏时再各记一行（App、角色、光标、输入框、键盘位置、是否盖住）。配 `-followFocus YES` 启动参数临时打开这个设置（不改保存的设置） |
 | 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | 环境变量 `SNAP_HOVER=hide\|grip\|undo\|mic`（配 `--snapshot`） | 截图里画指针停在这个按钮上的悬浮效果 |
-| 环境变量 `SNAP_BIGSCREEN=1`、`SNAP_HC=1`（配 `--snapshot`） | 截图用大屏模式（字号“大”），加 `SNAP_HC` 再开高对比；`SNAP_LIVE_TRAIL=1` 轨迹按滑动中的样子画（不变淡）；`SNAP_SPACE=1` 滑完再点一下空格（看下一个词推荐）；`SNAP_PRESS=字母` 最后按住这个键不松开（配 `SNAP_BIGSCREEN` 看弹出的放大字母）。README 的配图（`docs/images/`）就是这样生成的 |
+| 环境变量 `SNAP_BIGSCREEN=1`、`SNAP_HC=1`（配 `--snapshot`） | 截图用大屏模式（字号“大”），加 `SNAP_HC` 再开高对比；`SNAP_LIVE_TRAIL=1` 轨迹按滑动中（没松手）的样子画（截图把轨迹的时钟停住，模拟滑动的点都在同一时刻，整条彗星都画出来、按弧长收尖；时钟停住时和刚松手那一刻画得一样）；`SNAP_SPACE=1` 滑完再点一下空格（看下一个词推荐）；`SNAP_PRESS=字母` 最后按住这个键不松开（配 `SNAP_BIGSCREEN` 看弹出的放大字母）。README 的配图（`docs/images/`）就是这样生成的 |
 | `--render-banner 文件 [--zh]` | 画横幅（1280×640，2 倍像素）：README 顶部用，也可以在仓库 Settings → Social preview 上传成社交预览图（只能网页上传）。键盘按方案 A 合成毛玻璃（背景虚化 28 pt、饱和度 ×1.7、再盖主题底色） |
 | `--dump-menu 文件` | 生成一遍菜单栏菜单，把每一项（含子菜单）的标题和勾选状态写进文件后退出（检查菜单文字，不用点开菜单） |
 | 环境变量 `SWIPEBOARD_LANG=zh` / `en` | 强制界面语言（默认跟随系统首选语言：zh 开头用中文，其他用英文） |
