@@ -111,6 +111,8 @@ if CommandLine.arguments.contains("--check-input-regressions") {
     try checkLexiconMigration()
     try checkTypedSymbol()
     try checkResourceFallback()
+    try checkPackagedResources()
+    checkLexiconStartupNotices()
     checkFling()
     exit(failures == 0 ? 0 : 1)
 }
@@ -135,12 +137,15 @@ if let i = CommandLine.arguments.firstIndex(of: "--decoder-equivalence") {
 if CommandLine.arguments.contains("--decoder-timing") {
     exit(try runDecoderTiming() ? 0 : 1)
 }
-if let i = CommandLine.arguments.firstIndex(of: "--check-replay-data") {
-    guard i + 1 < CommandLine.arguments.count else {
-        print("用法：swipecheck --check-replay-data 评测数据目录")
-        exit(2)
+if let i = CommandLine.arguments.firstIndex(where: { $0 == "--check-replay-data" || $0 == "--update-replay-digests" }) {
+    let args = CommandLine.arguments
+    guard i + 1 < args.count else { print("用法：swipecheck \(args[i]) 评测数据目录"); exit(2) }
+    do {
+        exit(try checkFixedReplayData(root: args[i + 1], updateDigests: args[i] == "--update-replay-digests") ? 0 : 1)
+    } catch {
+        FileHandle.standardError.write(Data("评测摘要读取或更新失败：\(error.localizedDescription)\n".utf8))
+        exit(1)
     }
-    exit(checkFixedReplayData(root: CommandLine.arguments[i + 1]) ? 0 : 1)
 }
 // --perf [--json 输出文件]：性能和准确率快速检测（scripts/perf-check.py 调用）。
 if CommandLine.arguments.contains("--perf") {
@@ -148,6 +153,17 @@ if CommandLine.arguments.contains("--perf") {
     let json = args.firstIndex(of: "--json").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     try runPerf(jsonPath: json)
     exit(0)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--verify-app-resources") {
+    let args = CommandLine.arguments
+    guard i + 2 < args.count else { print("用法：swipecheck --verify-app-resources App路径 源文本目录"); exit(2) }
+    do {
+        let app = URL(fileURLWithPath: args[i + 1]), source = URL(fileURLWithPath: args[i + 2])
+        exit(try verifyAppResources(app: app, source: source) ? 0 : 1)
+    } catch {
+        FileHandle.standardError.write(Data("App 资源验证失败：\(error)\n".utf8))
+        exit(1)
+    }
 }
 // --pack 输入.txt 输出.bin：生成 App 包里的紧凑格式（scripts/build-app.sh 调用），并检查读回来和文本一样。
 // 文件名以 bigrams 开头的按二元组打包，其他按词表。
@@ -284,6 +300,8 @@ if !evalOnly {
     try checkLexiconMigration()
     try checkTypedSymbol()
     try checkResourceFallback()
+    try checkPackagedResources()
+    checkLexiconStartupNotices()
     checkFling()
     try checkWordLearning()
     try checkWordPairLearning()

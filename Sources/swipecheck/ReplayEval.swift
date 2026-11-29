@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CryptoKit
 import SwipeCore
 
 /// 测试平台记录下来的一笔。
@@ -32,11 +33,14 @@ struct ReplaySessions {
     var files: [String] = []
     var skippedLines = 0
     var readFailures = 0
+    var stationaryStrokes = 0
+    var digest: String?
 }
 
 /// 读一个或多个 .jsonl 文件（或目录下的全部 .jsonl）。
-func loadSessions(_ paths: [String], requireLabels: Bool = false) -> ReplaySessions {
+func loadSessions(_ paths: [String], fixedDataset: Bool = false) -> ReplaySessions {
     var result = ReplaySessions()
+    var digest = fixedDataset ? SHA256() : nil
     func unreadable(_ path: String, _ reason: String) {
         result.readFailures += 1
         print("\(path)：\(reason)")
@@ -63,6 +67,16 @@ func loadSessions(_ paths: [String], requireLabels: Bool = false) -> ReplaySessi
         } catch {
             unreadable(f, "无法读取评测文件：\(error.localizedDescription)")
             continue
+        }
+        if digest != nil {
+            if paths == [f] {
+                digest?.update(data: data)
+            } else {
+                // 目录按文件名排序，每个文件计入「文件名 + NUL + 32 字节内容摘要」。
+                digest?.update(data: Data((f as NSString).lastPathComponent.utf8))
+                digest?.update(data: Data([0]))
+                digest?.update(data: Data(SHA256.hash(data: data)))
+            }
         }
         guard !data.isEmpty else { continue }
         session += 1
@@ -95,15 +109,27 @@ func loadSessions(_ paths: [String], requireLabels: Bool = false) -> ReplaySessi
                     continue
                 }
                 let label = obj["label"] as? String
-                if requireLabels, label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                if fixedDataset, label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                     skip("缺少有效答案")
                     continue
+                }
+                let points = raw.map { CGPoint(x: $0[0], y: $0[1]) }
+                if fixedDataset {
+                    let length = Geometry.pathLength(points)
+                    if length == 0 {
+                        // FUTO 固定集含已知零位移记录，保留评分的原始分母。
+                        result.stationaryStrokes += 1
+                        print("\(f):\(index + 1)：零位移轨迹")
+                    } else if !length.isFinite {
+                        skip("轨迹长度无效")
+                        continue
+                    }
                 }
                 let cands = (obj["candidates"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
                 result.strokes.append(RecordedStroke(
                     file: (f as NSString).lastPathComponent,
                     language: language,
-                    points: raw.map { CGPoint(x: $0[0], y: $0[1]) },
+                    points: points,
                     times: raw.map { $0.count > 2 ? $0[2] : 0 },
                     label: label,
                     recorded: cands,
@@ -128,29 +154,53 @@ func loadSessions(_ paths: [String], requireLabels: Bool = false) -> ReplaySessi
     if result.skippedLines > 0 || result.readFailures > 0 {
         print("跳过 \(result.skippedLines) 行，\(result.readFailures) 处无法读取")
     }
+    result.digest = digest.map { $0.finalize().map { String(format: "%02x", $0) }.joined() }
     return result
 }
 
-func checkReplayCoverage(_ path: String, sessions: ReplaySessions, english: Int, chinese: Int) -> Bool {
+func checkReplayCoverage(_ path: String, sessions: ReplaySessions, english: Int, chinese: Int, stationary: Int) -> Bool {
     let en = sessions.strokes.filter { $0.language == "EN" }.count
     let zh = sessions.strokes.count - en
-    let ok = en == english && zh == chinese && sessions.skippedLines == 0 && sessions.readFailures == 0
-    print("\(path)：英文 \(en)/\(english) 笔，中文 \(zh)/\(chinese) 笔\(ok ? "" : "，评测数据校验失败")")
+    let zero = sessions.stationaryStrokes
+    let ok = en == english && zh == chinese && zero == stationary && sessions.skippedLines == 0 && sessions.readFailures == 0
+    print("\(path)：英文 \(en)/\(english) 笔，中文 \(zh)/\(chinese) 笔，零位移 \(zero)/\(stationary) 笔\(ok ? "" : "，评测数据校验失败")")
     return ok
 }
 
-let fixedReplayDatasets: [(name: String, english: Int, chinese: Int)] = [
-    ("user/train", 28, 20), ("user/test", 37, 20),
-    ("futo/futo-dev-1000.jsonl", 1000, 0), ("futo/futo-test-3000.jsonl", 3000, 0),
+let fixedReplayDatasets: [(name: String, english: Int, chinese: Int, stationary: Int)] = [
+    ("user/train", 28, 20, 0), ("user/test", 37, 20, 0),
+    ("futo/futo-dev-1000.jsonl", 1000, 0, 7), ("futo/futo-test-3000.jsonl", 3000, 0, 22),
 ]
 
-/// 准确率和解码对比共用的固定评测集。换数据时同时更新这里的笔数和门禁的准确率基线。
-func checkFixedReplayData(root: String) -> Bool {
+/// 准确率和解码对比共用的固定评测集。换数据时同时检查笔数和门禁的准确率基线。
+func checkFixedReplayData(root: String, updateDigests: Bool) throws -> Bool {
+    let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../perf/replay-digests.json").standardizedFileURL
+    let expected = updateDigests ? [:] : try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
+    var actual: [String: String] = [:]
     var valid = true
-    for (name, en, zh) in fixedReplayDatasets {
+    var changed = false
+    for (name, en, zh, stationary) in fixedReplayDatasets {
         let path = (root as NSString).appendingPathComponent(name)
-        let sessions = loadSessions([path], requireLabels: true)
-        valid = checkReplayCoverage(path, sessions: sessions, english: en, chinese: zh) && valid
+        let sessions = loadSessions([path], fixedDataset: true)
+        valid = checkReplayCoverage(path, sessions: sessions, english: en, chinese: zh, stationary: stationary) && valid
+        actual[name] = sessions.digest
+        if !updateDigests, actual[name] != expected[name] {
+            print("\(name)：评测数据变了（SHA-256 摘要不一致）")
+            changed = true
+        }
+    }
+    if changed {
+        print("确认后用 `nice -n 10 .build/release/swipecheck --update-replay-digests \"评测数据目录\"` 更新摘要。")
+        return false
+    }
+    if valid, updateDigests {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(actual)
+        data.append(0x0a)
+        try data.write(to: manifest, options: .atomic)
+        print("已更新 perf/replay-digests.json")
     }
     return valid
 }

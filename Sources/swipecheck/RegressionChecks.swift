@@ -233,20 +233,66 @@ func checkResourceFallback() throws {
     var oldVersion = Data(valid.dropLast(4))
     oldVersion[4] = 1
     check(try fallsBack(oldVersion), "旧版 bin 回退到包内 txt")
-    try Data("broken packed resource".utf8).write(to: bad)
-    try FileManager.default.removeItem(at: bundledText)
-    try FileManager.default.removeItem(at: text)
-    for (name, missing) in [("fixture", false), ("absent", true)] {
-        do {
-            _ = try Lexicon.loadEntries(named: name, resourceDirectory: folder, sourceDirectory: source)
-            check(false, "资源应报告 \(missing ? "缺失" : "损坏")")
-        } catch Lexicon.ResourceError.missing {
-            check(missing, "缺失的资源报告缺失")
-        } catch Lexicon.ResourceError.corrupt {
-            check(!missing, "损坏的资源报告损坏")
-        } catch {
-            check(false, "意外资源错误 \(error)")
+}
+
+func checkPackagedResources() throws {
+    let bin = try temporaryFixture("words-en", "", extension: "bin")
+    let folder = bin.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let words = try PackedLexicon.pack(text: "ab\t10\nhello\t5\n")
+    let pinyin = try PackedLexicon.pack(text: "nihao\t10\t你好\n")
+    let bigrams = try PackedBigrams.pack(text: "ab hello\t10\n")
+    for (name, valid) in [("words-en", words), ("pinyin-zh", pinyin), ("bigrams-en", bigrams)] {
+        func readCount() throws -> Int {
+            if name == "bigrams-en" {
+                return try Lexicon.loadBigrams(named: name, resourceDirectory: folder, sourceDirectory: nil).count
+            }
+            return try Lexicon.loadEntries(named: name, resourceDirectory: folder, sourceDirectory: nil).count
         }
+        let file = folder.appendingPathComponent("\(name).bin")
+        try valid.write(to: file)
+        check(try readCount() == (name == "words-en" ? 2 : 1), "仅含 bin 时正常读取 \(name)")
+
+        var badCRC = valid
+        badCRC[badCRC.count - 1] ^= 0xff
+        var oldVersion = Data(valid.dropLast(4))
+        oldVersion[4] = 1
+        PackedChecksum.append(to: &oldVersion)
+        for (reason, bytes) in [("CRC 不匹配", badCRC), ("截断", Data(valid.prefix(valid.count / 2))),
+                                ("空文件", Data()), ("旧版", oldVersion)] {
+            try bytes.write(to: file)
+            let label = "仅含 bin 时 \(name) \(reason) 报告资源损坏"
+            do {
+                _ = try readCount()
+                check(false, "\(label)，实际读入了数据")
+            } catch Lexicon.ResourceError.corrupt(let resource, PackedFailure.corrupt) {
+                check(resource == name, label)
+            } catch {
+                check(false, "\(label)，实际错误：\(error)")
+            }
+        }
+    }
+    do {
+        _ = try Lexicon.loadEntries(named: "absent", resourceDirectory: folder, sourceDirectory: nil)
+        check(false, "缺失的资源应报告缺失")
+    } catch Lexicon.ResourceError.missing(let name) {
+        check(name == "absent", "缺失的资源报告缺失")
+    }
+}
+
+func checkLexiconStartupNotices() {
+    let cases: [(Language.Kind, Lexicon.ResourceError, String, String)] = [
+        (.english, .missing("words-en"), "找不到英文词表 words-en", "English word list words-en is missing"),
+        (.english, .corrupt("words-en", PackedFailure.corrupt), "英文词表 words-en 损坏或无法读取",
+         "English word list words-en is damaged or unreadable"),
+        (.pinyin, .missing("pinyin-zh"), "中文不可用：找不到拼音词表", "Chinese Unavailable: Pinyin Word List Missing"),
+        (.pinyin, .corrupt("pinyin-zh", PackedFailure.corrupt), "中文不可用：拼音词表损坏或无法读取",
+         "Chinese Unavailable: Pinyin Word List Damaged or Unreadable"),
+    ]
+    for (language, error, zh, en) in cases {
+        let notice = LexiconStartupNotice(language: language, error: error)
+        check(notice.title == (zh, en) && notice.recovery == ("请重新下载 SwipeBoard。", "Please download SwipeBoard again."),
+              "词表提示包含原因和重新下载的中英文说明：\(zh)")
     }
 }
 
