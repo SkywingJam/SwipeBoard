@@ -1040,11 +1040,15 @@ final class KeyboardView: NSView {
 
     /// 截图用：轨迹按滑动中（还没松手）的样子画。
     func showLiveTrailForSnapshot() { trailView.showLiveForSnapshot() }
-    /// 截图用：轨迹的时钟停在一个固定时间，模拟滑动的点都在同一时刻，整条彗星都在、按弧长收尖，每次画得一样。
+    /// 截图用：轨迹改用一个假时钟，每次画得一样。之后 simulateSwipe 按真人的速度（每秒约 9 个键宽）
+    /// 让假时钟往前走，截图里只剩最后约 0.28 秒那一截彗星，和真实滑动时看到的一样。
     func freezeTrailClockForSnapshot() {
-        let t = CACurrentMediaTime()
-        trailView.clock = { t }
+        snapshotTrailTime = 1000
+        trailView.clock = { [unowned self] in self.snapshotTrailTime ?? 0 }
     }
+    private var snapshotTrailTime: CFTimeInterval?
+    /// 截图里模拟滑动的速度（键宽 / 秒）。
+    private static let snapshotSwipeSpeed: CGFloat = 9
     /// 检查用：轨迹视图。
     var trailViewForCheck: TrailView { trailView }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
@@ -2098,7 +2102,14 @@ final class KeyboardView: NSView {
         let pts = units.map { CGPoint(x: keysOrigin.x + $0.x * unit, y: keysOrigin.y + $0.y * unit) }
         guard let first = pts.first else { return }
         begin(at: first)
-        for p in pts.dropFirst() { move(to: p) }
+        var last = first
+        for p in pts.dropFirst() {
+            if let t = snapshotTrailTime {
+                snapshotTrailTime = t + Double(hypot(p.x - last.x, p.y - last.y) / (unit * Self.snapshotSwipeSpeed))
+            }
+            last = p
+            move(to: p)
+        }
         end(at: pts.last!)
     }
 }

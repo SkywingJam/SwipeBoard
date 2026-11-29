@@ -18,7 +18,7 @@ final class TrailView: NSView {
     var headWidth: CGFloat = 8 { didSet { if headWidth != oldValue { refresh() } } }
     /// 轨迹颜色（主题给，自带透明度）。
     var color: NSColor = .white { didSet { shape.fillColor = color.cgColor } }
-    /// 时钟。检查里换成假的；截图用固定的时间（KeyboardView.freezeTrailClockForSnapshot），每次画得一样。
+    /// 时钟。检查里换成假的；截图用假时钟（KeyboardView.freezeTrailClockForSnapshot，按真人速度往前走），每次画得一样。
     var clock: () -> CFTimeInterval = CACurrentMediaTime
 
     /// 本次滑动的点（视图坐标）和每个点的时间。
