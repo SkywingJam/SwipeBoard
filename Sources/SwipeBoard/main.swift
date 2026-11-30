@@ -49,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 焦点是不是密码框：nil 表示还不知道（刚换了焦点、正在读）。切换 App、点鼠标、显示键盘时在后台重读。
     private var focusSecure: Bool?
     private var focusSecureSeq = 0
-    private(set) var gestureAvailable = false
+    /// 读得到触控板（触控板重连后会重新取设备，所以每次现读）。
+    var gestureAvailable: Bool { TrackpadGestures.shared.deviceCount > 0 }
     private let dictation = Dictation()
     private var noticeSerial = 0
     private lazy var settings = SettingsWindow(host: self)
@@ -171,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
         // 四指轻点触控板：开关键盘（用私有框架，加载失败就没有这个功能）。
         TrackpadGestures.shared.onFourFingerTap = { [weak self] in self?.toggle() }
-        gestureAvailable = TrackpadGestures.shared.start()
+        TrackpadGestures.shared.start()
 
         // 前台 App 全屏时自动藏起来，退出全屏再恢复。
         fullscreen.onChange = { [weak self] full in

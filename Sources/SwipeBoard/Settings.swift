@@ -31,6 +31,7 @@ final class SettingsModel: ObservableObject {
     }
     @Published private(set) var dailyCount = DailyRecorder.count()
     private var timer: Timer?
+    private var lastGestureAvailable: Bool?
 
     init(host: SettingsHost) { self.host = host }
 
@@ -93,6 +94,9 @@ final class SettingsModel: ObservableObject {
             guard let self else { return }
             let t = Self.isTrusted()
             if t != self.trusted { self.trusted = t }
+            // 触控板接上、断开后，“四指轻点可用”跟着变。
+            let g = self.host?.gestureAvailable
+            if g != self.lastGestureAvailable { self.lastGestureAvailable = g; self.objectWillChange.send() }
         }
     }
     func stopPolling() { timer?.invalidate(); timer = nil }
