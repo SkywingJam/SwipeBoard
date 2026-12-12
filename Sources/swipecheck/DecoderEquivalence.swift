@@ -28,8 +28,10 @@ private func sameCandidates(_ a: [SwipeCandidate], _ b: [ReferenceSwipeCandidate
 }
 
 /// 先预热两版。同一笔内交替决定哪版先跑，最后取各轮分位数的中位数。
+/// 新版和逐笔对比一样关掉了相近轨迹几项，测的不是默认参数的耗时；默认参数看 `--perf`。
 func runDecoderTiming() throws -> Bool {
     var matches = true
+    print("注意：新版关掉了相近轨迹几项（disambiguationOff），默认参数的耗时看 --perf")
     for (lang, name, joiner) in [("en", "words-en", " "), ("zh", "pinyin-zh", "")] {
         let pair = try DecoderPair(name: name, joiner: joiner)
         let cases = try makePerfStrokes(lang: lang, name: name, joiner: joiner).enumerated().compactMap {
