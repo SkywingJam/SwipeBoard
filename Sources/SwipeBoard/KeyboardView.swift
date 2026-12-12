@@ -2462,7 +2462,8 @@ struct LivePreviewThrottle: Equatable {
     /// 离上次算到的位置至少移动多远（键宽）。
     var distance: CGFloat
 
-    static let standard = LivePreviewThrottle(interval: 0.033, distance: 0.15)
+    /// 2026-12-12 真机盲测：16 ms / 0.1 和不限频手感一样；33 ms / 0.15 气泡跟手稍差。
+    static let standard = LivePreviewThrottle(interval: 0.016, distance: 0.1)
     static let off = LivePreviewThrottle(interval: 0, distance: 0)
 
     /// 停住多久算“停手”（之后不看移动距离）。

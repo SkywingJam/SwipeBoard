@@ -285,7 +285,7 @@ enum AppLogicChecks {
         check(!gaps.isEmpty && gaps.min()! >= t.interval - 0.0002,
               String(format: "实时首选限频：两次开始识别至少隔 %.0f ms（最短 %.1f ms）", t.interval * 1000, (gaps.min() ?? -1) * 1000))
         let nOff = off.results.map(\.previews).reduce(0, +), nOn = on.results.map(\.previews).reduce(0, +)
-        check(nOn > 0 && nOn * 2 < nOff, "实时首选限频：识别次数明显减少（\(nOff) → \(nOn)）")
+        check(nOn > 0 && nOn * 3 < nOff * 2, "实时首选限频：识别次数至少少三分之一（\(nOff) → \(nOn)）")
         check((off.results + on.results).allSatisfy { $0.lateStarts == 0 }, "实时首选：松手后不再开始识别")
         check(!off.text.isEmpty && on.text == off.text && hidden.text == off.text, "实时首选限频、关掉实时首选：松手出的字不变（\(off.text)）")
         check(hidden.results.allSatisfy { $0.previews == 0 && $0.changes == 0 }, "关掉实时首选：滑动中不识别、不显示气泡")

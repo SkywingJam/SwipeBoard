@@ -19,7 +19,7 @@ import SwipeCore
 ///   必须为 0；settle_max_ms：停住后多久显示对。
 /// - late_starts：松手后还开始了识别的次数，必须为 0；commit_mismatch：松手出的字和第一种参数不一样的笔数，必须为 0。
 ///
-/// 环境变量：LIVE_BENCH_ROUNDS（默认 3，每种参数交替跑几轮）、LIVE_BENCH_CONFIGS（默认 "0:0,33:0.15"，
+/// 环境变量：LIVE_BENCH_ROUNDS（默认 3，每种参数交替跑几轮）、LIVE_BENCH_CONFIGS（默认 "0:0,16:0.1"，
 /// 逗号分隔的“毫秒:键宽”，0 毫秒是不限频）、LIVE_BENCH_WORDS（每种语言几个词，默认 16）。
 enum LivePreviewBench {
     /// 虚拟时钟：时间只在 run(until:) 时往前走，到点的定时器按时间、先后执行。
@@ -255,7 +255,7 @@ enum LivePreviewBench {
     struct Config { let label: String; let throttle: LivePreviewThrottle }
 
     static func configs() -> [Config] {
-        let spec = ProcessInfo.processInfo.environment["LIVE_BENCH_CONFIGS"] ?? "0:0,33:0.15"
+        let spec = ProcessInfo.processInfo.environment["LIVE_BENCH_CONFIGS"] ?? "0:0,16:0.1"
         return spec.split(separator: ",").compactMap { item in
             let f = item.split(separator: ":").compactMap { Double($0) }
             guard f.count == 2 else { return nil }
