@@ -74,6 +74,10 @@ with tempfile.TemporaryDirectory() as tmp:
         metrics["real_zh_top1_pct"] = u.get("zh_top1_pct")
         run([".build/release/swipecheck", "--replay", "--context", futo_test, "--json", f"{tmp}/futo.json"])
         metrics["futo_top1_pct"] = json.load(open(f"{tmp}/futo.json")).get("en_top1_pct")
+        # 旧版解码对比只在关掉相近轨迹几项时做（冻结的参考实现没有它们），默认参数的效果另由这项把关。
+        futo_dev = os.path.join(eval_dir, "futo", "futo-dev-1000.jsonl")
+        run([".build/release/swipecheck", "--replay", "--context", futo_dev, "--json", f"{tmp}/futo-dev.json"])
+        metrics["futo_dev_top1_pct"] = json.load(open(f"{tmp}/futo-dev.json")).get("en_top1_pct")
     else:
         print(f"真实数据准确率：找不到评测数据（{eval_dir}），跳过")
 

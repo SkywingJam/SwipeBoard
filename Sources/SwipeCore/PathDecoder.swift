@@ -46,7 +46,65 @@ public final class PathDecoder: StrokeRecognizer {
         public var samplesPerKey: Double = 4
         public var minSamples: Int = 32
         public var maxSamples: Int = 96
+        // 下面几项用来区分轨迹相近的词（2026-12-13，见 docs/experiments.md“相近轨迹混淆”）。
+        // 用 `disambiguationOff()` 全部关掉时，结果和加这几项之前逐位一样。
+        /// 第一个字母（对齐轨迹起点）的键距代价乘这个倍数。
+        public var startKeyWeight: Double = 1.5
+        /// 最后一个字母（对齐轨迹终点）的键距代价乘这个倍数：松手时常冲过最后一个键。英文解码器默认 0.85（见 init）。
+        public var endKeyWeight: Double = 1
+        /// 大于 0 时键距代价改成 Huber：离键心超过这么多键宽的部分按线性增长，不再按平方，个别歪得远的点不至于压倒整个词。
+        /// 英文解码器默认 0.6（见 init）。拼音不用这项和上一项：zongyi 和 zhongguo 这类只差最后一个字母的词会更难分。
+        public var keyHuber: Double = 0
+        /// 拐角重排：轨迹上方向明显改变的点（拐角）按先后顺序对候选词的字母，对不上的距离加罚。0 表示关闭。
+        public var cornerWeight: Double = 0.5
+        /// 拐角离对应的字母键心超过这么多键宽才开始罚。
+        public var cornerSlack: Double = 0.35
+        /// 方向改变不小于这个角度（度）算拐角。
+        public var cornerAngle: Double = 25
+        /// 找拐角时按这个间距（键宽）重采样，每点比较前后各 cornerWindow 个点的方向。
+        public var cornerSpacing: Double = 0.25
+        public var cornerWindow: Int = 3
+        /// 拐角重排看前几个不同的候选。
+        public var rerankCount: Int = 30
         public init() {}
+
+        /// 关掉相近轨迹的几项（首尾键权重、Huber 键距、拐角重排），其余不变。冻结的旧版解码器对比用它。
+        public func disambiguationOff() -> Params {
+            var q = self
+            q.startKeyWeight = 1
+            q.endKeyWeight = 1
+            q.keyHuber = 0
+            q.cornerWeight = 0
+            return q
+        }
+
+        /// 按名字改一个数值参数（评测和调参用）。名字不认识时返回 false。
+        public mutating func set(_ name: String, _ value: Double) -> Bool {
+            switch name {
+            case "keyWeight": keyWeight = value
+            case "lineWeight": lineWeight = value
+            case "backWeight": backWeight = value
+            case "freqWeight": freqWeight = value
+            case "wordPenalty": wordPenalty = value
+            case "startRadius": startRadius = CGFloat(value)
+            case "beamWidth": beamWidth = Int(value)
+            case "phraseVocab": phraseVocab = Int(value)
+            case "pauseWeight": pauseWeight = value
+            case "pauseSlack": pauseSlack = CGFloat(value)
+            case "samplesPerKey": samplesPerKey = value
+            case "cornerWeight": cornerWeight = value
+            case "cornerSlack": cornerSlack = value
+            case "cornerAngle": cornerAngle = value
+            case "cornerSpacing": cornerSpacing = value
+            case "cornerWindow": cornerWindow = Int(value)
+            case "rerankCount": rerankCount = Int(value)
+            case "startKeyWeight": startKeyWeight = value
+            case "keyHuber": keyHuber = value
+            case "endKeyWeight": endKeyWeight = value
+            default: return false
+            }
+            return true
+        }
     }
 
     public var params = Params()
@@ -105,7 +163,11 @@ public final class PathDecoder: StrokeRecognizer {
     public init(entries: [(String, Double, String?)], joiner: String,
                 keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
         self.joiner = joiner
-        if !joiner.isEmpty { params.lineWeight = 4 }
+        if !joiner.isEmpty {
+            params.lineWeight = 4
+            params.endKeyWeight = 0.85
+            params.keyHuber = 0.6
+        }
         var centers = [CGPoint](repeating: .zero, count: 26)
         for (c, p) in keyCenters {
             if let a = c.asciiValue, a >= 97, a < 123 { centers[Int(a) - 97] = p }
@@ -644,7 +706,13 @@ public final class PathDecoder: StrokeRecognizer {
                 let d2 = dx * dx + dy * dy
                 keyDist[base + i] = d2
                 keyCost[base + i] = p.keyWeight * d2
+                if p.keyHuber > 0, d2 > p.keyHuber * p.keyHuber {
+                    keyCost[base + i] = p.keyWeight * p.keyHuber * (2 * d2.squareRoot() - p.keyHuber)
+                }
             }
+            // 只有第一个字母能对齐第 0 个点、只有最后一个字母能对齐最后一个点，所以这里改的就是首尾字母的代价。
+            if p.startKeyWeight != 1 { keyCost[base] *= p.startKeyWeight }
+            if p.endKeyWeight != 1 { keyCost[base + n - 1] *= p.endKeyWeight }
             var m = keyCost[base + n - 1]
             suffixMinKeyCost[base + n - 1] = m
             var i = n - 2
@@ -896,6 +964,41 @@ public final class PathDecoder: StrokeRecognizer {
             id < baseUnitCount ? unitHint(id) : nil
         }
 
+        // 拐角重排：只看前 rerankCount 个不同的候选，按拐角对不上字母的程度加罚后重新排序。
+        if p.cornerWeight > 0 {
+            let corners = Self.corners(rawInput, spacing: p.cornerSpacing, window: p.cornerWindow, angle: p.cornerAngle)
+            if !corners.isEmpty {
+                var seenTop = Set<String>()
+                var top: [(units: InlineUnits, score: Double)] = []
+                for f in finished {
+                    let key = f.units.toArray().map { String($0) }.joined(separator: ",")
+                    guard seenTop.insert(key).inserted else { continue }
+                    top.append(f)
+                    if top.count == p.rerankCount { break }
+                }
+                finished = top.map { f in
+                    var letters: [CGPoint] = []
+                    for u in f.units.toArray() {
+                        for b in textOf(u).utf8 where b >= 97 && b < 123 { letters.append(keyCenters[Int(b) - 97]) }
+                    }
+                    guard !letters.isEmpty else { return f }
+                    func cost(_ c: CGPoint, _ l: CGPoint) -> Double { max(0, Double(c.distance(to: l)) - p.cornerSlack) }
+                    // 拐角按轨迹上的先后对字母，不能往回对，几个拐角可以对同一个字母。
+                    // best[j]：处理到当前拐角、当前拐角对第 j 个字母时的最小代价。
+                    var best = letters.map { cost(corners[0], $0) }
+                    for c in corners.dropFirst() {
+                        var run = Double.infinity
+                        for j in letters.indices {
+                            run = min(run, best[j])
+                            best[j] = run + cost(c, letters[j])
+                        }
+                    }
+                    let penalty = best.min()!
+                    return (f.units, f.score + p.cornerWeight * penalty)
+                }.sorted { $0.score < $1.score }
+            }
+        }
+
         if p.pauseWeight > 0, let times, times.count == rawInput.count {
             let stops = Self.pauses(rawInput, times: times)
             if !stops.isEmpty {
@@ -999,6 +1102,29 @@ public final class PathDecoder: StrokeRecognizer {
         }
     }
 
+    /// 评测用：一条候选里语言模型那部分代价（词频或二元组、多词惩罚），不含个人词库。
+    /// 候选的总代价是 -score，减去它就是轨迹那部分。
+    public func debugLanguageCost(units: [String], context: String?) -> Double? {
+        let ids = units.compactMap { findUnit($0) }
+        guard ids.count == units.count else { return nil }
+        let contextUnit = context.flatMap { findUnit($0.lowercased()) }
+        var lm = 0.0
+        var previous: Int?
+        for (i, u) in ids.enumerated() {
+            let unigram = unitCosts[u]
+            var c = unigram
+            if hasBigrams, let prev = previous ?? contextUnit {
+                let conditional = lookupBigram(prev, u) ?? (unigram + -log(backoff))
+                c = previous == nil
+                    ? (1 - Self.previousStrokeContextWeight) * unigram + Self.previousStrokeContextWeight * conditional
+                    : conditional
+            }
+            lm += params.freqWeight * c + (i == 0 ? 0 : params.wordPenalty)
+            previous = u
+        }
+        return lm
+    }
+
     func pinyinHintIndex(_ spelling: String, title: String) -> Int? {
         guard joiner.isEmpty, let id = findUnit(spelling), let hint = unitHint(id) else { return nil }
         return hint.split(separator: "/").firstIndex(of: Substring(title))
@@ -1026,6 +1152,38 @@ public final class PathDecoder: StrokeRecognizer {
 }
 
 extension PathDecoder {
+    /// 轨迹上方向明显改变的点：按 spacing 键宽重采样，每点比较前后各 window 个点的方向，
+    /// 转角不小于 angle 度的连续一段取转角最大的点。离两端不到 window 个点的地方不算。
+    static func corners(_ pts: [CGPoint], spacing: Double, window k: Int, angle: Double) -> [CGPoint] {
+        let length = Double(Geometry.pathLength(pts))
+        guard length >= 1, spacing > 0, k > 0 else { return [] }
+        let n = max(8, Int(length / spacing))
+        guard n > 2 * k else { return [] }
+        let r = Geometry.resample(pts, count: n)
+        let threshold = angle * .pi / 180
+        var turn = [Double](repeating: 0, count: n)
+        for i in k..<(n - k) {
+            let ax = Double(r[i].x - r[i - k].x), ay = Double(r[i].y - r[i - k].y)
+            let bx = Double(r[i + k].x - r[i].x), by = Double(r[i + k].y - r[i].y)
+            let na = (ax * ax + ay * ay).squareRoot(), nb = (bx * bx + by * by).squareRoot()
+            guard na > 1e-6, nb > 1e-6 else { continue }
+            turn[i] = acos(max(-1, min(1, (ax * bx + ay * by) / (na * nb))))
+        }
+        var out: [CGPoint] = []
+        var i = k
+        while i < n - k {
+            guard turn[i] >= threshold else { i += 1; continue }
+            var j = i, m = i
+            while j + 1 < n - k, turn[j + 1] >= threshold {
+                j += 1
+                if turn[j] > turn[m] { m = j }
+            }
+            out.append(r[m])
+            i = j + 1
+        }
+        return out
+    }
+
     static func pauses(_ pts: [CGPoint], times: [Double]) -> [CGPoint] {
         let n = pts.count
         guard n > 6, let total = times.last, total > 0 else { return [] }

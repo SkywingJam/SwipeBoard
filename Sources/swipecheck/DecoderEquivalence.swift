@@ -10,6 +10,8 @@ private struct DecoderPair {
     init(name: String, joiner: String) throws {
         entries = try Lexicon.loadEntries(named: name)
         current = PathDecoder(entries: entries, joiner: joiner)
+        // 冻结的参考实现没有相近轨迹的几项（2026-12-13 加的），对比时关掉它们；默认参数的效果由准确率门禁把关。
+        current.params = current.params.disambiguationOff()
         reference = ReferencePathDecoder(entries: entries, joiner: joiner)
         if joiner == " " {
             let pairs = try Lexicon.loadBigrams(named: "bigrams-en")

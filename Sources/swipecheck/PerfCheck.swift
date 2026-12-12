@@ -14,6 +14,8 @@ func runPerf(jsonPath: String?) throws {
     guard let en = try PathDecoder.load("words-en"), let zh = try PathDecoder.load("pinyin-zh") else {
         print("找不到词表"); exit(1)
     }
+    applyParamOverrides(en, lang: "EN")
+    applyParamOverrides(zh, lang: "中")
     m["load_ms"] = Date().timeIntervalSince(t0) * 1000
     m["footprint_mb"] = physFootprintMB()
 
@@ -42,6 +44,8 @@ func runPerf(jsonPath: String?) throws {
     // App 包里的二元组走 setPackedBigrams（边读边装），这里用同一条路建，和读文本建的比。
     try enPacked.setPackedBigrams(packedBi)
     let zhPacked = PathDecoder(entries: try PackedLexicon.unpack(packedZh).map { ($0.word, $0.count, $0.hint) }, joiner: "")
+    applyParamOverrides(enPacked, lang: "EN")
+    applyParamOverrides(zhPacked, lang: "中")
     for (w, _, _) in enEntries where en.nextWords(after: w, limit: 8) != enPacked.nextWords(after: w, limit: 8) { mismatch += 1 }
 
     for (lang, decoder, name, joiner) in [("en", en, "words-en", " "), ("zh", zh, "pinyin-zh", "")] {

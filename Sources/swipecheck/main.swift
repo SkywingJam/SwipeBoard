@@ -136,6 +136,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--decoder-equivalence") {
     let paths = args.filter { $0 != "--extended-synthetic" }
     exit(try runDecoderEquivalence(paths: paths, extended: args.contains("--extended-synthetic")) ? 0 : 1)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--climb") {
+    try runClimb(arguments: Array(CommandLine.arguments.dropFirst(i + 1)))
+    exit(0)
+}
 if CommandLine.arguments.contains("--decoder-timing") {
     exit(try runDecoderTiming() ? 0 : 1)
 }

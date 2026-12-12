@@ -74,6 +74,7 @@ swift build -c release
 
 - `user/train`、`futo/futo-dev-1000.jsonl`：调参用。`user/test`、`futo/futo-test-3000.jsonl`：只用来评分（门禁里的真实数据指标），不要拿来调参。
 - 调参：`.build/release/swipecheck --replay --tune "$D/user/train" "$D/futo/futo-dev-1000.jsonl"`（`D` 是评测数据文件夹）。
+- 爬坡实验：`.build/release/swipecheck --climb [--context] [--set 名=值]... [--synthetic] [--dump 文件] <文件或目录>...`。4 线程并行回放、不跑旧识别器，FUTO 1 万笔约 12 秒。`--set` 改解码器参数（名字见 `PathDecoder.Params.set`，前缀 `en.` / `zh.` 只改一种语言，`backoff` 改二元组回退值）；`--synthetic` 加上门禁的中英文合成集；`--dump` 把每笔前 10 个候选连同语言模型那部分代价（`lm`，轨迹代价 = −score − lm）写成 JSON Lines，给误差分析用。`swipecheck --perf` 认环境变量 `SWIPECHECK_SET="名=值,en.名=值"`，看参数对合成集和耗时的影响。
 - 评分：`.build/release/swipecheck --replay "$D/user/test"`；FUTO 加 `--context`。`--json 文件` 把首选、前 3 准确率写成 JSON（这时不跑旧识别器）。
 - 新录的采样记录用 `python3 scripts/split-sessions.py` 分进 train / test（按笔画哈希固定划分），评测集变了要同时更新 `perf/thresholds.json` 里 `real_*` 的基线。
 - 2026-11-28 之前的参数是用全部 105 笔真实记录调的，所以现在的 `user/test` 对它们不完全是“没见过”的数据；之后的调参只用 train。
@@ -137,6 +138,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 ```
 
 - 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；离屏测每个操作的主线程耗时（2380 px 宽；滑动每步、点键、切换大小写 / 符号层 / 语言、大屏模式下切换语言、第一次使用时的切换和划过、松手出候选、整块重画，上限按 120 帧的 8.3 ms，大屏切换语言是 2 ms，第一次使用是 1.5 ms）、松手到出字的总耗时、App 包里紧凑格式的词表和文本是否完全一样（`packed_mismatch`，必须为 0）及读入耗时，以及有没有漏画（每个操作后把各层图层里的图拼起来，和按现在的状态整块现画的逐像素比较；再把键盘切到每种样子，比较缓存的按键底图）；真实数据首选准确率（用户评测集英文、中文，FUTO test 3000 笔，需要评测数据，找不到时标成“未测”）。约 2 分钟（FUTO 占 1 分多钟），不需要权限，也不启动键盘界面。
+- 与旧版解码器逐笔对比（`--decoder-equivalence`，冻结的参考实现是 `Sources/swipecheck/ReferencePathDecoder.swift`）在关掉相近轨迹几项（`PathDecoder.Params.disambiguationOff()`：首尾键权重、Huber 键距、拐角重排）的参数下做，必须 0 差异，确认这几项以外的解码没变。默认参数的识别结果由准确率指标把关，其中 `futo_dev_top1_pct`（FUTO dev 1000 笔）是加这几项时新开的。不要为了迎合新结果去改冻结的参考实现。
 - 用户评测集很小（英文 37 笔、中文 20 笔），只能发现明显退步；2026-11-28 把词频权重调坏做反向验证时，FUTO 和合成集都报了超标，用户评测集各少对 1 笔、刚好没超。中文没有 FUTO 那样的大数据集，多录中文最有用。
 - 阈值在 `perf/thresholds.json`：耗时类约为基线的 1.5 倍（重画类上限 8.3 ms），准确率比基线低 2 个百分点。最长耗时受机器负载影响大（同一台机器连跑 50–109 ms），只设宽上限。改阈值要在提交说明里写理由。
 - 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
