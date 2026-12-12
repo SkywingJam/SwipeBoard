@@ -1294,7 +1294,10 @@ enum Snapshot {
             o.highContrast = env["SNAP_HC"] != nil
             view.bigScreen = o
         }
-        view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
+        // SNAP_LAYERS=1：输出各层图层里实际显示的图拼起来的样子（见 layersSnapshot），高度和窗口一样取整。
+        let layers = env["SNAP_LAYERS"] != nil
+        let h = KeyboardView.height(forWidth: w)
+        view.frame = CGRect(x: 0, y: 0, width: w, height: layers ? h.rounded() : h)
         var rng = SeededRandom(seed: 3)
         // 轨迹按时间显示：截图用假时钟，按真人速度滑，只画出最后一截彗星，每次一样。
         view.freezeTrailClockForSnapshot()
@@ -1307,6 +1310,13 @@ enum Snapshot {
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
         // SNAP_SPACE=1：滑完再点一下空格（看下一个词推荐）。
         if env["SNAP_SPACE"] != nil, let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .space }) { controller.tap(k) }
+        // SNAP_SHIFT=once|locked：滑完打开 Shift（locked 是大写锁定）；SNAP_SYMBOLS=1：滑完切到符号层。
+        if let s = env["SNAP_SHIFT"], let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .shift }) {
+            let t = Date()
+            controller.tap(k, now: t)
+            if s == "locked" { controller.tap(k, now: t.addingTimeInterval(0.1)) }
+        }
+        if env["SNAP_SYMBOLS"] != nil, let k = KeyboardLayout.keys(for: controller.layer).first(where: { $0.action == .toggleLayer }) { controller.tap(k) }
         // SNAP_PRESS=字母：最后按住这个键不松开（大屏模式下会弹出放大字母）。
         if let k = env["SNAP_PRESS"] { view.pressForSnapshot(k) }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。
@@ -1316,10 +1326,11 @@ enum Snapshot {
         // SNAP_LIFT=键名：大屏模式下让这个键浮起。SNAP_APPEARANCE=light|dark：指定浅色或深色外观（默认跟系统）。
         if let a = env["SNAP_APPEARANCE"] { view.appearance = NSAppearance(named: a == "light" ? .aqua : .darkAqua) }
         if let k = env["SNAP_LIFT"] { view.liftForSnapshot(k) }
-        print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
+        print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)"
+              + "（\(controller.layer)、Shift \(controller.shift)、\(controller.currentLanguage)）")
         let g = view.glassStyle
         style((g.tint, g.border, g.borderWidth, g.radiusUnits))
-        return view.snapshot(background: background)
+        return layers ? view.layersSnapshot() : view.snapshot(background: background)
     }
 }
 
@@ -1839,7 +1850,8 @@ enum DrawBench {
         view.commitForBench()
         if topBaseMismatch > 0 { stale = max(stale, topBaseMismatch); staleAt = "顶层铺底和整个现画不一样" }
 
-        // 按键底图层去掉了顶栏区域（keysFrame）：生成的底图和整块键盘大小的图逐字节一样。深色、浅色外观，普通、大屏（字号大）、高对比。
+        // 按键底图层去掉了顶栏区域（keysFrame）、挖掉了地球键那块（由 globeLabelView 按语言补上）：拼起来和整块键盘大小的图逐字节一样，
+        // 两种语言的整张底图只在地球键那块不同。深色、浅色外观，普通、大屏（字号大）、高对比。
         var marginInk = 0
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             view.appearance = NSAppearance(named: appearance)
@@ -1848,15 +1860,16 @@ enum DrawBench {
                 o.enabled = mode != "普通"
                 o.highContrast = mode == "高对比"
                 view.bigScreen = o
-                let n = autoreleasepool { view.keysTrimMismatchForBench() }
-                if n > 0 { print("按键底图裁掉顶栏后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
+                if verbose { print("  \(appearance.rawValue)、\(mode)：") }
+                let n = autoreleasepool { view.keysTrimMismatchForBench(verbose: verbose) }
+                if n > 0 { print("按键底图裁掉顶栏、挖掉地球键后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
                 marginInk += n
             }
         }
         view.appearance = nil
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
-        if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏后和整张图不一样" }
+        if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏、挖掉地球键后和整张图不一样" }
 
         // 预画调度和图片缓存的回归检查（缩放时停、收起时按着键、换像素倍数、打开放大字母），见 DrawRegressions。
         let reg = DrawRegressions.run(view: view, clock: clock, controller: controller, takePreviews: {
