@@ -67,6 +67,25 @@ public enum Lexicon {
         try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory, using: loadBigrams(from:))
     }
 
+    /// 把二元组装进解码器。紧凑格式（.bin）边读边装，不生成临时的元组数组；文本照旧读成数组再装。
+    /// 找来源、坏了换下一个、空文件算坏，都和 loadBigrams 一样。
+    public static func installBigrams(named name: String, into decoder: PathDecoder) throws {
+        try installBigrams(named: name, into: decoder, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
+    }
+
+    package static func installBigrams(named name: String, into decoder: PathDecoder, resourceDirectory: URL?, sourceDirectory: URL?) throws {
+        _ = try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) { url -> [Int] in
+            if url.pathExtension == "bin" {
+                let n = try decoder.setPackedBigrams(Data(contentsOf: url))
+                return n > 0 ? [n] : []
+            }
+            let rows = try loadBigrams(from: url)
+            guard !rows.isEmpty else { return [] }
+            decoder.setBigrams(rows)
+            return [rows.count]
+        }
+    }
+
     private static func loadResource<T>(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?,
                                         using load: (URL) throws -> [T]) throws -> [T] {
         let urls = [resourceDirectory?.appendingPathComponent("\(name).bin"),

@@ -39,7 +39,8 @@ func runPerf(jsonPath: String?) throws {
     m["resources_packed_ms"] = packedMs
     let enEntries = try PackedLexicon.unpack(packedEn)
     let enPacked = PathDecoder(entries: enEntries.map { ($0.word, $0.count, $0.hint) }, joiner: " ")
-    enPacked.setBigrams(try PackedBigrams.unpack(packedBi))
+    // App 包里的二元组走 setPackedBigrams（边读边装），这里用同一条路建，和读文本建的比。
+    try enPacked.setPackedBigrams(packedBi)
     let zhPacked = PathDecoder(entries: try PackedLexicon.unpack(packedZh).map { ($0.word, $0.count, $0.hint) }, joiner: "")
     for (w, _, _) in enEntries where en.nextWords(after: w, limit: 8) != enPacked.nextWords(after: w, limit: 8) { mismatch += 1 }
 

@@ -296,6 +296,37 @@ func checkLexiconStartupNotices() {
     }
 }
 
+/// App 启动用的 Lexicon.installBigrams：紧凑格式边读边装进解码器，坏了换包内文本，只有坏文件时报错且不动已装的二元组。
+func checkInstallBigrams() throws {
+    let bin = try temporaryFixture("bigrams-en", "", extension: "bin")
+    let folder = bin.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func decoder() -> PathDecoder {
+        PathDecoder(entries: [("ab", 100, nil), ("hello", 50, nil), ("world", 40, nil)], joiner: " ")
+    }
+    let valid = try PackedBigrams.pack(text: "ab hello\t10\n")
+    try valid.write(to: bin)
+    let d = decoder()
+    try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil)
+    check(d.nextWords(after: "ab") == ["hello"], "installBigrams 读包内 bin")
+
+    var corrupt = valid
+    corrupt[corrupt.count - 1] ^= 0xff
+    try corrupt.write(to: bin)
+    do {
+        try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil)
+        check(false, "installBigrams 只有坏的 bin 时报告资源损坏，实际没报")
+    } catch Lexicon.ResourceError.corrupt(let name, _) {
+        check(name == "bigrams-en", "installBigrams 只有坏的 bin 时报告资源损坏")
+    }
+    check(d.nextWords(after: "ab") == ["hello"], "installBigrams 读坏 bin 失败后已装的二元组不变")
+
+    try Data("ab world\t10\n".utf8).write(to: folder.appendingPathComponent("bigrams-en.txt"))
+    let e = decoder()
+    try Lexicon.installBigrams(named: "bigrams-en", into: e, resourceDirectory: folder, sourceDirectory: nil)
+    check(e.nextWords(after: "ab") == ["world"], "installBigrams 的 bin 坏了回退到包内 txt")
+}
+
 private func temporaryFixture(_ name: String, _ text: String, extension ext: String = "json") throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -779,7 +779,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     private static func loadInputLanguages() throws -> (languages: [Language], pinyinNotice: LexiconStartupNotice?) {
         let en = PathDecoder(entries: try Lexicon.loadEntries(named: "words-en"), joiner: " ")
-        do { en.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
+        do { try Lexicon.installBigrams(named: "bigrams-en", into: en) }
         catch Lexicon.ResourceError.missing { }
         catch { NSLog("SwipeBoard: \(error)") }
         var langs = [Language(label: "EN", kind: .english, recognizer: en)]

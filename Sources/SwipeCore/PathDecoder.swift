@@ -274,12 +274,16 @@ public final class PathDecoder: StrokeRecognizer {
     }
 
     /// 直接从紧凑格式 .bin 载入二元组，不分配 11.5 MiB 的中间 [(String, String, Double)] 数组。
-    public func setPackedBigrams(_ data: Data) throws {
+    /// 返回文件里的二元组条数（含词表里没有的词）。读到一半出错时抛出，已装的二元组保持不变。
+    @discardableResult
+    public func setPackedBigrams(_ data: Data) throws -> Int {
+        var count = 0
         let haveCounts = !unitCounts.isEmpty
         var raw: [(a: Int32, b: Int32, cost: Double)] = []
         try PackedBigrams.unpackIndexed(data, mapVocab: { vocab in
             vocab.map { self.findUnit($0).map(Int32.init) ?? -1 }
         }, consume: { total, next in
+            count = total
             raw.reserveCapacity(total)
             for _ in 0..<total {
                 let (i, j, c) = try next()
@@ -291,9 +295,10 @@ public final class PathDecoder: StrokeRecognizer {
         guard !raw.isEmpty else {
             bigramOffsets = []; bigramTargets = []; bigramCosts = []
             followerOffsets = []; followerIds = []
-            return
+            return count
         }
         buildBigrams(raw)
+        return count
     }
 
     private func buildBigrams(_ raw: [(a: Int32, b: Int32, cost: Double)]) {
@@ -1071,12 +1076,8 @@ extension PathDecoder {
         catch Lexicon.ResourceError.missing { return nil }
         let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
         if withBigrams, name == "words-en" {
-            if let url = Bundle.main.url(forResource: "bigrams-en", withExtension: "bin") {
-                try d.setPackedBigrams(Data(contentsOf: url))
-            } else {
-                do { d.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
-                catch Lexicon.ResourceError.missing { }
-            }
+            do { try Lexicon.installBigrams(named: "bigrams-en", into: d) }
+            catch Lexicon.ResourceError.missing { }
         }
         return d
     }
