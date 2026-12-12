@@ -547,20 +547,7 @@ final class KeyboardView: NSView {
         let scale = keysView.scale
         guard let shown = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: nil),
               let fresh = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: nil) else { return -1 }
-        func blit(_ v: NSView) {
-            guard let c = v.layer?.contents else { return }
-            let img = c as! CGImage
-            let f = v.frame
-            shown.draw(img, in: CGRect(x: f.minX * scale, y: (bounds.height - f.maxY) * scale,
-                                       width: CGFloat(img.width), height: CGFloat(img.height)))
-        }
-        // 和窗口里的层次一样：顶层、按键底图、轨迹、按键小图层、气泡。
-        blit(topView)
-        blit(keysView)
-        PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
-        for t in tilesView.subviews { blit(t) }
-        if !popupView.isHidden { blit(popupView) }
-        if !bubbleView.isHidden { blit(bubbleView) }
+        blitLayers(into: shown, scale: scale)
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawTopBase()
             self.drawCandidates(self.unit * self.fontScale)
@@ -581,6 +568,38 @@ final class KeyboardView: NSView {
             }
         }
         return n
+    }
+
+    /// 各层图层里现在的图按窗口里的层次拼到 shown 上（shown 和整个视图一样大）：顶层、按键底图、轨迹、按键小图层、
+    /// 放大字母、气泡。漏画检查（staleForBench）和截图 SNAP_LAYERS 用。
+    private func blitLayers(into shown: CGContext, scale: CGFloat) {
+        func blit(_ v: NSView) {
+            guard let c = v.layer?.contents else { return }
+            let img = c as! CGImage
+            let f = v.convert(v.bounds, to: self)
+            shown.draw(img, in: CGRect(x: f.minX * scale, y: (bounds.height - f.maxY) * scale,
+                                       width: CGFloat(img.width), height: CGFloat(img.height)))
+        }
+        blit(topView)
+        blit(keysView)
+        PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
+        for t in tilesView.subviews { blit(t) }
+        if !popupView.isHidden { blit(popupView) }
+        if !bubbleView.isHidden { blit(bubbleView) }
+    }
+
+    /// 截图（SNAP_LAYERS）：先像窗口里每帧那样生成各层的图，再按窗口里的层次拼起来（不走 cacheDisplay 现画），
+    /// 下面填截图的底色。比较改动前后图层里实际显示的内容用。
+    func layersSnapshot() -> NSBitmapImageRep? {
+        commitForBench()
+        let scale = keysView.scale
+        guard let ctx = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: nil) else { return nil }
+        PaintView.draw(in: ctx, rect: bounds, scale: scale) { _ in
+            self.theme.snapshotFill.setFill()
+            NSBezierPath(roundedRect: self.bounds, xRadius: self.unit * Self.windowRadiusUnits, yRadius: self.unit * Self.windowRadiusUnits).fill()
+        }
+        blitLayers(into: ctx, scale: scale)
+        return ctx.makeImage().map { NSBitmapImageRep(cgImage: $0) }
     }
 
     /// 收起键盘时：取消正在进行的手势，释放缓存的图和各层正在显示的图（大屏上每张十几 MB）。再显示前调用 prepareToShow。
@@ -1057,6 +1076,8 @@ final class KeyboardView: NSView {
     func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
     /// 截图用：大屏模式下让这个键浮起（光标停在上面的样子）。
     func liftForSnapshot(_ label: String) {
+        // 先按现在的样子同步一次：样子变了（如 SNAP_SHIFT）时 syncKeys 会按指针位置重算光标下的键，盖掉这里设的。
+        syncKeys()
         hoverKey = KeyboardLayout.keys(for: controller.layer).first(where: { $0.label == label })
         syncKeys()
     }

@@ -1264,7 +1264,10 @@ enum Snapshot {
             o.highContrast = env["SNAP_HC"] != nil
             view.bigScreen = o
         }
-        view.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.height(forWidth: w))
+        // SNAP_LAYERS=1：输出各层图层里实际显示的图拼起来的样子（见 layersSnapshot），高度和窗口一样取整。
+        let layers = env["SNAP_LAYERS"] != nil
+        let h = KeyboardView.height(forWidth: w)
+        view.frame = CGRect(x: 0, y: 0, width: w, height: layers ? h.rounded() : h)
         var rng = SeededRandom(seed: 3)
         // 轨迹按时间显示：截图用假时钟，按真人速度滑，只画出最后一截彗星，每次一样。
         view.freezeTrailClockForSnapshot()
@@ -1277,6 +1280,13 @@ enum Snapshot {
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }
         // SNAP_SPACE=1：滑完再点一下空格（看下一个词推荐）。
         if env["SNAP_SPACE"] != nil, let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .space }) { controller.tap(k) }
+        // SNAP_SHIFT=once|locked：滑完打开 Shift（locked 是大写锁定）；SNAP_SYMBOLS=1：滑完切到符号层。
+        if let s = env["SNAP_SHIFT"], let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .shift }) {
+            let t = Date()
+            controller.tap(k, now: t)
+            if s == "locked" { controller.tap(k, now: t.addingTimeInterval(0.1)) }
+        }
+        if env["SNAP_SYMBOLS"] != nil, let k = KeyboardLayout.keys(for: controller.layer).first(where: { $0.action == .toggleLayer }) { controller.tap(k) }
         // SNAP_PRESS=字母：最后按住这个键不松开（大屏模式下会弹出放大字母）。
         if let k = env["SNAP_PRESS"] { view.pressForSnapshot(k) }
         // SNAP_DICTATING=1：画听写中的语音输入按钮。
@@ -1286,10 +1296,11 @@ enum Snapshot {
         // SNAP_LIFT=键名：大屏模式下让这个键浮起。SNAP_APPEARANCE=light|dark：指定浅色或深色外观（默认跟系统）。
         if let a = env["SNAP_APPEARANCE"] { view.appearance = NSAppearance(named: a == "light" ? .aqua : .darkAqua) }
         if let k = env["SNAP_LIFT"] { view.liftForSnapshot(k) }
-        print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
+        print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)"
+              + "（\(controller.layer)、Shift \(controller.shift)、\(controller.currentLanguage)）")
         let g = view.glassStyle
         style((g.tint, g.border, g.borderWidth, g.radiusUnits))
-        return view.snapshot(background: background)
+        return layers ? view.layersSnapshot() : view.snapshot(background: background)
     }
 }
 
