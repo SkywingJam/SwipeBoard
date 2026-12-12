@@ -1460,6 +1460,8 @@ enum DrawBench {
         var recognitions: [(work: () -> [SwipeCandidate], done: ([SwipeCandidate]) -> Void)] = []
         controller.runRecognition = { work, done in recognitions.append((work, done)) }
         let view = KeyboardView(controller: controller)
+        // 这里测重画：实时首选不限频（每次送达都排下一次），换字的次数和以前一样。限频另测（--bench-live-preview）。
+        view.livePreviewThrottle = .off
         controller.onChange = { [weak view] in view?.needsDisplay = true }
         // BENCH_SCALE=2 按 2 倍像素测（配 BENCH_DRAW_WIDTH=530 就是真实窗口里大屏模式键盘的像素），门禁用默认的 1 倍。
         PaintView.fallbackScale = CGFloat(Double(ProcessInfo.processInfo.environment["BENCH_SCALE"] ?? "") ?? 1)
@@ -1917,6 +1919,11 @@ let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--bench-draw"), i + 1 < args.count {
     _ = NSApplication.shared
     exit(DrawBench.run(path: args[i + 1]))
+}
+// `SwipeBoard --bench-live-preview 输出.json`：实时首选限频前后的识别次数、CPU、气泡延迟（见 LivePreviewBench）。
+if let i = args.firstIndex(of: "--bench-live-preview"), i + 1 < args.count {
+    _ = NSApplication.shared
+    exit(LivePreviewBench.run(path: args[i + 1]))
 }
 // `SwipeBoard --check-logic`：App 这一层的无界面逻辑检查（见 AppLogicChecks）。
 if args.contains("--check-logic") {
