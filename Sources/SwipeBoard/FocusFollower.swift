@@ -93,6 +93,7 @@ final class FocusFollower {
     private func readFocused(_ appEl: AXUIElement, pid: pid_t, attempt: Int) {
         queue.async { [weak self] in
             var v: CFTypeRef?
+            AXCount.call("follow.focused", kAXFocusedUIElementAttribute)
             let ok = AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &v) == .success
             let el = ok && v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID() ? (v as! AXUIElement) : nil
             DispatchQueue.main.async {
@@ -118,14 +119,15 @@ final class FocusFollower {
 
     /// 焦点变了：在后台读元素的信息（辅助功能调用可能要等目标 App 几十毫秒，不能卡住键盘），读完回主线程。
     private func focusChanged(_ element: AXUIElement) {
+        AXCount.event("focusChange")
         onAnyChange?()
-        if let last = lastElement, CFEqual(last, element) { return }
+        if let last = lastElement, CFEqual(last, element) { AXCount.event("focusChange.sameElement"); return }
         lastElement = element
         seq += 1
         let mine = seq
         let pid = observedPID
         queue.async { [weak self] in
-            let info = FocusReader.info(of: element)
+            let info = FocusReader.info(of: LiveAXElement(element, site: "follow"))
             DispatchQueue.main.async {
                 guard let self, mine == self.seq, pid == self.observedPID else { return }
                 self.onRead?(info)

@@ -63,10 +63,12 @@ final class FullscreenWatcher {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
         var w: CFTypeRef?
+        AXCount.call("fullscreen", kAXFocusedWindowAttribute)
         let e1 = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w)
         if e1 == .cannotComplete { return nil }
         guard e1 == .success, let w else { return false }
         var v: CFTypeRef?
+        AXCount.call("fullscreen", "AXFullScreen")
         let e2 = AXUIElementCopyAttributeValue(w as! AXUIElement, "AXFullScreen" as CFString, &v)
         if e2 == .cannotComplete { return nil }
         guard e2 == .success else { return false }

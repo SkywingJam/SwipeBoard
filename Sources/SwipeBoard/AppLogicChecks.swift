@@ -9,6 +9,8 @@ import SwipeCore
 /// - 移动键盘中收起（审核 P2）：KeyboardPanel 的拖动状态、松手轮询、移动监听、排队的甩出判断都要清掉，旧回调不起作用。
 /// - 滑动轨迹的彗星尾（TrailChecks.swift）：收尖、时间窗、松手后消失并停掉定时器、按着不动只剩圆头、自交不出空洞。
 /// - 触控板设备恢复（TrackpadChecks.swift，2026-12-03 审查）：设备暂时没进列表、冷启动启动失败、真断开、连续通知、重取时的迟到触点。
+/// - 少发跨进程辅助功能调用（FocusChecks.swift，2026-12-12）：焦点元素批量读、按需读光标，结果和以前的读法一样；
+///   密码框判断键盘隐藏时不读，显示着的每一刻和以前每次都读的结果一样。
 enum AppLogicChecks {
     private static var failures = 0
 
@@ -25,6 +27,7 @@ enum AppLogicChecks {
         checkVisibility()
         checkTrail()
         checkTrackpad()
+        checkFocusReading()
         print(failures == 0 ? "全部通过" : "\(failures) 项失败")
         return failures == 0 ? 0 : 1
     }
