@@ -9,6 +9,7 @@ import SwipeCore
 /// - 移动键盘中收起（审核 P2）：KeyboardPanel 的拖动状态、松手轮询、移动监听、排队的甩出判断都要清掉，旧回调不起作用。
 /// - 滑动轨迹的彗星尾（TrailChecks.swift）：收尖、时间窗、松手后消失并停掉定时器、按着不动只剩圆头、自交不出空洞。
 /// - 触控板设备恢复（TrackpadChecks.swift，2026-12-03 审查）：设备暂时没进列表、冷启动启动失败、真断开、连续通知、重取时的迟到触点。
+/// - 实时首选限频（LivePreviewThrottle，2026-12-12）：停手补算、两次识别的间隔、松手后不再识别、出字不变、关掉实时首选不识别。
 enum AppLogicChecks {
     private static var failures = 0
 
@@ -25,6 +26,7 @@ enum AppLogicChecks {
         checkVisibility()
         checkTrail()
         checkTrackpad()
+        checkLivePreviewThrottle()
         print(failures == 0 ? "全部通过" : "\(failures) 项失败")
         return failures == 0 ? 0 : 1
     }
@@ -249,5 +251,43 @@ enum AppLogicChecks {
         // 已经显示：焦点进入不变，离开才隐藏。
         v = V(); v.userShow()
         check(!v.focusEntered(fullscreenBlocks: false) && v.mode == .shown, "跟着输入框：已经显示时焦点进入不变")
+    }
+
+    // MARK: - 实时首选限频
+
+    /// 用 LivePreviewBench 的虚拟时钟滑几个英文词（每个词马上松手、中途和最后停顿各一遍），比较限频和不限频。
+    private static func checkLivePreviewThrottle() {
+        let langs = AppDelegate.loadLanguages().filter { $0.kind == .english }
+        guard !langs.isEmpty else { check(false, "实时首选限频：读不到英文词表"); return }
+        typealias B = LivePreviewBench
+        let strokes = ["hello", "world", "people"].enumerated().flatMap { i, w in
+            [false, true].compactMap { B.makeStroke(lang: "en", word: w, hold: $0, seed: UInt64(50 + i)) }
+        }
+        let first = B.Rig(languages: langs)
+        let ideals = strokes.map { s -> [String?] in
+            let id = B.ideal(s, controller: first.controller)
+            _ = B.simulate(s, rig: first, throttle: .off, ideal: id)
+            return id
+        }
+        func run(_ t: LivePreviewThrottle, liveTop: Bool = true) -> (results: [B.StrokeResult], text: String) {
+            let rig = B.Rig(languages: langs, liveTop: liveTop)
+            return (zip(strokes, ideals).map { B.simulate($0, rig: rig, throttle: t, ideal: $1) }, rig.sink.text)
+        }
+        let off = run(.off), on = run(.standard), hidden = run(.standard, liveTop: false)
+        let t = LivePreviewThrottle.standard
+        let mismatches = on.results.flatMap(\.settleMismatch)
+        check(mismatches.isEmpty && on.results.flatMap(\.settle).count == strokes.filter(\.hold).count * 2,
+              "实时首选限频：停手后补算，气泡的字和到这一点为止的完整识别一样（\(mismatches.first ?? "6 次停顿都对")）")
+        check(off.results.flatMap(\.settleMismatch).isEmpty, "实时首选不限频：停手后气泡的字同样对")
+        let maxSettle = on.results.flatMap(\.settle).max() ?? .infinity
+        check(maxSettle <= t.settle + 0.05, String(format: "实时首选限频：停住后 %.0f ms 内显示对（上限 %.0f ms + 识别）", maxSettle * 1000, t.settle * 1000))
+        let gaps = on.results.flatMap { zip($0.starts, $0.starts.dropFirst()).map { $1 - $0 } }
+        check(!gaps.isEmpty && gaps.min()! >= t.interval - 0.0002,
+              String(format: "实时首选限频：两次开始识别至少隔 %.0f ms（最短 %.1f ms）", t.interval * 1000, (gaps.min() ?? -1) * 1000))
+        let nOff = off.results.map(\.previews).reduce(0, +), nOn = on.results.map(\.previews).reduce(0, +)
+        check(nOn > 0 && nOn * 2 < nOff, "实时首选限频：识别次数明显减少（\(nOff) → \(nOn)）")
+        check((off.results + on.results).allSatisfy { $0.lateStarts == 0 }, "实时首选：松手后不再开始识别")
+        check(!off.text.isEmpty && on.text == off.text && hidden.text == off.text, "实时首选限频、关掉实时首选：松手出的字不变（\(off.text)）")
+        check(hidden.results.allSatisfy { $0.previews == 0 && $0.changes == 0 }, "关掉实时首选：滑动中不识别、不显示气泡")
     }
 }

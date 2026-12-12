@@ -13,7 +13,8 @@ final class KeyboardView: NSView {
     private var downUnit: CGPoint?
     private var swipeUnits: [CGPoint] = []
     private var swipeTimes: [Double] = []
-    private var downTime = Date()
+    /// 按下的时刻（liveClock 的时间，秒）。swipeTimes 是之后每个点距它的毫秒数。
+    private var downTime: CFTimeInterval = 0
 
     /// 滑过多远（键宽）算滑动而不是点击。
     private let swipeThreshold: CGFloat = 0.6
@@ -1622,7 +1623,20 @@ final class KeyboardView: NSView {
     private var strokeSerial = 0
     private var previewedCount = 0
 
-    /// 滑动中：上一次预览算完了、轨迹又长了，就再算一次。
+    /// 实时首选的限频（见 LivePreviewThrottle）。测速换成别的。
+    var livePreviewThrottle = LivePreviewThrottle.current
+    /// 限频用的时钟和定时器，也给轨迹点记时间（swipeTimes）。窗口里是系统时钟，测速换成虚拟时钟。
+    var liveClock = PrewarmClock()
+    /// 上一次实时首选开始算的时刻、算到的最后一个点（键盘坐标）；这一笔还没算过时是 nil。
+    private var previewStartedAt: CFTimeInterval = 0
+    private var previewedPoint: CGPoint?
+    /// 最后一次收到移动的时刻。
+    private var lastMoveAt: CFTimeInterval = 0
+    /// 排着的补算定时器：哪一笔、到点的时刻（同一笔只留最早的一个）。
+    private var previewCheck: (serial: Int, at: CFTimeInterval)?
+
+    /// 滑动中：上一次预览算完了、轨迹又长了，就再算一次。限频打开时还要满足 LivePreviewThrottle 的条件，
+    /// 不满足就排一个定时器到点再看（停手不动时最后的位置照样补算）。
     private func updateLivePreview() {
         guard bigScreen.liveTopOn, isSwiping, !previewBusy, swipeUnits.count > previewedCount, swipeUnits.count >= 3 else { return }
         // 上一笔还在识别（Shift、上一个词都还没更新）：等它出字后再算，免得预览和松手的结果不一样。
@@ -1631,18 +1645,44 @@ final class KeyboardView: NSView {
             controller.whenIdle { [weak self] in if self?.strokeSerial == serial { self?.updateLivePreview() } }
             return
         }
+        let now = liveClock.now()
+        if let last = previewedPoint, let cur = swipeUnits.last {
+            let wait = livePreviewThrottle.wait(now: now, startedAt: previewStartedAt, lastMoveAt: lastMoveAt,
+                                                moved: cur.distance(to: last))
+            if wait > 0 { schedulePreviewCheck(at: now + wait); return }
+        }
         previewBusy = true
         previewedCount = swipeUnits.count
+        previewedPoint = swipeUnits.last
+        previewStartedAt = now
         let serial = strokeSerial
         runPreview(controller.previewWork(swipeUnits, times: swipeTimes)) { [weak self] r in
             guard let self else { return }
             self.previewBusy = false
             // 迟到的结果（已经松手、开始了下一笔，或关掉了实时首选）不显示；下一笔还没算过的话补一次。
             guard serial == self.strokeSerial, self.isSwiping, self.bigScreen.liveTopOn else { self.updateLivePreview(); return }
-            let text = r.map { $0.hint.map { h in h.split(separator: "/").first.map(String.init) ?? h } ?? $0.text }
-            self.setBubble(text, anchor: self.trail.last ?? self.bubbleAnchor)
+            self.setBubble(Self.bubbleText(for: r), anchor: self.trail.last ?? self.bubbleAnchor)
             self.updateLivePreview()
         }
+    }
+
+    /// 限频没到点：排一个定时器到 at 再看一次。已经排了更早或同一时刻的就不再排。
+    private func schedulePreviewCheck(at t: CFTimeInterval) {
+        let serial = strokeSerial
+        if let p = previewCheck, p.serial == serial, p.at <= t + 1e-6 { return }
+        previewCheck = (serial, t)
+        liveClock.after(max(0, t - liveClock.now())) { [weak self] in
+            guard let self else { return }
+            if let p = self.previewCheck, p.serial == serial, p.at == t { self.previewCheck = nil }
+            // 已经松手或开始了下一笔：不算（下一笔有自己的定时器）。
+            guard serial == self.strokeSerial else { return }
+            self.updateLivePreview()
+        }
+    }
+
+    /// 识别结果在气泡里显示的字：中文有提示（拼音对应的汉字，几个用 / 分开）时显示第一个。
+    static func bubbleText(for r: (text: String, hint: String?)?) -> String? {
+        r.map { $0.hint.map { h in h.split(separator: "/").first.map(String.init) ?? h } ?? $0.text }
     }
 
     private func drawHandles(_ u: CGFloat) {
@@ -1969,11 +2009,13 @@ final class KeyboardView: NSView {
         deleteCount = 0
         cursorAnchorX = up.x
         swipeUnits = [up]
-        downTime = Date()
+        downTime = liveClock.now()
+        lastMoveAt = downTime
         swipeTimes = [0]
         pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         strokeSerial += 1
         previewedCount = 0
+        previewedPoint = nil
         setBubble(nil)
         updateHover(at: p)
         needsDisplay = true
@@ -2018,7 +2060,8 @@ final class KeyboardView: NSView {
         guard let start = downUnit else { return }
         let up = toUnit(p)
         swipeUnits.append(up)
-        swipeTimes.append(Date().timeIntervalSince(downTime) * 1000)
+        lastMoveAt = liveClock.now()
+        swipeTimes.append((lastMoveAt - downTime) * 1000)
         trailView.add(p)
         if !isSwiping, controller.layer == .letters, pressedKey?.isLetter == true,
            up.distance(to: start) > swipeThreshold {
@@ -2149,6 +2192,8 @@ final class KeyboardView: NSView {
 
     /// 测速用：气泡里现在的字。
     var bubbleTextForBench: String? { bubbleText }
+    /// 测速用：最近一次开始的实时首选算到第几个点（--bench-live-preview 查停手后最后的位置算了没有）。
+    var previewedCountForBench: Int { previewedCount }
 
     /// 测速用：鼠标（没按下）移到键盘坐标 p（大屏模式的浮起）。
     func hoverForBench(unit p: CGPoint) { updateHover(at: unitToView(p)) }
@@ -2404,4 +2449,46 @@ struct ImageCache {
 
 private extension Key {
     var isChar: Bool { if case .char = action { return true } else { return false } }
+}
+
+/// 实时首选（大屏模式滑动中的气泡）多久识别一次。不限频时算完一次立刻排下一次，滑动中后台一直占着一个核，
+/// 而气泡的字绝大多数时候不变（见 --bench-live-preview）。限频后：离上次开始至少隔 interval，
+/// 并且指针离上次算到的位置移动了 distance 才再算；停住不动 interval 之后（或离上次开始已经 4 个 interval）
+/// 不看移动距离，最后的位置照样补算，气泡最终的字和不限频时一样。松手的完整识别不受影响。
+/// 调试：`-livePreviewInterval 毫秒`、`-livePreviewDistance 键宽`（启动参数或 defaults），interval 为 0 时不限频。
+struct LivePreviewThrottle: Equatable {
+    /// 两次开始之间至少隔多久（秒）。0：不限频。
+    var interval: Double
+    /// 离上次算到的位置至少移动多远（键宽）。
+    var distance: CGFloat
+
+    static let standard = LivePreviewThrottle(interval: 0.033, distance: 0.15)
+    static let off = LivePreviewThrottle(interval: 0, distance: 0)
+
+    /// 停住多久算“停手”（之后不看移动距离）。
+    var settle: Double { interval }
+    /// 一直在慢慢挪（没停住也没挪够 distance）时，最多隔多久也算一次。
+    var maxGap: Double { interval * 4 }
+
+    /// 设置里的值（默认 standard）：`livePreviewInterval` 毫秒、`livePreviewDistance` 键宽。
+    static let current: LivePreviewThrottle = {
+        let d = UserDefaults.standard
+        var t = standard
+        if d.object(forKey: "livePreviewInterval") != nil { t.interval = max(0, d.double(forKey: "livePreviewInterval")) / 1000 }
+        if d.object(forKey: "livePreviewDistance") != nil { t.distance = max(0, CGFloat(d.double(forKey: "livePreviewDistance"))) }
+        return t
+    }()
+
+    /// 还要等多少秒才该再算（0：现在就算）。startedAt 是上次开始的时刻，moved 是指针离上次算到的位置多远。
+    /// 差不到 0.1 ms 算到点：定时器按算出的时刻触发，再减一次可能因为浮点误差还差一点点，不放宽会一直重排。
+    func wait(now: CFTimeInterval, startedAt: CFTimeInterval, lastMoveAt: CFTimeInterval, moved: CGFloat) -> Double {
+        guard interval > 0 else { return 0 }
+        let slack = 0.0001
+        let since = now - startedAt
+        if since < interval - slack { return interval - since }
+        if moved >= distance { return 0 }
+        let still = now - lastMoveAt
+        if still >= settle - slack || since >= maxGap - slack { return 0 }
+        return min(settle - still, maxGap - since)
+    }
 }
