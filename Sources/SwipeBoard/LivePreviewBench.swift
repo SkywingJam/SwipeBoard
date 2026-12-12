@@ -288,6 +288,10 @@ enum LivePreviewBench {
                 }
             }
         }
+        // 词表按当前目录读（要在仓库根目录跑）：某种语言一笔都没有时报错，免得 0 笔也输出“都对”。
+        for lang in langCodes where !strokes.contains(where: { $0.lang == lang }) {
+            print("\(lang) 没有轨迹：读不到 perf/synthetic-words-\(lang).txt（要在仓库根目录运行）"); return 1
+        }
         print("\(strokes.count) 笔（\(langCodes.joined(separator: "、"))，每词 A 马上松手、B 停顿），\(rounds) 轮 × \(cfgs.map(\.label))")
 
         // 第一遍：算理想的字（每笔开始前的键盘状态和之后每轮一样），同时预热。
