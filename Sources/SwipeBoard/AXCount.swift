@@ -11,11 +11,11 @@ enum AXCount {
     private static let lock = NSLock()
     private static var counts: [String: Int] = [:]
 
-    static func call(_ site: String, _ what: String) { add("ax.\(site).\(what)") }
-    static func event(_ name: String) { add("event.\(name)") }
+    // 先判断开关再拼键：关着时不做字符串处理。
+    static func call(_ site: String, _ what: String) { if enabled { add("ax.\(site).\(what)") } }
+    static func event(_ name: String) { if enabled { add("event.\(name)") } }
 
     private static func add(_ key: String) {
-        guard enabled else { return }
         lock.lock(); counts[key, default: 0] += 1; lock.unlock()
     }
 
