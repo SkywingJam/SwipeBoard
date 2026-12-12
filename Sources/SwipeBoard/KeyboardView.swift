@@ -432,7 +432,7 @@ final class KeyboardView: NSView {
         func sum<K>(_ d: [K: CGImage]) -> Int { d.values.reduce(0) { $0 + ImageCache.bytes(of: $1) } }
         let keys = sum(keysCache), topBase = sum(topBaseCache)
         let total = keys + tileCache.bytes + popupCache.bytes + topBase + sum(topCache) + (clearedTop.map { ImageCache.bytes(of: $0.image) } ?? 0)
-            + sum(keyBaseCache)
+            + sum(keyBaseCache) + sum(liftBaseCache) + sum(popupBaseCache)
         return (keys, tileCache.bytes, popupCache.bytes, topBase,
                 PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count, total)
     }
@@ -636,6 +636,8 @@ final class KeyboardView: NSView {
         clearedTop = nil
         symbolCache = [:]
         keyBaseCache = [:]
+        liftBaseCache = [:]
+        popupBaseCache = [:]
     }
 
     /// SF Symbol 图标按名字、大小、颜色缓存：每次现做一个要 1–2 ms。
@@ -1053,6 +1055,11 @@ final class KeyboardView: NSView {
     var trailViewForCheck: TrailView { trailView }
     /// 截图用：当作指针停在某个按钮上（hide、grip、undo、mic）。
     func setHoverForSnapshot(_ name: String) { hoverButton = TopButton(rawValue: name) }
+    /// 截图用：大屏模式下让这个键浮起（光标停在上面的样子）。
+    func liftForSnapshot(_ label: String) {
+        hoverKey = KeyboardLayout.keys(for: controller.layer).first(where: { $0.label == label })
+        syncKeys()
+    }
     /// 角上两个按钮的悬停效果：不画底色，只把图标调亮（2026-11-28 用户定：角上的底色和窗口圆角对不齐）。
     /// 深色主题是纯白，浅色主题是纯黑（按键文字色去掉透明度）。
     private var hoverIcon: NSColor { theme.keyText.withAlphaComponent(1) }
@@ -1230,20 +1237,10 @@ final class KeyboardView: NSView {
             let deleting = state.deleteCount != nil
             let pressed = state.pressed
             if state.lifted {
-                // 浮起（tvOS 焦点效果）：放大、不透明、带投影；按下时再描一圈边。
+                // 浮起（tvOS 焦点效果）：放大、不透明、带投影；底子和投影按尺寸缓存，免去每次现算 40px 级高斯模糊。
                 let lr = liftRect(key)
                 let lradius = u * 0.2
-                NSGraphicsContext.saveGraphicsState()
-                // 方案 B：0 0.12u 0.35u rgba(0,0,0,.55)；深色键盘上看不太出来，加深一些。
-                // 用 CGContext 的投影并乘上像素比例（NSShadow 的偏移和模糊不随 2 倍像素放大，只有一半）。
-                if let ctx = NSGraphicsContext.current?.cgContext {
-                    let s = ctx.ctm.a.magnitude
-                    ctx.setShadow(offset: CGSize(width: 0, height: -u * 0.16 * s), blur: u * 0.32 * s,
-                                  color: NSColor(white: 0, alpha: 0.75).cgColor)
-                }
-                t.liftFill.setFill()
-                NSBezierPath(roundedRect: lr, xRadius: lradius, yRadius: lradius).fill()
-                NSGraphicsContext.restoreGraphicsState()
+                drawLiftBase(in: lr, radius: lradius, u: u)
                 drawLabel(for: key, in: lr, u: u * Self.liftScale * fontScale, look: look, tile: nil, color: t.liftText, weight: .semibold)
                 if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
                 return
@@ -1279,6 +1276,91 @@ final class KeyboardView: NSView {
     /// 键的底子（投影、底色、外框、顶部亮边）按尺寸和颜色画一次存成小图，之后每个键只贴图：
     /// 每个键都现画这几层，整块重画要 15–22 ms（2026-11-29 测），贴图约 6 ms。
     private var keyBaseCache: [String: CGImage] = [:]
+    /// 浮起键和弹出放大字母的“底子+投影”同样按尺寸缓存：所有字母键共用同一张底图，现画单个浮起键/放大字母从 5–8 ms 降到 ~0.2 ms。
+    private var liftBaseCache: [String: CGImage] = [:]
+    private var popupBaseCache: [String: CGImage] = [:]
+
+    private func drawLiftBase(in lr: CGRect, radius: CGFloat, u: CGFloat) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let scale = ctx.ctm.a.magnitude
+        let m = (u * 0.45).rounded(.up)
+        let dy = (u * 0.16).rounded(.up)
+        let size = CGSize(width: lr.width + 2 * m, height: lr.height + 2 * m + dy)
+        let id = "\(Int(lr.width * 100))x\(Int(lr.height * 100))|\(Int(u * 100))|\(scale)|\(theme.name)"
+        let img: CGImage
+        if let c = liftBaseCache[id] {
+            img = c
+        } else {
+            guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
+            PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
+                NSGraphicsContext.saveGraphicsState()
+                if let c2 = NSGraphicsContext.current?.cgContext {
+                    c2.setShadow(offset: CGSize(width: 0, height: -u * 0.16 * scale), blur: u * 0.32 * scale,
+                                 color: NSColor(white: 0, alpha: 0.75).cgColor)
+                }
+                self.theme.liftFill.setFill()
+                NSBezierPath(roundedRect: CGRect(x: m, y: m, width: lr.width, height: lr.height), xRadius: radius, yRadius: radius).fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            guard let made = bctx.makeImage() else { return }
+            liftBaseCache[id] = made
+            img = made
+        }
+        let d = CGRect(x: lr.minX - m, y: lr.minY - m, width: size.width, height: size.height)
+        let dst = CGRect(x: (d.minX * scale).rounded() / scale, y: (d.minY * scale).rounded() / scale,
+                         width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
+        ctx.saveGState()
+        ctx.translateBy(x: dst.minX, y: dst.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .none
+        ctx.draw(img, in: CGRect(origin: .zero, size: dst.size))
+        ctx.restoreGState()
+    }
+
+    private func drawPopupBase(in head: CGRect, radius: CGFloat, u: CGFloat) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let scale = ctx.ctm.a.magnitude
+        let m = (u * 0.32).rounded(.up)
+        let dy = (u * 0.1).rounded(.up)
+        let size = CGSize(width: head.width + 2 * m, height: head.height + 2 * m + dy)
+        let id = "\(Int(head.width * 100))x\(Int(head.height * 100))|\(Int(u * 100))|\(scale)|\(theme.name)"
+        let img: CGImage
+        if let c = popupBaseCache[id] {
+            img = c
+        } else {
+            guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
+            PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
+                let r = CGRect(x: m, y: m, width: head.width, height: head.height)
+                let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+                NSGraphicsContext.saveGraphicsState()
+                if let c2 = NSGraphicsContext.current?.cgContext {
+                    c2.setShadow(offset: CGSize(width: 0, height: -u * 0.08 * scale), blur: u * 0.3 * scale,
+                                 color: NSColor(white: 0, alpha: 0.45).cgColor)
+                }
+                self.theme.popupFill.setFill()
+                path.fill()
+                NSGraphicsContext.restoreGraphicsState()
+                if let border = self.theme.popupBorder {
+                    let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+                    b.lineWidth = 1
+                    border.setStroke()
+                    b.stroke()
+                }
+            }
+            guard let made = bctx.makeImage() else { return }
+            popupBaseCache[id] = made
+            img = made
+        }
+        let d = CGRect(x: head.minX - m, y: head.minY - m, width: size.width, height: size.height)
+        let dst = CGRect(x: (d.minX * scale).rounded() / scale, y: (d.minY * scale).rounded() / scale,
+                         width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
+        ctx.saveGState()
+        ctx.translateBy(x: dst.minX, y: dst.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .none
+        ctx.draw(img, in: CGRect(origin: .zero, size: dst.size))
+        ctx.restoreGState()
+    }
     /// 键的投影最多伸出键几 pt（画键底子时剪在这个范围里）。
     static let keyShadowMargin: CGFloat = 3
 
@@ -1436,23 +1518,7 @@ final class KeyboardView: NSView {
         guard case .char(let c) = key.action else { return }
         let head = popupHead(for: key)
         let radius = unit * 0.3
-        let path = NSBezierPath(roundedRect: head, xRadius: radius, yRadius: radius)
-        NSGraphicsContext.saveGraphicsState()
-        // 柔和的投影，按像素比例放大（NSShadow 的偏移和模糊不随 2 倍像素放大）。
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            let s = ctx.ctm.a.magnitude
-            ctx.setShadow(offset: CGSize(width: 0, height: -unit * 0.08 * s), blur: unit * 0.3 * s,
-                          color: NSColor(white: 0, alpha: 0.45).cgColor)
-        }
-        theme.popupFill.setFill()
-        path.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        if let border = theme.popupBorder {
-            let b = NSBezierPath(roundedRect: head.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
-            b.lineWidth = 1
-            border.setStroke()
-            b.stroke()
-        }
+        drawPopupBase(in: head, radius: radius, u: unit)
         let text = look.shift != .off ? String(c).uppercased() : String(c)
         let font = NSFont.systemFont(ofSize: unit * 0.82 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular)
         let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: theme.popupText])

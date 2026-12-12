@@ -30,41 +30,19 @@ extension StrokeRecognizer {
 }
 
 /// 按顺序对齐键位的解码器，一笔可以是一个或几个单元（英文单词、拼音词）。
-///
-/// 做法：
-/// 1. 轨迹按弧长重采样成 N 个点。
-/// 2. 一串键 k1…km 的代价 = 每个键离它对齐到的轨迹点的距离，加上轨迹各段离对应键间连线的距离。
-///    第一个键对齐到起点，最后一个键对齐到终点，中间单调向前；用动态规划求最小值。
-///    相邻两键之间的那段轨迹代价可以写成前缀和之差，所以每加一个键只要 O(N)。
-/// 3. 在词表前缀树上做束搜索：每走一个字母就加一个键；走到词尾时可以接着从树根走下一个词，
-///    这样一笔就能打出 “what is”、“wo de”。
-/// 4. 总分 = 对齐代价 + 语言模型代价（−log 词频）+ 每多一个词的固定代价。
 public final class PathDecoder: StrokeRecognizer {
     public struct Params {
-        /// 每个键对齐点的距离权重（单位：键宽²）。
         public var keyWeight: Double = 1.0
-        /// 轨迹偏离键间连线的权重（按点平均）。
         public var lineWeight: Double = 2.0
-        /// 轨迹在两键之间往回走的距离的权重。防止来回折返的轨迹被当成一条直线。
         public var backWeight: Double = 2.0
-        /// 词频权重。
         public var freqWeight: Double = 0.35
-        /// 每多一个词的代价。
         public var wordPenalty: Double = 0.1875
-        /// 起点离第一个键超过这个距离就不考虑这个键。
         public var startRadius: CGFloat = 1.6
         public var beamWidth: Int = 600
-        /// 一笔里有多个单元时，每个单元都必须在词表前这么多名内，避免拼出罕见缩写（如 “weather rr”）。
-        /// 只有一个单元时不限。
         public var phraseVocab: Int = 5000
         public var maxUnits: Int = 3
-        /// 明显停顿附近没有这个候选的字母时的扣分权重（0 表示不用停顿）。
-        /// 默认关闭：2026-11-28 在 105 笔真人采样上试过 1–16，没有提升，4 以上反而让中文变差（见 docs/status.md）。
         public var pauseWeight: Double = 0
-        /// 停顿离候选最近的字母超过这个距离（键宽）才扣分。
         public var pauseSlack: CGFloat = 0.6
-        /// 每个键宽的轨迹取多少个采样点。轨迹长时点数跟着变多，来回折返多的词（如 shujuji）不会被抹平。
-        /// 0 表示不论长短都取 minSamples 个（旧做法）。
         public var samplesPerKey: Double = 4
         public var minSamples: Int = 32
         public var maxSamples: Int = 96
@@ -73,34 +51,57 @@ public final class PathDecoder: StrokeRecognizer {
 
     public var params = Params()
     static let sampleCount = 32
-    /// 上一笔的首选也可能认错。第一单元把二元组代价与一元词频混合。
     private static let previousStrokeContextWeight = 0.65
     private static let minPairConfirmations = 2
     private static let pairContextWeight = 0.65
     private static let pairPredictionBoost = 0.015
 
-    /// 前缀树。children 按 a–z 存 26 个子节点下标，-1 表示没有。
-    private var children: [Int32] = []
+    // MARK: - 压缩前缀树 (CSR)
+    // 每个节点：childMasks[node] 的第 l 位表示是否存在字母 l 的边；
+    // 子节点按 a–z 顺序紧凑存放在 packedChildren[childBase[node]..]。
     private var childMasks: [UInt32] = []
+    private var childBase: [Int32] = []
+    private var packedChildren: [Int32] = []
     private var unitAt: [Int32] = []
-    private var units: [(text: String, cost: Double, hint: String?)] = []
+
+    // MARK: - 紧凑词表存储（扁平 UTF-8 字节池，避免 11 万个独立 String 堆分配）
+    private var unitCosts: [Double] = []
     private var unitCounts: [Double] = []
-    private var unitIndex: [String: Int] = [:]
-    /// 二元组：键 = 前一单元 << 32 | 后一单元，值 = −log P(后 | 前)。
-    private var bigramCost: [Int64: Double] = [:]
-    /// 没有二元组时退回单词词频，再乘这个系数（“stupid backoff”）。
+    private var textBytes: [UInt8] = []
+    private var textOffsets: [Int32] = []
+    private var hintBytes: [UInt8] = []
+    private var hintOffsets: [Int32] = [] // offset[i] == offset[i+1] 表示无 hint（或空）
+    private var hasHints = false
+
+    // MARK: - 紧凑二元组与下一词推荐 (CSR)
+    private var bigramOffsets: [Int32] = []
+    private var bigramTargets: [Int32] = []
+    private var bigramCosts: [Double] = []
     public var backoff: Double = 0.4
-    public var hasBigrams: Bool { !bigramCost.isEmpty }
-    /// 每个词后面最常接的几个词（按 P(后 | 前) 从高到低），下一个词推荐用。
-    private var followers: [Int: [Int]] = [:]
+    public var hasBigrams: Bool { !bigramTargets.isEmpty }
+    private var followerOffsets: [Int32] = []
+    private var followerIds: [Int32] = []
+
     private let joiner: String
     private let keyCenters: [CGPoint]
 
-    public var unitCount: Int { units.count }
+    // 个人词库编译结果缓存：同一个 UserLexicon 对象、revision 没变时复用。
+    // 用弱引用比对象本身，不用 ObjectIdentifier：旧词库释放后新词库可能落在同一地址、revision 也从 1 开始。
+    private struct LearnedCacheEntry {
+        weak var lexicon: UserLexicon?
+        let revision: UInt64
+        let compiled: CompiledLearned
+    }
+    private let learnedLock = NSLock()
+    private var cachedLearned: LearnedCacheEntry?
 
-    /// - Parameters:
-    ///   - entries: (单元, 词频, 提示)。单元只含 a–z。
-    ///   - joiner: 多个单元输出时的连接符，英文用空格，拼音用空串。
+    public var unitCount: Int { unitCosts.count }
+
+    /// 判断某个单元是否在词表前 limit 名内（给 DailyRecorder 复用，避免重复读盘和建 4 万词 Set）。
+    public func isTopWord(_ word: String, limit: Int) -> Bool {
+        findUnit(word).map { $0 < limit } ?? false
+    }
+
     public init(entries: [(String, Double, String?)], joiner: String,
                 keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
         self.joiner = joiner
@@ -110,44 +111,263 @@ public final class PathDecoder: StrokeRecognizer {
             if let a = c.asciiValue, a >= 97, a < 123 { centers[Int(a) - 97] = p }
         }
         self.keyCenters = centers
+
         let total = entries.reduce(0) { $0 + $1.1 }
-        newNode()
+
+        // 用轻量孩子链表构树（每个节点仅 ~9 字节，避免 16 MiB 稠密数组峰值），再一次扫描压成 CSR。
+        var firstChild: [Int32] = [-1]
+        var nextSibling: [Int32] = [-1]
+        var edgeLetter: [UInt8] = [0]
+        var masks: [UInt32] = [0]
+        var tempUnitAt: [Int32] = [-1]
+
+        let estNodes = max(64, entries.count * 2)
+        firstChild.reserveCapacity(estNodes)
+        nextSibling.reserveCapacity(estNodes)
+        edgeLetter.reserveCapacity(estNodes)
+        masks.reserveCapacity(estNodes)
+        tempUnitAt.reserveCapacity(estNodes)
+
+        unitCosts.reserveCapacity(entries.count)
+        if !joiner.isEmpty { unitCounts.reserveCapacity(entries.count) }
+        textOffsets.reserveCapacity(entries.count + 1)
+        textOffsets.append(0)
+        textBytes.reserveCapacity(entries.count * 7)
+
+        var anyHint = false
+        for e in entries where e.2 != nil { anyHint = true; break }
+        hasHints = anyHint
+        if anyHint {
+            hintOffsets.reserveCapacity(entries.count + 1)
+            hintOffsets.append(0)
+            hintBytes.reserveCapacity(entries.count * 12)
+        }
+
         for (text, count, hint) in entries {
-            let letters = text.utf8.map { Int($0) - 97 }
-            guard !letters.isEmpty, letters.allSatisfy({ $0 >= 0 && $0 < 26 }) else { continue }
-            var node = 0
-            for l in letters {
-                let idx = node * 26 + l
-                if children[idx] < 0 {
-                    let n = newNode()
-                    children[idx] = Int32(n)
-                    childMasks[node] |= 1 << l
-                }
-                node = Int(children[idx])
+            let utf8 = text.utf8
+            guard !utf8.isEmpty else { continue }
+            var valid = true
+            for b in utf8 {
+                if b < 97 || b >= 123 { valid = false; break }
             }
-            guard unitAt[node] < 0 else { continue }
-            unitAt[node] = Int32(units.count)
-            unitIndex[text] = units.count
-            unitCounts.append(count)
-            units.append((text, -log(count / total), hint))
+            guard valid else { continue }
+            var node = 0
+            for b in utf8 {
+                let l = b &- 97
+                let bit: UInt32 = 1 << l
+                if masks[node] & bit != 0 {
+                    var c = Int(firstChild[node])
+                    while edgeLetter[c] != l { c = Int(nextSibling[c]) }
+                    node = c
+                } else {
+                    let n = firstChild.count
+                    firstChild.append(-1)
+                    nextSibling.append(firstChild[node])
+                    edgeLetter.append(l)
+                    masks.append(0)
+                    tempUnitAt.append(-1)
+                    firstChild[node] = Int32(n)
+                    masks[node] |= bit
+                    node = n
+                }
+            }
+            guard tempUnitAt[node] < 0 else { continue }
+            let uid = unitCosts.count
+            tempUnitAt[node] = Int32(uid)
+            unitCosts.append(-log(count / total))
+            if !joiner.isEmpty { unitCounts.append(count) }
+            textBytes.append(contentsOf: utf8)
+            textOffsets.append(Int32(textBytes.count))
+            if anyHint {
+                if let h = hint { hintBytes.append(contentsOf: h.utf8) }
+                hintOffsets.append(Int32(hintBytes.count))
+            }
         }
+
+        // 压成 CSR：每个节点的子节点按 a–z 升序连续存放。
+        let nodeCount = firstChild.count
+        var base = [Int32](repeating: 0, count: nodeCount)
+        var packed = [Int32](repeating: 0, count: max(0, nodeCount - 1))
+        var cursor = 0
+        var tmpChildren = [Int32](repeating: 0, count: 26)
+        for node in 0..<nodeCount {
+            base[node] = Int32(cursor)
+            var m = masks[node]
+            if m == 0 { continue }
+            var c = Int(firstChild[node])
+            while c >= 0 {
+                tmpChildren[Int(edgeLetter[c])] = Int32(c)
+                c = Int(nextSibling[c])
+            }
+            while m != 0 {
+                let l = m.trailingZeroBitCount
+                m &= m &- 1
+                packed[cursor] = tmpChildren[l]
+                cursor += 1
+            }
+        }
+        childMasks = masks
+        childBase = base
+        packedChildren = packed
+        unitAt = tempUnitAt
     }
 
-    /// 载入二元组（前一个词、后一个词、次数）。计数要和词表的词频来自同一份语料。
+    @inline(__always)
+    private func baseChild(of node: Int, letter l: Int) -> Int {
+        guard node < childMasks.count else { return -1 }
+        let m = childMasks[node]
+        let bit: UInt32 = 1 << l
+        guard m & bit != 0 else { return -1 }
+        let offset = (m & (bit &- 1)).nonzeroBitCount
+        return Int(packedChildren[Int(childBase[node]) + offset])
+    }
+
+    /// 通过前缀树查找词的编号（替代原 unitIndex: [String: Int]，省 ~8–10 MiB 内存）。
+    @inline(__always)
+    private func findUnit(_ word: String) -> Int? {
+        var node = 0
+        let utf8 = word.utf8
+        guard !utf8.isEmpty else { return nil }
+        for b in utf8 {
+            if b < 97 || b >= 123 { return nil }
+            let l = Int(b &- 97)
+            let m = childMasks[node]
+            let bit: UInt32 = 1 << l
+            guard m & bit != 0 else { return nil }
+            let offset = (m & (bit &- 1)).nonzeroBitCount
+            node = Int(packedChildren[Int(childBase[node]) + offset])
+        }
+        let u = Int(unitAt[node])
+        return u >= 0 ? u : nil
+    }
+
+    @inline(__always)
+    private func unitText(_ id: Int) -> String {
+        let s = Int(textOffsets[id]), e = Int(textOffsets[id + 1])
+        return String(decoding: textBytes[s..<e], as: UTF8.self)
+    }
+
+    @inline(__always)
+    private func unitHint(_ id: Int) -> String? {
+        guard hasHints else { return nil }
+        let s = Int(hintOffsets[id]), e = Int(hintOffsets[id + 1])
+        guard e > s else { return nil }
+        return String(decoding: hintBytes[s..<e], as: UTF8.self)
+    }
+
     public func setBigrams(_ pairs: [(String, String, Double)]) {
-        var map: [Int64: Double] = [:]
+        let uCount = unitCosts.count
+        var raw: [(a: Int32, b: Int32, cost: Double)] = []
+        raw.reserveCapacity(pairs.count)
+        let haveCounts = !unitCounts.isEmpty
         for (a, b, c) in pairs {
-            guard let i = unitIndex[a], let j = unitIndex[b], unitCounts[i] > 0 else { continue }
+            guard let i = findUnit(a), let j = findUnit(b), haveCounts, unitCounts[i] > 0 else { continue }
             let p = min(1, c / unitCounts[i])
-            map[Int64(i) << 32 | Int64(j)] = -log(p)
+            raw.append((Int32(i), Int32(j), -log(p)))
         }
-        bigramCost = map
-        var lists: [Int: [(Int, Double)]] = [:]
-        for (key, cost) in map { lists[Int(key >> 32), default: []].append((Int(key & 0xffff_ffff), cost)) }
-        followers = lists.mapValues { l in l.sorted { $0.1 < $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }.prefix(8).map(\.0) }
+        guard !raw.isEmpty else {
+            bigramOffsets = []; bigramTargets = []; bigramCosts = []
+            followerOffsets = []; followerIds = []
+            return
+        }
+        buildBigrams(raw)
     }
 
-    /// 下一个词推荐：word 后面最常接的词（最多 limit 个）。没有这个词或没有二元组数据时为空。
+    /// 直接从紧凑格式 .bin 载入二元组，不分配 11.5 MiB 的中间 [(String, String, Double)] 数组。
+    public func setPackedBigrams(_ data: Data) throws {
+        let haveCounts = !unitCounts.isEmpty
+        var raw: [(a: Int32, b: Int32, cost: Double)] = []
+        try PackedBigrams.unpackIndexed(data, mapVocab: { vocab in
+            vocab.map { self.findUnit($0).map(Int32.init) ?? -1 }
+        }, consume: { total, next in
+            raw.reserveCapacity(total)
+            for _ in 0..<total {
+                let (i, j, c) = try next()
+                guard i >= 0, j >= 0, haveCounts, unitCounts[Int(i)] > 0 else { continue }
+                let p = min(1, c / unitCounts[Int(i)])
+                raw.append((i, j, -log(p)))
+            }
+        })
+        guard !raw.isEmpty else {
+            bigramOffsets = []; bigramTargets = []; bigramCosts = []
+            followerOffsets = []; followerIds = []
+            return
+        }
+        buildBigrams(raw)
+    }
+
+    private func buildBigrams(_ raw: [(a: Int32, b: Int32, cost: Double)]) {
+        let uCount = unitCosts.count
+        // 按 (a, b) 排序；若存在重复词对则保留最后一条（与原字典语义一致）。
+        var indexed = raw.indices.map { (key: Int64(raw[$0].a) << 32 | Int64(raw[$0].b), idx: $0) }
+        indexed.sort { $0.key < $1.key || ($0.key == $1.key && $0.idx < $1.idx) }
+
+        var offsets = [Int32](repeating: 0, count: uCount + 1)
+        var targets: [Int32] = []
+        var costs: [Double] = []
+        targets.reserveCapacity(raw.count)
+        costs.reserveCapacity(raw.count)
+
+        var k = 0
+        while k < indexed.count {
+            var end = k
+            while end + 1 < indexed.count && indexed[end + 1].key == indexed[k].key { end += 1 }
+            let item = raw[indexed[end].idx]
+            offsets[Int(item.a) + 1] += 1
+            targets.append(item.b)
+            costs.append(item.cost)
+            k = end + 1
+        }
+        for i in 1...uCount { offsets[i] += offsets[i - 1] }
+
+        bigramOffsets = offsets
+        bigramTargets = targets
+        bigramCosts = costs
+
+        // 构造扁平 followers CSR（每个词最多前 8 个后继，按 cost 升序、目标 id 升序）。
+        var fOffsets = [Int32](repeating: 0, count: uCount + 1)
+        var fIds: [Int32] = []
+        fIds.reserveCapacity(min(targets.count, uCount * 4))
+        var top: [(Int32, Double)] = []
+        top.reserveCapacity(9)
+        for a in 0..<uCount {
+            let lo = Int(offsets[a]), hi = Int(offsets[a + 1])
+            if lo < hi {
+                top.removeAll(keepingCapacity: true)
+                for idx in lo..<hi {
+                    let b = targets[idx], cost = costs[idx]
+                    if top.count < 8 || cost < top[top.count - 1].1 || (cost == top[top.count - 1].1 && b < top[top.count - 1].0) {
+                        var pos = top.count
+                        while pos > 0 && (cost < top[pos - 1].1 || (cost == top[pos - 1].1 && b < top[pos - 1].0)) {
+                            pos -= 1
+                        }
+                        if top.count == 8 { top.removeLast() }
+                        top.insert((b, cost), at: pos)
+                    }
+                }
+                for item in top { fIds.append(item.0) }
+            }
+            fOffsets[a + 1] = Int32(fIds.count)
+        }
+        followerOffsets = fOffsets
+        followerIds = fIds
+    }
+
+    @inline(__always)
+    private func lookupBigram(_ prev: Int, _ next: Int) -> Double? {
+        guard prev < bigramOffsets.count - 1 else { return nil }
+        var lo = Int(bigramOffsets[prev])
+        var hi = Int(bigramOffsets[prev + 1])
+        let target = Int32(next)
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            let v = bigramTargets[mid]
+            if v == target { return bigramCosts[mid] }
+            if v < target { lo = mid + 1 } else { hi = mid }
+        }
+        return nil
+    }
+
     public func nextWords(after word: String, limit: Int = 3) -> [String] {
         nextWords(after: word, limit: limit, userLexicon: nil)
     }
@@ -155,25 +375,30 @@ public final class PathDecoder: StrokeRecognizer {
     public func nextWords(after word: String, limit: Int = 3, userLexicon: UserLexicon?) -> [String] {
         guard limit > 0 else { return [] }
         let previous = word.lowercased()
-        let previousID = unitIndex[previous]
-        let corpus = previousID.flatMap { followers[$0] } ?? []
+        let previousID = findUnit(previous)
+        var corpus: [Int] = []
+        if let pid = previousID, pid + 1 < followerOffsets.count {
+            let lo = Int(followerOffsets[pid]), hi = Int(followerOffsets[pid + 1])
+            corpus.reserveCapacity(hi - lo)
+            for idx in lo..<hi { corpus.append(Int(followerIds[idx])) }
+        }
         let learned = joiner.isEmpty ? [:] : userLexicon?.followers(after: previous) ?? [:]
         guard learned.values.contains(where: { $0 >= Self.minPairConfirmations }) else {
-            return corpus.prefix(limit).map { units[$0].text }
+            return corpus.prefix(limit).map { unitText($0) }
         }
 
         func probability(_ next: Int) -> Double {
-            guard let previousID, let cost = bigramCost[Self.pairKey(previousID, next)] else { return 0 }
+            guard let previousID, let cost = lookupBigram(previousID, next) else { return 0 }
             return exp(-cost)
         }
-        var scores = Dictionary(uniqueKeysWithValues: corpus.map { (units[$0].text, probability($0)) })
+        var scores = Dictionary(uniqueKeysWithValues: corpus.map { (unitText($0), probability($0)) })
         for (next, count) in learned where count >= Self.minPairConfirmations {
-            let base = unitIndex[next].map(probability) ?? 0
+            let base = findUnit(next).map(probability) ?? 0
             scores[next] = base + Self.pairPredictionBoost * Double(count)
         }
         return scores.sorted {
             if $0.value != $1.value { return $0.value > $1.value }
-            let a = unitIndex[$0.key] ?? Int.max, b = unitIndex[$1.key] ?? Int.max
+            let a = findUnit($0.key) ?? Int.max, b = findUnit($1.key) ?? Int.max
             return a == b ? $0.key < $1.key : a < b
         }.prefix(limit).map(\.key)
     }
@@ -182,35 +407,79 @@ public final class PathDecoder: StrokeRecognizer {
         Int64(previous) << 32 | Int64(next)
     }
 
-    @discardableResult
-    private func newNode() -> Int {
-        children.append(contentsOf: repeatElement(-1, count: 26))
-        childMasks.append(0)
-        unitAt.append(-1)
-        return unitAt.count - 1
+    /// 内联存储已完成的单元编号（最多 4 个，零堆分配、零 ARC 开销）。
+    /// 一条路径上的单元，最多 capacity 个，存在结构体里（不在堆上分配）。params.maxUnits 超过它时按它截断。
+    private struct InlineUnits {
+        static let capacity = 4
+        var u0: Int32 = 0
+        var u1: Int32 = 0
+        var u2: Int32 = 0
+        var u3: Int32 = 0
+        var count: UInt8 = 0
+
+        @inline(__always) var isEmpty: Bool { count == 0 }
+        @inline(__always) var last: Int? {
+            switch count {
+            case 0: return nil
+            case 1: return Int(u0)
+            case 2: return Int(u1)
+            case 3: return Int(u2)
+            default: return Int(u3)
+            }
+        }
+        @inline(__always) func contains(_ u: Int) -> Bool {
+            let t = Int32(u)
+            if count > 0 && u0 == t { return true }
+            if count > 1 && u1 == t { return true }
+            if count > 2 && u2 == t { return true }
+            if count > 3 && u3 == t { return true }
+            return false
+        }
+        @inline(__always) func appending(_ u: Int) -> InlineUnits {
+            var copy = self
+            switch count {
+            case 0: copy.u0 = Int32(u)
+            case 1: copy.u1 = Int32(u)
+            case 2: copy.u2 = Int32(u)
+            default: copy.u3 = Int32(u)
+            }
+            copy.count &+= 1
+            return copy
+        }
+        func toArray() -> [Int] {
+            switch count {
+            case 0: return []
+            case 1: return [Int(u0)]
+            case 2: return [Int(u0), Int(u1)]
+            case 3: return [Int(u0), Int(u1), Int(u2)]
+            default: return [Int(u0), Int(u1), Int(u2), Int(u3)]
+            }
+        }
     }
 
     private struct State {
-        var node: Int
-        var lastKey: Int
-        var units: [Int]
+        var node: Int32
+        var lastKey: UInt8
+        var firstFinite: UInt8
+        var units: InlineUnits
         var lm: Double
         var row: UnsafePointer<Double>
         var best: Double
         var rank: Double
 
-        init(node: Int, lastKey: Int, units: [Int], lm: Double, row: UnsafePointer<Double>, best: Double) {
-            self.node = node
-            self.lastKey = lastKey
+        @inline(__always)
+        init(node: Int, lastKey: Int, firstFinite: Int, units: InlineUnits, lm: Double, row: UnsafePointer<Double>, best: Double) {
+            self.node = Int32(node)
+            self.lastKey = UInt8(lastKey)
+            self.firstFinite = UInt8(firstFinite)
             self.units = units
             self.lm = lm
             self.row = row
             self.best = best
-            rank = best + lm
+            self.rank = best + lm
         }
     }
 
-    /// 每层的行地址在层内保持有效。按块扩容，下一次用这份空间时从第一行重写。
     private final class Rows {
         private let width: Int
         private let rowsPerBlock = 128
@@ -223,20 +492,89 @@ public final class PathDecoder: StrokeRecognizer {
             for block in blocks { block.deallocate() }
         }
 
+        @inline(__always)
         func append() -> UnsafeMutablePointer<Double> {
-            let block = used / rowsPerBlock
+            let block = used >> 7
             if block == blocks.count {
                 let storage = UnsafeMutablePointer<Double>.allocate(capacity: rowsPerBlock * width)
-                storage.initialize(repeating: 0, count: rowsPerBlock * width)
                 blocks.append(storage)
             }
-            let offset = (used % rowsPerBlock) * width
+            let offset = (used & 127) * width
             used += 1
             return blocks[block] + offset
         }
 
-        func removeLast() { used -= 1 }
-        func reset() { used = 0 }
+        @inline(__always) func removeLast() { used -= 1 }
+        @inline(__always) func reset() { used = 0 }
+    }
+
+    /// 维护当前层前 beamWidth 小的 rank 的最大堆，提供精确剪枝阈值。
+    private struct TopKThreshold {
+        private var heap: [Double] = []
+        private let capacity: Int
+        var threshold: Double = .infinity
+
+        init(capacity: Int) {
+            self.capacity = capacity
+            if capacity > 0 { heap.reserveCapacity(capacity) }
+        }
+
+        @inline(__always)
+        mutating func reset() {
+            heap.removeAll(keepingCapacity: true)
+            threshold = .infinity
+        }
+
+        @inline(__always)
+        mutating func insert(_ value: Double) {
+            guard capacity > 0 else { return }
+            if heap.count < capacity {
+                heap.append(value)
+                var i = heap.count - 1
+                while i > 0 {
+                    let parent = (i - 1) >> 1
+                    if heap[parent] < value {
+                        heap[i] = heap[parent]
+                        i = parent
+                    } else { break }
+                }
+                heap[i] = value
+                if heap.count == capacity { threshold = heap[0] }
+            } else if value < heap[0] {
+                var i = 0
+                let count = heap.count
+                while true {
+                    let left = (i << 1) + 1
+                    if left >= count { break }
+                    let right = left + 1
+                    let largest = (right < count && heap[right] > heap[left]) ? right : left
+                    if heap[largest] > value {
+                        heap[i] = heap[largest]
+                        i = largest
+                    } else { break }
+                }
+                heap[i] = value
+                threshold = heap[0]
+            }
+        }
+    }
+
+    private func compiledLearned(for userLexicon: UserLexicon?, kind: Language.Kind) -> CompiledLearned? {
+        guard let userLexicon else { return nil }
+        let rev = userLexicon.revision
+        learnedLock.lock()
+        if let cached = cachedLearned, cached.lexicon === userLexicon, cached.revision == rev {
+            learnedLock.unlock()
+            return cached.compiled
+        }
+        learnedLock.unlock()
+
+        let snap = userLexicon.versionedSnapshot(in: kind)
+        let compiled = CompiledLearned(words: snap.words, pairs: snap.pairs, base: self, kind: kind)
+        learnedLock.lock()
+        cachedLearned = LearnedCacheEntry(lexicon: userLexicon, revision: snap.revision, compiled: compiled)
+        learnedLock.unlock()
+        return compiled
     }
 
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
@@ -248,45 +586,40 @@ public final class PathDecoder: StrokeRecognizer {
                           times: [Double]? = nil, userLexicon: UserLexicon?) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
         let p = params
+        assert(p.maxUnits <= InlineUnits.capacity, "maxUnits 超过 InlineUnits.capacity")
+        let maxUnits = min(p.maxUnits, InlineUnits.capacity)
         let kind: Language.Kind = joiner.isEmpty ? .pinyin : .english
-        let personal = userLexicon?.snapshot(in: kind) ?? (words: [:], pairs: [:])
-        let learned = personal.words.isEmpty ? nil : LearnedUnits(personal.words, base: self, kind: kind)
-        func id(for word: String) -> Int? { unitIndex[word] ?? learned?.index[word] }
+        let compiled = compiledLearned(for: userLexicon, kind: kind)
+        let learned = compiled?.units
+        let pairBonuses = compiled?.pairBonuses
+        func id(for word: String) -> Int? { findUnit(word) ?? learned?.index[word] }
         let contextUnit = context.flatMap { id(for: $0.lowercased()) }
-        var pairBonuses: [Int64: Double] = [:]
-        for (previous, followers) in personal.pairs {
-            guard let previousID = id(for: previous) else { continue }
-            for (next, count) in followers where count >= Self.minPairConfirmations {
-                guard let nextID = id(for: next) else { continue }
-                pairBonuses[Self.pairKey(previousID, nextID)] = Self.pairContextWeight * log(Double(count))
-            }
-        }
-        func unit(_ id: Int) -> (text: String, cost: Double, hint: String?) {
-            if id < units.count { return units[id] }
-            return (learned!.words[id - units.count], -log(1e-6), nil)
-        }
+        let baseUnitCount = unitCosts.count
         let backoffCost = -log(backoff)
         let useCorpusContext = hasBigrams
-        let usePersonalContext = !pairBonuses.isEmpty
+        let usePersonalContext = !(pairBonuses?.isEmpty ?? true)
+
+        @inline(__always)
+        func unigramCost(_ id: Int) -> Double {
+            id < baseUnitCount ? unitCosts[id] : -log(1e-6)
+        }
+        @inline(__always)
         func cost(_ id: Int, after previousUnitInStroke: Int?) -> Double {
-            let unigram = unit(id).cost
+            let unigram = unigramCost(id)
             guard let prev = previousUnitInStroke ?? contextUnit, useCorpusContext || usePersonalContext else { return unigram }
-            let key = Self.pairKey(prev, id)
-            let bonus = usePersonalContext ? pairBonuses[key] ?? 0 : 0
+            let bonus = usePersonalContext ? pairBonuses?[Self.pairKey(prev, id)] ?? 0 : 0
             if !useCorpusContext, bonus == 0 { return unigram }
-            let corpus = useCorpusContext ? bigramCost[key] ?? (unigram + backoffCost) : unigram
+            let corpus = useCorpusContext ? (lookupBigram(prev, id) ?? (unigram + backoffCost)) : unigram
             let conditional = corpus - bonus
             guard previousUnitInStroke == nil else { return conditional }
             let weight = Self.previousStrokeContextWeight
             return (1 - weight) * unigram + weight * conditional
         }
-        func child(_ edge: Int) -> Int {
-            let base = edge < children.count ? Int(children[edge]) : -1
-            return base >= 0 ? base : learned?.children[edge] ?? -1
-        }
+        @inline(__always)
         func canJoin(_ id: Int) -> Bool {
-            id < p.phraseVocab || id >= units.count
+            id < p.phraseVocab || id >= baseUnitCount
         }
+
         let length = Double(Geometry.pathLength(rawInput))
         let n = p.samplesPerKey > 0
             ? min(p.maxSamples, max(p.minSamples, Int(min(length * p.samplesPerKey, Double(p.maxSamples))) + 1))
@@ -294,161 +627,283 @@ public final class PathDecoder: StrokeRecognizer {
         let pts = Geometry.resample(rawInput, count: n)
         let inf = Double.infinity
 
-        // 起键需要未加权的距离²。DP 使用提前加权的键、线段和回退代价。
+        // 连续内存块存 keyDist / keyCost / suffixMinKeyCost
         var keyDist = [Double](repeating: 0, count: 26 * n)
+        var keyCost = [Double](repeating: 0, count: 26 * n)
+        var suffixMinKeyCost = [Double](repeating: 0, count: 26 * n)
         for k in 0..<26 {
             let c = keyCenters[k]
+            let base = k * n
             for i in 0..<n {
                 let dx = Double(pts[i].x - c.x), dy = Double(pts[i].y - c.y)
-                keyDist[k * n + i] = dx * dx + dy * dy
+                let d2 = dx * dx + dy * dy
+                keyDist[base + i] = d2
+                keyCost[base + i] = p.keyWeight * d2
+            }
+            var m = keyCost[base + n - 1]
+            suffixMinKeyCost[base + n - 1] = m
+            var i = n - 2
+            while i >= 0 {
+                let v = keyCost[base + i]
+                if v < m { m = v }
+                suffixMinKeyCost[base + i] = m
+                i -= 1
             }
         }
-        let keyCost = keyDist.map { p.keyWeight * $0 }
+
         let lineScale = p.lineWeight / Double(n)
-        // 键 a→b 的连线：每个点到线段距离²的前缀和（pre），以及沿 a→b 方向往回走的距离的前缀和（back）。
-        // 按需计算并缓存。
-        var lineCache: [Int: (pre: [Double], back: [Double])] = [:]
-        func linePrefix(_ a: Int, _ b: Int) -> (pre: [Double], back: [Double]) {
+        // 平铺 676 槽位线前缀缓存，零字典哈希、零 ARC。每个槽位存 (n+1) 个 pre 和 n 个 back。
+        let lineStride = 2 * n + 1
+        var lineTable = [UnsafePointer<Double>?](repeating: nil, count: 676)
+        let lineSlab = Rows(width: lineStride)
+
+        @inline(__always)
+        func linePrefix(_ a: Int, _ b: Int) -> UnsafePointer<Double> {
             let key = a * 26 + b
-            if let v = lineCache[key] { return v }
+            if let ptr = lineTable[key] { return ptr }
+            let buf = lineSlab.append()
             let s = keyCenters[a], e = keyCenters[b]
             let len = max(s.distance(to: e), 0.001)
             let ux = Double((e.x - s.x) / len), uy = Double((e.y - s.y) / len)
-            var pre = [Double](repeating: 0, count: n + 1)
-            var back = [Double](repeating: 0, count: n)
+            var preAcc = 0.0
+            var backAcc = 0.0
+            let backPtr = buf + (n + 1)
+            buf[0] = 0
+            backPtr[0] = 0
             for i in 0..<n {
-                pre[i + 1] = pre[i] + Double(Geometry.distanceSquared(pts[i], segment: s, e))
+                preAcc += Double(Geometry.distanceSquared(pts[i], segment: s, e))
+                buf[i + 1] = lineScale * preAcc
                 if i > 0 {
                     let along = Double(pts[i].x - pts[i - 1].x) * ux + Double(pts[i].y - pts[i - 1].y) * uy
-                    back[i] = back[i - 1] + max(0, -along)
+                    backAcc += max(0, -along)
+                    backPtr[i] = p.backWeight * backAcc
                 }
             }
-            let costs = (pre: pre.map { lineScale * $0 }, back: back.map { p.backWeight * $0 })
-            lineCache[key] = costs
-            return costs
+            let ptr = UnsafePointer(buf)
+            lineTable[key] = ptr
+            return ptr
         }
 
-        func advance(_ row: UnsafePointer<Double>, from a: Int, to b: Int,
-                     into out: UnsafeMutablePointer<Double>) -> Double {
-            let (pre, back) = linePrefix(a, b)
-            let base = b * n
-            var best = inf
-            out[0] = inf
-            var runMin = inf
-            for i in 1..<n {
-                // 前键对齐在 i' < i。保留每次加减的原顺序。
-                let prev = row[i - 1]
-                if prev < inf { runMin = min(runMin, prev - pre[i] - back[i - 1]) }
-                let value = runMin < inf ? runMin + pre[i + 1] + back[i] + keyCost[base + i] : inf
-                out[i] = value
-                if value < best { best = value }
-            }
-            return best
-        }
-
-        func expand(_ s: State, into next: inout [State], rows: Rows) {
-            let base = s.node * 26
-            let baseMask = s.node < childMasks.count ? childMasks[s.node] : 0
-            var mask = baseMask | (learned?.childMasks[s.node] ?? 0)
-            // 只遍历存在的边，仍按 a–z 展开，同分时保留原顺序。
-            while mask != 0 {
-                let l = mask.trailingZeroBitCount
-                mask &= mask &- 1
-                let child = child(base + l)
-                // 连续相同字母（hello 的 ll、is so 的 s s）不增加新键。
-                let row = rows.append()
-                let best: Double
-                if l == s.lastKey {
-                    row.update(from: s.row, count: n)
-                    best = s.best
-                } else {
-                    best = advance(s.row, from: s.lastKey, to: l, into: row)
-                }
-                guard best < inf else {
-                    rows.removeLast()
-                    continue
-                }
-                next.append(State(node: child, lastKey: l, units: s.units, lm: s.lm, row: UnsafePointer(row), best: best))
-            }
-        }
+        var finished: [(units: InlineUnits, score: Double)] = []
+        var bestFinished = inf
+        let margin = 25.0
+        let eps = 1e-9
 
         var currentRows = Rows(width: n)
         var nextRows = Rows(width: n)
         var beam: [State] = []
+        beam.reserveCapacity(p.beamWidth)
         let startR2 = Double(p.startRadius * p.startRadius)
+
+        // 层 0 初始化（根节点）
         for k in 0..<26 {
-            let child = child(k)
-            guard child >= 0, keyDist[k * n] < startR2 else { continue }
+            let baseCh = baseChild(of: 0, letter: k)
+            let ch = baseCh >= 0 ? baseCh : (learned?.children[k] ?? -1)
+            guard ch >= 0, keyDist[k * n] < startR2 else { continue }
             let row = currentRows.append()
             row.update(repeating: inf, count: n)
             row[0] = keyCost[k * n]
-            beam.append(State(node: child, lastKey: k, units: [], lm: 0, row: UnsafePointer(row), best: row[0]))
+            beam.append(State(node: ch, lastKey: k, firstFinite: 0, units: InlineUnits(), lm: 0, row: UnsafePointer(row), best: row[0]))
         }
 
-        var finished: [(units: [Int], score: Double)] = []
-        var bestFinished = inf
-        let margin = 25.0
-
         var next: [State] = []
-        while !beam.isEmpty {
-            for s in beam {
-                // 走到词尾：记录完整结果，或从树根接下一个词。
-                let baseUnit = s.node < unitAt.count ? Int(unitAt[s.node]) : -1
-                let u = baseUnit >= 0 ? baseUnit : learned?.terminal[s.node] ?? -1
-                // 词表按词频排序，下标就是名次。
-                let usable = u >= 0 && (s.units.isEmpty || canJoin(u))
-                if usable {
-                    // 一笔里同一个单元只加一次，避免重复词凭个人词频占优。
-                    let bonus = learned?.bonus[u].map { s.units.contains(u) ? 0 : $0 } ?? 0
-                    let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
-                        + (s.units.isEmpty ? 0 : p.wordPenalty)
-                    let end = s.row[n - 1]
-                    if end < inf {
-                        let total = end + lm
-                        finished.append((s.units + [u], total))
-                        bestFinished = min(bestFinished, total)
-                    }
-                    if s.units.count + 1 < p.maxUnits, canJoin(u) {
-                        expand(State(node: 0, lastKey: s.lastKey, units: s.units + [u],
-                                     lm: lm, row: s.row, best: s.best), into: &next, rows: nextRows)
+        next.reserveCapacity(p.beamWidth * 2)
+        var topK = TopKThreshold(capacity: p.beamWidth)
+
+        let baseNodeCount = childMasks.count
+        let hasLearned = learned != nil
+
+        keyCost.withUnsafeBufferPointer { kcBuf in
+            suffixMinKeyCost.withUnsafeBufferPointer { smBuf in
+                childMasks.withUnsafeBufferPointer { maskBuf in
+                    childBase.withUnsafeBufferPointer { baseBuf in
+                        packedChildren.withUnsafeBufferPointer { packBuf in
+                            unitAt.withUnsafeBufferPointer { unitAtBuf in
+                                let kcBase = kcBuf.baseAddress!
+                                let smBase = smBuf.baseAddress!
+                                let maskPtr = maskBuf.baseAddress!
+                                let basePtr = baseBuf.baseAddress!
+                                let packPtr = packBuf.baseAddress!
+                                let unitAtPtr = unitAtBuf.baseAddress!
+
+                                @inline(__always)
+                                func advance(_ row: UnsafePointer<Double>, firstFinite: Int, from a: Int, to b: Int,
+                                             into out: UnsafeMutablePointer<Double>) -> Double {
+                                    let entry = linePrefix(a, b)
+                                    let pre = entry
+                                    let back = entry + (n + 1)
+                                    let kc = kcBase + b * n
+                                    let start = firstFinite + 1
+                                    var runMin = (row[start - 1] - pre[start]) - back[start - 1]
+                                    var v = ((runMin + pre[start + 1]) + back[start]) + kc[start]
+                                    out[start] = v
+                                    var best = v
+                                    var i = start + 1
+                                    while i < n {
+                                        let cand = (row[i - 1] - pre[i]) - back[i - 1]
+                                        if cand < runMin { runMin = cand }
+                                        v = ((runMin + pre[i + 1]) + back[i]) + kc[i]
+                                        out[i] = v
+                                        if v < best { best = v }
+                                        i += 1
+                                    }
+                                    return best
+                                }
+
+                                @inline(__always)
+                                func expandNode(_ node: Int, lastKey: Int, firstFinite: Int, units: InlineUnits,
+                                                lm: Double, row: UnsafePointer<Double>, parentBest: Double) {
+                                    let cutoff = bestFinished + margin
+                                    let thresh = topK.threshold
+                                    let baseLB = parentBest + lm - eps
+                                    if baseLB >= cutoff || baseLB > thresh { return }
+
+                                    let bMask: UInt32 = node < baseNodeCount ? maskPtr[node] : 0
+                                    let lMask: UInt32 = hasLearned ? (learned!.childMasks[node] ?? 0) : 0
+                                    var mask = bMask | lMask
+                                    if mask == 0 { return }
+
+                                    let nextStart = firstFinite + 1
+                                    let canAdvance = nextStart < n
+                                    var packIdx = node < baseNodeCount ? Int(basePtr[node]) : 0
+
+                                    if lMask == 0 {
+                                        while mask != 0 {
+                                            let l = mask.trailingZeroBitCount
+                                            mask &= mask &- 1
+                                            let ch = Int(packPtr[packIdx])
+                                            packIdx += 1
+                                            if l == lastKey {
+                                                let rank = parentBest + lm
+                                                if rank >= cutoff || rank > thresh { continue }
+                                                let out = nextRows.append()
+                                                (out + firstFinite).update(from: row + firstFinite, count: n - firstFinite)
+                                                next.append(State(node: ch, lastKey: l, firstFinite: firstFinite,
+                                                                  units: units, lm: lm, row: UnsafePointer(out), best: parentBest))
+                                                topK.insert(rank)
+                                            } else if canAdvance {
+                                                let lb = parentBest + smBase[l * n + nextStart] + lm - eps
+                                                if lb >= cutoff || lb > topK.threshold { continue }
+                                                let out = nextRows.append()
+                                                let best = advance(row, firstFinite: firstFinite, from: lastKey, to: l, into: out)
+                                                let rank = best + lm
+                                                if rank >= cutoff || rank > topK.threshold {
+                                                    nextRows.removeLast()
+                                                    continue
+                                                }
+                                                next.append(State(node: ch, lastKey: l, firstFinite: nextStart,
+                                                                  units: units, lm: lm, row: UnsafePointer(out), best: best))
+                                                topK.insert(rank)
+                                            }
+                                        }
+                                    } else {
+                                        let edgeBase = node * 26
+                                        while mask != 0 {
+                                            let l = mask.trailingZeroBitCount
+                                            let bit: UInt32 = 1 << l
+                                            mask &= mask &- 1
+                                            let ch: Int
+                                            if bMask & bit != 0 {
+                                                ch = Int(packPtr[packIdx])
+                                                packIdx += 1
+                                            } else {
+                                                ch = learned!.children[edgeBase + l]!
+                                            }
+                                            if l == lastKey {
+                                                let rank = parentBest + lm
+                                                if rank >= cutoff || rank > thresh { continue }
+                                                let out = nextRows.append()
+                                                (out + firstFinite).update(from: row + firstFinite, count: n - firstFinite)
+                                                next.append(State(node: ch, lastKey: l, firstFinite: firstFinite,
+                                                                  units: units, lm: lm, row: UnsafePointer(out), best: parentBest))
+                                                topK.insert(rank)
+                                            } else if canAdvance {
+                                                let lb = parentBest + smBase[l * n + nextStart] + lm - eps
+                                                if lb >= cutoff || lb > topK.threshold { continue }
+                                                let out = nextRows.append()
+                                                let best = advance(row, firstFinite: firstFinite, from: lastKey, to: l, into: out)
+                                                let rank = best + lm
+                                                if rank >= cutoff || rank > topK.threshold {
+                                                    nextRows.removeLast()
+                                                    continue
+                                                }
+                                                next.append(State(node: ch, lastKey: l, firstFinite: nextStart,
+                                                                  units: units, lm: lm, row: UnsafePointer(out), best: best))
+                                                topK.insert(rank)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                while !beam.isEmpty {
+                                    topK.reset()
+                                    for s in beam {
+                                        let node = Int(s.node)
+                                        let baseUnit = node < baseNodeCount ? Int(unitAtPtr[node]) : -1
+                                        let u = baseUnit >= 0 ? baseUnit : (hasLearned ? (learned!.terminal[node] ?? -1) : -1)
+                                        let usable = u >= 0 && (s.units.isEmpty || canJoin(u))
+                                        if usable {
+                                            let bonus = hasLearned ? (learned!.bonus[u].map { s.units.contains(u) ? 0 : $0 } ?? 0) : 0
+                                            let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
+                                                + (s.units.isEmpty ? 0 : p.wordPenalty)
+                                            let end = s.row[n - 1]
+                                            if end < inf {
+                                                let total = end + lm
+                                                finished.append((s.units.appending(u), total))
+                                                if total < bestFinished { bestFinished = total }
+                                            }
+                                            if Int(s.units.count) + 1 < maxUnits, canJoin(u) {
+                                                expandNode(0, lastKey: Int(s.lastKey), firstFinite: Int(s.firstFinite),
+                                                           units: s.units.appending(u), lm: lm, row: s.row, parentBest: s.best)
+                                            }
+                                        }
+                                        expandNode(node, lastKey: Int(s.lastKey), firstFinite: Int(s.firstFinite),
+                                                   units: s.units, lm: s.lm, row: s.row, parentBest: s.best)
+                                    }
+                                    let cutoff = bestFinished + margin
+                                    var kept = 0
+                                    for i in next.indices where next[i].rank < cutoff {
+                                        if i != kept { next[kept] = next[i] }
+                                        kept += 1
+                                    }
+                                    if kept < next.count { next.removeLast(next.count - kept) }
+                                    if next.count > p.beamWidth {
+                                        next.sort { $0.rank < $1.rank }
+                                        next.removeLast(next.count - p.beamWidth)
+                                    }
+                                    swap(&beam, &next)
+                                    next.removeAll(keepingCapacity: true)
+                                    swap(&currentRows, &nextRows)
+                                    nextRows.reset()
+                                }
+                            }
+                        }
                     }
                 }
-                expand(s, into: &next, rows: nextRows)
             }
-            let cutoff = bestFinished + margin
-            var kept = 0
-            for i in next.indices where next[i].rank < cutoff {
-                if i != kept { next[kept] = next[i] }
-                kept += 1
-            }
-            next.removeLast(next.count - kept)
-            if next.count > p.beamWidth {
-                next.sort { $0.rank < $1.rank }
-                next.removeLast(next.count - p.beamWidth)
-            }
-            swap(&beam, &next)
-            next.removeAll(keepingCapacity: true)
-            // 新 beam 的所有行都在 nextRows，同键的行也拷贝过去了。
-            swap(&currentRows, &nextRows)
-            nextRows.reset()
         }
 
         finished.sort { $0.score < $1.score }
-        // 明显的停顿：真人记录里 85% 落在想打的字母键上（随便一个轨迹点只有 68%）。
-        // 对前面一批候选按“停顿附近有没有它的字母”重新排序。
+        func textOf(_ id: Int) -> String {
+            id < baseUnitCount ? unitText(id) : learned!.words[id - baseUnitCount]
+        }
+        func hintOf(_ id: Int) -> String? {
+            id < baseUnitCount ? unitHint(id) : nil
+        }
+
         if p.pauseWeight > 0, let times, times.count == rawInput.count {
             let stops = Self.pauses(rawInput, times: times)
             if !stops.isEmpty {
                 var seenTop = Set<String>()
-                var top: [(units: [Int], score: Double)] = []
+                var top: [(units: InlineUnits, score: Double)] = []
                 for f in finished {
-                    let key = f.units.map { String($0) }.joined(separator: ",")
+                    let key = f.units.toArray().map { String($0) }.joined(separator: ",")
                     guard seenTop.insert(key).inserted else { continue }
                     top.append(f)
                     if top.count == 30 { break }
                 }
                 finished = top.map { f in
-                    let letters = f.units.flatMap { unit($0).text.utf8.map { Int($0) - 97 } }.filter { $0 >= 0 && $0 < 26 }
+                    let letters = f.units.toArray().flatMap { textOf($0).utf8.map { Int($0) - 97 } }.filter { $0 >= 0 && $0 < 26 }
                     var penalty = 0.0
                     for s in stops {
                         let d = letters.map { keyCenters[$0].distance(to: s) }.min() ?? 0
@@ -459,15 +914,17 @@ public final class PathDecoder: StrokeRecognizer {
                 }.sorted { $0.score < $1.score }
             }
         }
+
         var seen = Set<String>()
         var result: [SwipeCandidate] = []
         for f in finished {
-            let parts = f.units.map { unit($0).text }
+            let ids = f.units.toArray()
+            let parts = ids.map(textOf)
             let text = parts.joined(separator: joiner)
             guard seen.insert(text).inserted else { continue }
-            let hints = f.units.map { unit($0).hint?.split(separator: "/").first.map(String.init) }
+            let hints = ids.map { hintOf($0)?.split(separator: "/").first.map(String.init) }
             let hint: String? = hints.allSatisfy({ $0 != nil })
-                ? (f.units.count == 1 ? unit(f.units[0]).hint : hints.compactMap { $0 }.joined())
+                ? (ids.count == 1 ? hintOf(ids[0]) : hints.compactMap { $0 }.joined())
                 : nil
             result.append(SwipeCandidate(text: text, units: parts, hint: hint, score: -f.score))
             if result.count == limit { break }
@@ -475,7 +932,25 @@ public final class PathDecoder: StrokeRecognizer {
         return result
     }
 
-    /// 词表外的英文词只加到本次识别的前缀树分支，底层词表和二元组保持原样。
+    private final class CompiledLearned {
+        let units: LearnedUnits?
+        let pairBonuses: [Int64: Double]
+
+        init(words: [String: Int], pairs: [String: [String: Int]], base: PathDecoder, kind: Language.Kind) {
+            let u = words.isEmpty ? nil : LearnedUnits(words, base: base, kind: kind)
+            self.units = u
+            var bonuses: [Int64: Double] = [:]
+            for (previous, followers) in pairs {
+                guard let previousID = base.findUnit(previous) ?? u?.index[previous] else { continue }
+                for (next, count) in followers where count >= PathDecoder.minPairConfirmations {
+                    guard let nextID = base.findUnit(next) ?? u?.index[next] else { continue }
+                    bonuses[PathDecoder.pairKey(previousID, nextID)] = PathDecoder.pairContextWeight * log(Double(count))
+                }
+            }
+            self.pairBonuses = bonuses
+        }
+    }
+
     private struct LearnedUnits {
         var bonus: [Int: Double] = [:]
         var children: [Int: Int] = [:]
@@ -489,19 +964,20 @@ public final class PathDecoder: StrokeRecognizer {
             let weight = kind == .english ? 0.18 : 0.65
             for (word, count) in counts.sorted(by: { $0.key < $1.key }) {
                 let u: Int
-                if let existing = base.unitIndex[word] {
+                if let existing = base.findUnit(word) {
                     u = existing
                 } else {
                     guard kind == .english, count >= 2 else { continue }
-                    u = base.units.count + words.count
+                    u = base.unitCosts.count + words.count
                     words.append(word)
                     index[word] = u
                     var node = 0
                     for letter in word.utf8 {
                         let key = Int(letter) - 97
                         let edge = node * 26 + key
-                        if edge < base.children.count, base.children[edge] >= 0 {
-                            node = Int(base.children[edge])
+                        let baseCh = base.baseChild(of: node, letter: key)
+                        if baseCh >= 0 {
+                            node = baseCh
                         } else if let child = children[edge] {
                             node = child
                         } else {
@@ -519,17 +995,16 @@ public final class PathDecoder: StrokeRecognizer {
     }
 
     func pinyinHintIndex(_ spelling: String, title: String) -> Int? {
-        guard joiner.isEmpty, let id = unitIndex[spelling], let hint = units[id].hint else { return nil }
+        guard joiner.isEmpty, let id = findUnit(spelling), let hint = unitHint(id) else { return nil }
         return hint.split(separator: "/").firstIndex(of: Substring(title))
     }
 
-    /// 有候选拆分时用原拆分。连写拼音优先取词表中的整项，其次取最少单元的拆法。
     public func learningUnits(for label: String, units: [String]? = nil) -> [String] {
         if let units, !units.isEmpty { return units }
         let text = label.lowercased()
         if !joiner.isEmpty { return text.split(separator: " ").map(String.init) }
         guard UserLexicon.isUnit(text) else { return [] }
-        if unitIndex[text] != nil { return [text] }
+        if findUnit(text) != nil { return [text] }
         let letters = Array(text)
         var best = [[String]?](repeating: nil, count: letters.count + 1)
         best[0] = []
@@ -538,7 +1013,7 @@ public final class PathDecoder: StrokeRecognizer {
                 guard let prefix = best[start], prefix.count < params.maxUnits,
                       best[end].map({ prefix.count + 1 < $0.count }) ?? true else { continue }
                 let part = String(letters[start..<end])
-                if unitIndex[part] != nil { best[end] = prefix + [part] }
+                if findUnit(part) != nil { best[end] = prefix + [part] }
             }
         }
         return best[letters.count] ?? []
@@ -546,8 +1021,6 @@ public final class PathDecoder: StrokeRecognizer {
 }
 
 extension PathDecoder {
-    /// 找明显的停顿：速度低于 2 键宽/秒并持续至少 60 毫秒，且不在开头或结尾 8% 的时间里。
-    /// 返回每段停顿里最慢的那个点。速度用前后各 2 个点算。
     static func pauses(_ pts: [CGPoint], times: [Double]) -> [CGPoint] {
         let n = pts.count
         guard n > 6, let total = times.last, total > 0 else { return [] }
@@ -584,7 +1057,6 @@ extension Geometry {
     }
 }
 
-/// 旧的单词识别器也按同一个接口提供结果，便于对比。
 extension SwipeRecognizer: StrokeRecognizer {
     public func recognize(_ points: [CGPoint], limit: Int, context: String?, times: [Double]?) -> [SwipeCandidate] {
         let found: [Candidate] = recognize(points, limit: limit)
@@ -593,15 +1065,18 @@ extension SwipeRecognizer: StrokeRecognizer {
 }
 
 extension PathDecoder {
-    /// 按名字载入词表建解码器。英文（words-en）会顺带载入二元组 bigrams-en（如果有，且 withBigrams 为 true）。
     public static func load(_ name: String, withBigrams: Bool = true) throws -> PathDecoder? {
         let e: [(word: String, count: Double, hint: String?)]
         do { e = try Lexicon.loadEntries(named: name) }
         catch Lexicon.ResourceError.missing { return nil }
         let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
         if withBigrams, name == "words-en" {
-            do { d.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
-            catch Lexicon.ResourceError.missing { }
+            if let url = Bundle.main.url(forResource: "bigrams-en", withExtension: "bin") {
+                try d.setPackedBigrams(Data(contentsOf: url))
+            } else {
+                do { d.setBigrams(try Lexicon.loadBigrams(named: "bigrams-en")) }
+                catch Lexicon.ResourceError.missing { }
+            }
         }
         return d
     }

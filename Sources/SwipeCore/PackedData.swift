@@ -289,4 +289,57 @@ public enum PackedBigrams {
             return out
         }
     }
+
+    /// 流式解包：先提供去重排序后的词表，再按组回调 (vocabIndexA, vocabIndexB, count)，避免分配 11.5 MiB 的临时 [(String, String, Double)] 数组。
+    package static func unpackIndexed(_ data: Data,
+                                      mapVocab: ([String]) -> [Int32],
+                                      consume: (_ count: Int, _ next: () throws -> (Int32, Int32, Double)) throws -> Void) throws {
+        guard isPacked(data) else { throw PackedFailure.corrupt }
+        try data.withUnsafeBytes { raw in
+            var r = PackReader(p: try PackedChecksum.validate(raw, headerSize: magic.count), i: magic.count)
+            let nWords = try r.int()
+            guard nWords <= (r.p.count - r.i) / 3 else { throw PackedFailure.corrupt }
+            var vocab: [String] = []
+            vocab.reserveCapacity(nWords)
+            var word: [UInt8] = []
+            for _ in 0..<nWords {
+                let shared = try r.int()
+                guard shared <= word.count else { throw PackedFailure.corrupt }
+                let suffix = try r.bytes(r.int())
+                guard !suffix.isEmpty, shared == word.count || suffix[0] > word[shared] else { throw PackedFailure.corrupt }
+                word.removeSubrange(shared...)
+                word.append(contentsOf: suffix)
+                vocab.append(String(decoding: word, as: UTF8.self))
+            }
+            let mapped = mapVocab(vocab)
+            vocab.removeAll(keepingCapacity: false)
+            let nGroups = try r.int()
+            guard nGroups <= nWords else { throw PackedFailure.corrupt }
+            var idsA: [Int32] = []
+            var idsB: [Int32] = []
+            idsA.reserveCapacity(300_000)
+            idsB.reserveCapacity(300_000)
+            var a = -1
+            for _ in 0..<nGroups {
+                a = try r.orderedIndex(after: a, count: nWords)
+                let n = try r.int()
+                guard n > 0, n <= nWords, n <= r.p.count - r.i else { throw PackedFailure.corrupt }
+                let ma = mapped[a]
+                var b = -1
+                for _ in 0..<n {
+                    b = try r.orderedIndex(after: b, count: nWords)
+                    idsA.append(ma)
+                    idsB.append(mapped[b])
+                }
+            }
+            let total = idsA.count
+            var idx = 0
+            try consume(total) {
+                let ca = idsA[idx], cb = idsB[idx]
+                idx += 1
+                return (ca, cb, try r.decimal())
+            }
+            guard r.atEnd else { throw PackedFailure.corrupt }
+        }
+    }
 }

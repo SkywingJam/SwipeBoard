@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             }
         }
         // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
+        daily.attachDecoders(input.languages)
         controller.onEvent = { [weak self] e in self?.daily.handle(e) }
         let view = KeyboardView(controller: controller)
         let runPreview = view.runPreview
@@ -1282,6 +1283,9 @@ enum Snapshot {
         if ProcessInfo.processInfo.environment["SNAP_DICTATING"] != nil { view.dictationActive = true }
         // SNAP_HOVER=hide|grip|undo|mic：画指针停在这个按钮上的悬浮效果。
         if let h = ProcessInfo.processInfo.environment["SNAP_HOVER"] { view.setHoverForSnapshot(h) }
+        // SNAP_LIFT=键名：大屏模式下让这个键浮起。SNAP_APPEARANCE=light|dark：指定浅色或深色外观（默认跟系统）。
+        if let a = env["SNAP_APPEARANCE"] { view.appearance = NSAppearance(named: a == "light" ? .aqua : .darkAqua) }
+        if let k = env["SNAP_LIFT"] { view.liftForSnapshot(k) }
         print("模拟滑动 \(word) → 插入 \(sink.text.debugDescription)，候选 \(controller.candidates)")
         let g = view.glassStyle
         style((g.tint, g.border, g.borderWidth, g.radiusUnits))

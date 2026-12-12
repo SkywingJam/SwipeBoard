@@ -31,6 +31,7 @@ public final class UserLexicon: @unchecked Sendable {
     private var contents = Contents()
     private var pairCounts: [String: [String: Int]] = [:]
     private var pairOrder: [Pair] = []   // 最早确认的在前面
+    private var _revision: UInt64 = 1
 
     public init() {}
 
@@ -70,6 +71,7 @@ public final class UserLexicon: @unchecked Sendable {
 
     public func forget(_ word: String, in kind: Language.Kind) {
         lock.withLock {
+            _revision &+= 1
             let key = word.lowercased()
             if kind == .english {
                 contents.english[key] = nil
@@ -84,6 +86,7 @@ public final class UserLexicon: @unchecked Sendable {
 
     public func clear() {
         lock.withLock {
+            _revision &+= 1
             contents = Contents()
             pairCounts = [:]
             pairOrder = []
@@ -121,6 +124,7 @@ public final class UserLexicon: @unchecked Sendable {
                 loadedPairs[previous, default: [:]][next] = pair.count
             }
             lock.withLock {
+                _revision &+= 1
                 contents = Contents(english: stored.english, pinyin: stored.pinyin)
                 pairCounts = loadedPairs
                 pairOrder = pairs.map(\.words)
@@ -171,6 +175,12 @@ public final class UserLexicon: @unchecked Sendable {
         lock.withLock { kind == .english ? (contents.english, pairCounts) : (contents.pinyin, [:]) }
     }
 
+    package func versionedSnapshot(in kind: Language.Kind) -> (revision: UInt64, words: [String: Int], pairs: [String: [String: Int]]) {
+        lock.withLock { (_revision, kind == .english ? contents.english : contents.pinyin, kind == .english ? pairCounts : [:]) }
+    }
+
+    package var revision: UInt64 { lock.withLock { _revision } }
+
     package func followers(after word: String) -> [String: Int] {
         lock.withLock { pairCounts[word] ?? [:] }
     }
@@ -186,6 +196,7 @@ public final class UserLexicon: @unchecked Sendable {
         let words = Set(normalized.filter(Self.isUnit))
         guard !words.isEmpty else { return }
         lock.withLock {
+            _revision &+= 1
             if kind == .english {
                 Self.update(words, by: delta, counts: &contents.english)
                 if includingPairs {

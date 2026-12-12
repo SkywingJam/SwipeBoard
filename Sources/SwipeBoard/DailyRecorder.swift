@@ -30,13 +30,22 @@ final class DailyRecorder {
     }
 
     private let labeler = ImplicitLabeler()
-    /// 每种语言允许记录的词（拼音是单元），词表前 topWords 个。打开记录时在后台加载，没加载完之前的笔不记。
+    /// 允许记录的词（拼音是单元）是词表前 topWords 个。App 启动时接上已经建好的解码器，直接按词的编号判断，
+    /// 不再另读两份词表、建两个 2 万词的 Set（2026-12-12）。
+    private var decoders: [String: PathDecoder] = [:]
+    /// 没接上解码器时的后备：后台读词表，没读完之前的笔不记（否则密码框检查会排在读词表后面，等它执行时焦点可能已经换了，审核 2026-11-28）。
     /// 读两份词表要 100 多毫秒，放在主线程第一次保存时加载会让那一下点击卡住（2026-11-28 在 120 Hz 屏上测出 120–140 ms）。
     private var allowed: [String: Set<String>]?
     private var loadingAllowed = false
 
+    func attachDecoders(_ languages: [Language]) {
+        for l in languages {
+            if let d = l.recognizer as? PathDecoder { decoders[l.label] = d }
+        }
+    }
+
     private func loadAllowed() {
-        guard allowed == nil, !loadingAllowed else { return }
+        guard decoders.isEmpty, allowed == nil, !loadingAllowed else { return }
         loadingAllowed = true
         queue.async { [weak self] in
             var out: [String: Set<String>] = [:]
@@ -54,13 +63,11 @@ final class DailyRecorder {
 
     init() {
         labeler.onLabeled = { [weak self] in self?.store($0) }
-        if enabled { loadAllowed() }
     }
 
     func handle(_ e: InputEvent) {
         guard enabled else { return }
-        // 词表还没读好时不收笔画：否则密码框检查会排在读词表后面，等它执行时焦点可能已经换了（审核 2026-11-28）。
-        guard allowed != nil else { loadAllowed(); labeler.handle(.contextBreak); return }
+        if decoders.isEmpty, allowed == nil { loadAllowed(); labeler.handle(.contextBreak); return }
         if case let .stroke(_, _, _, _, committed) = e, committed != nil { checkSecure(id: labeler.upcomingID) }
         labeler.handle(e)
     }
@@ -104,12 +111,19 @@ final class DailyRecorder {
 
     private func store(_ s: ImplicitLabeler.Labeled) {
         defer { secure[s.id] = nil }
-        guard let allowed else { loadAllowed(); return }
-        guard secure[s.id] == false, let words = allowed[s.language] else { return }
+        guard secure[s.id] == false else { return }
+        let checkWord: (String) -> Bool
+        if let d = decoders[s.language] {
+            checkWord = { d.isTopWord($0, limit: Self.topWords) }
+        } else if let words = allowed?[s.language] {
+            checkWord = { words.contains($0) }
+        } else {
+            loadAllowed(); return
+        }
         let label = s.label.lowercased()
         let units = s.units?.map { $0.lowercased() }
-            ?? (s.language == "EN" ? label.split(separator: " ").map(String.init) : Self.segment(label, words))
-        guard let units, !units.isEmpty, units.allSatisfy(words.contains) else { return }
+            ?? (s.language == "EN" ? label.split(separator: " ").map(String.init) : Self.segment(label, checkWord))
+        guard let units, !units.isEmpty, units.allSatisfy(checkWord) else { return }
         func r(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
         let obj: [String: Any] = [
             "type": "stroke",
@@ -129,14 +143,14 @@ final class DailyRecorder {
     }
 
     /// 连写的拼音切成词表里的单元（切不开返回 nil）。
-    private static func segment(_ s: String, _ vocab: Set<String>) -> [String]? {
+    private static func segment(_ s: String, _ contains: (String) -> Bool) -> [String]? {
         let c = Array(s)
         guard !c.isEmpty else { return nil }
         var prev = [Int?](repeating: nil, count: c.count + 1)
         var ok = [Bool](repeating: false, count: c.count + 1)
         ok[0] = true
         for i in 0..<c.count where ok[i] {
-            for j in (i + 1)...c.count where !ok[j] && vocab.contains(String(c[i..<j])) { ok[j] = true; prev[j] = i }
+            for j in (i + 1)...c.count where !ok[j] && contains(String(c[i..<j])) { ok[j] = true; prev[j] = i }
         }
         guard ok[c.count] else { return nil }
         var out: [String] = []
