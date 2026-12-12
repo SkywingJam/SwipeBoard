@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
         // 在键盘外点鼠标（换光标位置、点输入法候选窗）后，不再接着之前的状态补空格或整词删除。
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            AXCount.event("click")
             self?.controller.breakContext()
             self?.refreshFocusSecure()
         }
@@ -602,6 +603,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 try? text.write(toFile: out, atomically: true, encoding: .utf8)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { FileManager.default.createFile(atPath: out + ".mark", contents: nil) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { _ = marks; NSApp.terminate(nil) }
+            }
+        }
+        // 调试：--probe-ax-count <文件> 数后台的跨进程辅助功能调用（见 AXCount），每 2 秒把累计结果写进文件，
+        // PROBE_SECONDS 秒（默认 60）后写最后一次并退出。不显示键盘、不发按键，只照常运行、数数。
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-ax-count"), i + 1 < CommandLine.arguments.count {
+            let out = CommandLine.arguments[i + 1]
+            let seconds = Double(ProcessInfo.processInfo.environment["PROBE_SECONDS"] ?? "") ?? 60
+            let start = ProcessInfo.processInfo.systemUptime
+            var visibleTicks = 0, ticks = 0
+            func write() {
+                let extra = "跟着输入框 \(followFocus)，键盘可见的采样 \(visibleTicks)/\(ticks)（每 0.5 秒一次）\n"
+                let text = AXCount.report(elapsed: ProcessInfo.processInfo.systemUptime - start, extra: extra)
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+            }
+            write()
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
+                guard let self else { return }
+                ticks += 1
+                if self.panel.isVisible { visibleTicks += 1 }
+                if ticks % 4 == 0 { write() }
+                if ProcessInfo.processInfo.systemUptime - start >= seconds {
+                    t.invalidate(); write(); NSApp.terminate(nil)
+                }
             }
         }
         // 调试：--probe-dictation-menu <文件> 启动 2 秒后，在前台 App 的菜单里找“开始听写”，写下找到的菜单项（不按，不开麦克风）。
@@ -1114,6 +1138,7 @@ extension AppDelegate: NSMenuDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
+            AXCount.event("appActivated")
             self.refreshFocusSecure()
             // 换到别的 App：之前的上下文（补空格、整词删除、撤销 / 重做删词）都是对旧 App 的，作废，
             // 否则点“重做”会给新 App 发 ⌘⇧Z。本程序自己被激活（切拼音时短暂激活）不算。
@@ -1127,6 +1152,7 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     private func refreshFocusSecure() {
+        AXCount.event("secureRefresh")
         focusSecure = nil
         controller.invalidateWordLearningContext()
         focusSecureSeq += 1
@@ -1134,7 +1160,7 @@ extension AppDelegate: NSMenuDelegate {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier else { return }
         learningQueue.async { [weak self] in
-            let secure = DailyRecorder.focusedIsSecure(pid: pid)
+            let secure = DailyRecorder.focusedIsSecure(pid: pid, site: "secure.learning")
             DispatchQueue.main.async {
                 guard let self, mine == self.focusSecureSeq else { return }
                 self.focusSecure = secure
@@ -1890,6 +1916,8 @@ if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
                       chinese: args.contains("--zh")))
 }
 
+// 在 AppDelegate 启动前打开计数：启动时第一次读焦点也要数进去。
+AXCount.enabled = args.contains("--probe-ax-count")
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

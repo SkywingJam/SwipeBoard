@@ -39,25 +39,26 @@ enum FocusReader {
     static func focused(pid: pid_t) -> Focus? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
-        guard let el: AXUIElement = attribute(app, kAXFocusedUIElementAttribute) else { return nil }
-        return info(of: el)
+        guard let el: AXUIElement = attribute(app, kAXFocusedUIElementAttribute, site: "probe") else { return nil }
+        return info(of: el, site: "probe")
     }
 
-    static func info(of el: AXUIElement) -> Focus {
+    static func info(of el: AXUIElement, site: String = "follow") -> Focus {
         AXUIElementSetMessagingTimeout(el, 0.3)
-        let role: String = attribute(el, kAXRoleAttribute) ?? "?"
+        let role: String = attribute(el, kAXRoleAttribute, site: site) ?? "?"
         var settable = DarwinBoolean(false)
+        AXCount.call(site, "settable")
         let valueSettable = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
-        let hasRange: CFTypeRef? = attribute(el, kAXSelectedTextRangeAttribute)
+        let hasRange: CFTypeRef? = attribute(el, kAXSelectedTextRangeAttribute, site: site)
         // 静态文字不算（Chrome 系浏览器打地址栏时，焦点会在地址栏和下拉列表里高亮的那条建议之间来回跳，
         // 那条建议是 AXStaticText，却报自己值可改、有选区；算进来的话键盘会跟着上下跳，2026-11-28 用户录屏）。
         let editable = textRoles.contains(role) || (role != kAXStaticTextRole && valueSettable && hasRange != nil)
-        return Focus(field: frame(of: el), caret: caret(of: el), role: role, editable: editable)
+        return Focus(field: frame(of: el, site: site), caret: caret(of: el, site: site), role: role, editable: editable)
     }
 
     /// 元素的范围，转成 Cocoa 屏幕坐标。
-    static func frame(of el: AXUIElement) -> CGRect? {
-        guard let posV: AXValue = attribute(el, kAXPositionAttribute), let sizeV: AXValue = attribute(el, kAXSizeAttribute),
+    static func frame(of el: AXUIElement, site: String) -> CGRect? {
+        guard let posV: AXValue = attribute(el, kAXPositionAttribute, site: site), let sizeV: AXValue = attribute(el, kAXSizeAttribute, site: site),
               CFGetTypeID(posV) == AXValueGetTypeID(), CFGetTypeID(sizeV) == AXValueGetTypeID() else { return nil }
         var p = CGPoint.zero, s = CGSize.zero
         guard AXValueGetValue(posV, .cgPoint, &p), AXValueGetValue(sizeV, .cgSize, &s) else { return nil }
@@ -65,14 +66,15 @@ enum FocusReader {
     }
 
     /// 光标所在的位置：选区的范围；选区为空时，有的 App 给 0 宽的框、有的给全 0，这时试光标前一个字。
-    static func caret(of el: AXUIElement) -> CGRect? {
-        guard let rangeV: AXValue = attribute(el, kAXSelectedTextRangeAttribute), CFGetTypeID(rangeV) == AXValueGetTypeID() else { return nil }
+    static func caret(of el: AXUIElement, site: String) -> CGRect? {
+        guard let rangeV: AXValue = attribute(el, kAXSelectedTextRangeAttribute, site: site), CFGetTypeID(rangeV) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
         guard AXValueGetValue(rangeV, .cfRange, &range) else { return nil }
         func bounds(_ r: CFRange) -> CGRect? {
             var r = r
             guard let arg = AXValueCreate(.cfRange, &r) else { return nil }
             var v: CFTypeRef?
+            AXCount.call(site, "bounds")
             guard AXUIElementCopyParameterizedAttributeValue(el, kAXBoundsForRangeParameterizedAttribute as CFString, arg, &v) == .success,
                   let v, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
             var rect = CGRect.zero
@@ -92,7 +94,8 @@ enum FocusReader {
         return CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
     }
 
-    private static func attribute<T>(_ el: AXUIElement, _ name: String) -> T? {
+    private static func attribute<T>(_ el: AXUIElement, _ name: String, site: String) -> T? {
+        AXCount.call(site, name)
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success, let v else { return nil }
         return v as? T

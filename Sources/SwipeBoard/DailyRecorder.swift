@@ -87,19 +87,21 @@ final class DailyRecorder {
         if IsSecureEventInputEnabled() { secure[id] = true; return }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { secure[id] = true; return }
         queue.async { [weak self] in
-            let isSecure = Self.focusedIsSecure(pid: pid)
+            let isSecure = Self.focusedIsSecure(pid: pid, site: "secure.daily")
             DispatchQueue.main.async { self?.secure[id] = isSecure }
         }
     }
 
     /// 焦点元素是不是密码框。读不到时当成是（宁可少记）。
-    static func focusedIsSecure(pid: pid_t) -> Bool {
+    static func focusedIsSecure(pid: pid_t, site: String) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         var focused: CFTypeRef?
+        AXCount.call(site, kAXFocusedUIElementAttribute)
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let el = focused else { return true }
         var sub: CFTypeRef?
+        AXCount.call(site, kAXSubroleAttribute)
         let err = AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
         // 没有子角色（普通文本框常见）是正常的；其他错误（超时、App 没响应）判断不出来，当成是。
         if err == .noValue || err == .attributeUnsupported { return false }

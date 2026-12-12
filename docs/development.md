@@ -188,6 +188,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--probe-wispr 文件` | 读 Wispr Flow 的免手持快捷键，启动 2 秒后模拟按一次（开始），`PROBE_TALK` 秒后（默认 6）再按一次（结束）。会开麦克风，只在用户在场时跑 |
 | `--probe-hold 键` | 显示键盘 1.5 秒后按住这个键不松开（看真实窗口里按下、弹出放大字母的样子）。量颜色要读截图的原始像素值：转成 sRGB 再比会被显示器配置文件放大（2026-11-28 踩过） |
 | `--probe-focus 文件` | 读前台 App 获得焦点的元素：角色、输入框和光标的位置写进文件，并在屏幕上画出来（红框输入框、蓝框光标）3 秒供截图对照；画好后写 `文件.mark`。`PROBE_DELAY=秒` 改启动后的等待（默认 2） |
+| `--probe-ax-count 文件` | 数本程序发出的跨进程辅助功能调用（`AXCount`）：照常运行（不显示键盘、不发按键），每 2 秒把累计结果写进文件，`PROBE_SECONDS=秒`（默认 60）后写最后一次并退出。文件里有总数、按来源（`follow` 跟着输入框、`follow.focused` 换 App 读焦点、`secure.learning` / `secure.daily` 密码框判断、`fullscreen` 全屏检测）的合计、每种调用的次数，和触发它们的事件数（`event.focusChange`、`event.click`、`event.appActivated`、`event.secureRefresh` 等），以及键盘可见的采样比例。用来对比改动前后；先退出正在用的 SwipeBoard，`-followFocus YES` 临时打开跟着输入框 |
 | 环境变量 `SWIPEBOARD_FOCUSLOG=文件`（探针运行时不学用词，免得测试词进用户词库） | 跟着输入框：每次读到焦点元素都记一行（时刻、角色、能不能输入、范围），挪键盘、因离开输入框隐藏时再各记一行（App、角色、光标、输入框、键盘位置、是否盖住）。配 `-followFocus YES` 启动参数临时打开这个设置（不改保存的设置） |
 | 环境变量 `SNAP_DICTATING=1`（配 `--snapshot`） | 截图里画听写中的语音输入按钮 |
 | 环境变量 `SNAP_HOVER=hide\|grip\|undo\|mic`（配 `--snapshot`） | 截图里画指针停在这个按钮上的悬浮效果 |
