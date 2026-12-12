@@ -127,7 +127,7 @@ final class FocusFollower {
         let mine = seq
         let pid = observedPID
         queue.async { [weak self] in
-            let info = FocusReader.info(of: element)
+            let info = FocusReader.info(of: LiveAXElement(element, site: "follow"))
             DispatchQueue.main.async {
                 guard let self, mine == self.seq, pid == self.observedPID else { return }
                 self.onRead?(info)

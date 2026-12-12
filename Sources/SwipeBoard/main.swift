@@ -46,9 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 跟着输入框：键盘上次是按哪个输入框摆的（屏幕坐标）。
     private var placedField: CGRect?
     private let learningQueue = DispatchQueue(label: "SwipeBoard.Learning", qos: .utility)
-    /// 焦点是不是密码框：nil 表示还不知道（刚换了焦点、正在读）。切换 App、点鼠标、显示键盘时在后台重读。
-    private var focusSecure: Bool?
-    private var focusSecureSeq = 0
+    /// 焦点是不是密码框（见 FocusSecureTracker）：换焦点、点鼠标、换 App 时作废，键盘显示着时在后台重读，显示键盘时一定重读。
+    private let focusSecure = FocusSecureTracker()
     /// 读得到触控板（触控板重连后会重新取设备，所以每次现读）。
     var gestureAvailable: Bool { TrackpadGestures.shared.deviceCount > 0 }
     private let dictation = Dictation()
@@ -149,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             AXCount.event("click")
             self?.controller.breakContext()
-            self?.refreshFocusSecure()
+            self?.refreshFocusSecure(.click)
         }
         setUpWordLearning()
 
@@ -195,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         // 焦点监听一直开着：密码框判断要知道焦点换了（如按 Tab 从普通输入框换到密码框）；
         // 只有打开“跟着输入框”时才弹出、挪动、隐藏键盘，也才让 Chrome、Electron 打开辅助功能支持。
-        focusFollower.onAnyChange = { [weak self] in self?.refreshFocusSecure() }
+        focusFollower.onAnyChange = { [weak self] in self?.refreshFocusSecure(.focusChange) }
         focusFollower.enhanced = followFocus
         focusFollower.enabled = true
         setUpStatusItem()
@@ -587,8 +586,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 let front = NSWorkspace.shared.frontmostApplication
                 var text = "前台：\(front?.localizedName ?? "?") \(front?.bundleIdentifier ?? "")\n"
                 var marks: [NSWindow] = []
-                if let front, let f = FocusReader.focused(pid: front.processIdentifier) {
+                if let front, let (f, legacy) = FocusReader.focused(pid: front.processIdentifier) {
                     text += "角色 \(f.role)，可输入 \(f.editable)\n输入框 \(f.field.map { NSStringFromRect($0) } ?? "读不到")\n光标 \(f.caret.map { NSStringFromRect($0) } ?? "读不到")\n"
+                    // 批量读和以前一个个读的结果对照（两次读之间光标、输入框可能刚好变了，不一致时再跑一次确认）。
+                    text += "和以前的读法一致 \(f == legacy)\n"
+                    if f != legacy {
+                        text += "以前的读法：角色 \(legacy.role)，可输入 \(legacy.editable)，输入框 \(legacy.field.map { NSStringFromRect($0) } ?? "读不到")，"
+                            + "光标 \(legacy.caret.map { NSStringFromRect($0) } ?? "读不到")\n"
+                    }
                     for (r, c) in [(f.field, NSColor.systemRed), (f.caret, NSColor.systemBlue)] {
                         guard let r else { continue }
                         let w = NSWindow(contentRect: r.insetBy(dx: -3, dy: -3), styleMask: .borderless, backing: .buffered, defer: false)
@@ -960,7 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             controller.reset()
             switchInputSource(to: controller.language.kind)
             panel.keyboardView.prepareToShow()
-            refreshFocusSecure()
+            refreshFocusSecure(.keyboardShown)   // 窗口还没出来（isVisible 还是 false），所以单独标明要读
             panel.placeOnCurrentScreen()
             if followFocus, let f = focusFollower.current { panel.placeNear(f); placedField = f.field }
             panel.orderFrontRegardless()
@@ -1124,6 +1129,7 @@ extension AppDelegate: NSMenuDelegate {
     var learnedWordCount: Int { controller.learnedWordCount }
 
     private func setUpWordLearning() {
+        configureFocusSecure()
         if let learnedWordsURL {
             do { try controller.loadLearnedWords(from: learnedWordsURL) } catch {
                 learnedWordsReadOnly = true
@@ -1134,12 +1140,12 @@ extension AppDelegate: NSMenuDelegate {
         controller.wordLearningIsSecure = { [weak self] in
             guard let self, self.wordLearning, learningAvailable else { return true }
             if IsSecureEventInputEnabled() { return true }
-            return self.focusSecure
+            return self.focusSecure.value
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             AXCount.event("appActivated")
-            self.refreshFocusSecure()
+            self.refreshFocusSecure(.appActivated)
             // 换到别的 App：之前的上下文（补空格、整词删除、撤销 / 重做删词）都是对旧 App 的，作废，
             // 否则点“重做”会给新 App 发 ⌘⇧Z。本程序自己被激活（切拼音时短暂激活）不算。
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
@@ -1148,22 +1154,20 @@ extension AppDelegate: NSMenuDelegate {
                 self.lastFrontPID = app.processIdentifier
             }
         }
-        refreshFocusSecure()
+        refreshFocusSecure(.startup)
     }
 
-    private func refreshFocusSecure() {
-        AXCount.event("secureRefresh")
-        focusSecure = nil
-        controller.invalidateWordLearningContext()
-        focusSecureSeq += 1
-        let mine = focusSecureSeq
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              pid != ProcessInfo.processInfo.processIdentifier else { return }
-        learningQueue.async { [weak self] in
-            let secure = DailyRecorder.focusedIsSecure(pid: pid, site: "secure.learning")
-            DispatchQueue.main.async {
-                guard let self, mine == self.focusSecureSeq else { return }
-                self.focusSecure = secure
+    private func refreshFocusSecure(_ trigger: FocusSecureTracker.Trigger) { focusSecure.refresh(trigger) }
+
+    /// 在 setUpWordLearning 开头调用（启动时其他回调都还没接上，之前不会有人调用 refreshFocusSecure）。
+    private func configureFocusSecure() {
+        focusSecure.keyboardVisible = { [weak self] in self?.panel.isVisible ?? false }
+        focusSecure.frontPID = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        focusSecure.onInvalidate = { [weak self] in self?.controller.invalidateWordLearningContext() }
+        focusSecure.query = { [learningQueue] pid, done in
+            learningQueue.async {
+                let secure = DailyRecorder.focusedIsSecure(pid: pid, site: "secure.learning")
+                DispatchQueue.main.async { done(secure) }
             }
         }
     }
