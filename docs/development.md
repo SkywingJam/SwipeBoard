@@ -33,6 +33,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 没有 Apple 开发者账号，没做公证：别人第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”（macOS 15 起右键打开不再管用），README 的“下载”一节写了步骤。
 - 现在只打 Apple 芯片（arm64）。Intel 版要 `swift build --arch arm64 --arch x86_64`，没有 Intel 机器测试，先不发。
 - 发版：先跑 `perf-check`，再用 `gh release create v版本 dist/*.zip dist/*.sha256 --prerelease` 上传。
+- 更新本机和 Mini 上装着的 App（v0.2.4、v0.2.5 都这样装）：先把 `/Applications/SwipeBoard.app` 打包备份到 `~/Library/Application Support/SwipeBoard/Backups/` 并解开核对；新包核对签名的 designated requirement 和旧版相同；用 JXA 的 `NSRunningApplication.terminate` 正常退出旧版（让它把词库写盘）；换掉 App；再用一次性 launchd 任务启动：plist 只有 `Label`、`ProgramArguments = ["/usr/bin/open", "-g", "/Applications/SwipeBoard.app"]`、`RunAtLoad`，`launchctl bootstrap gui/$(id -u)` 后等 `last exit code = 0`，再 `launchctl bootout`。最后核对：父进程是 1，`launchctl print gui/$(id -u)/application.com.skywingjam.swipeboard.*` 里没有 `CLAUDE` / `T3CODE_` / `CODEX_` 开头的环境变量（`ps eww` 在本机看不到环境变量，不能用来查），可执行文件的 SHA-256 和发布包一致。原因：代理会话直接启动的 App 会在 T3 关闭会话时被杀掉（pingdotgg/t3code#41178）；2026-12-12 Mini 上这样启动的 0.2.4 在会话结束后连续跑了 5 个半小时。
 - 打包标识 `com.skywingjam.swipeboard`（v0.2.0 起；之前是开发时的 `local.swipeboard`）。改标识会让辅助功能授权失效（要重新授权一次）；设置（UserDefaults 按标识存）由 `SettingsMigration` 在启动时从旧标识搬过来。以后不要再改。
 
 ## App 图标
