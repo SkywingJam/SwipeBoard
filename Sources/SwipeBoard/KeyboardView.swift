@@ -38,6 +38,8 @@ final class KeyboardView: NSView {
         addSubview(tintView)
         addSubview(topView)
         addSubview(keysView)
+        // 地球键的语言字样在按键底图层里面（盖在底图上、轨迹下面），见 globeLabelView。
+        keysView.addSubview(globeLabelView)
         addSubview(trailView)
         // 按键小图层（按下、浮起、删词、移动光标）在轨迹上面：浮起的键要盖住轨迹（方案 B）。
         addSubview(tilesView)
@@ -122,7 +124,8 @@ final class KeyboardView: NSView {
     // - 在一张大位图上局部重画也不划算：图层还拿着上一张图，改一个键也要先把整张位图（几 MB）复制一份，3–7 ms。
     // 所以每层都是“完整生成一张小图交给图层”，并且尽量不在操作那一帧生成：
     // - topView：拖动条和候选栏，只有顶部那一条。
-    // - keysView：按键底图，永远是“没按下任何键”的样子，按样子（大小写、符号层、语言）缓存，切换时直接换图。
+    // - keysView：按键底图，永远是“没按下任何键”的样子，按样子（大小写、符号层）缓存，切换时直接换图。
+    //   中英文的底图只差地球键上的语言字样：底图在地球键那块挖空（透明），由子图层 globeLabelView 按语言补上，两种语言共用底图。
     // - tilesView：按下的键、删词时的退格键、移动光标时的空格键，各自一张键大小的小图盖在底图上。小图按状态缓存。
     // - trailView：滑动轨迹（彗星尾），CAShapeLayer 填充一条路径；尾巴随时间缩短时由它自己的定时器更新路径。
     // 顶层也按内容缓存几张，候选变了重画时先铺一张不随候选变的底（topBase）。弹出的放大字母按键缓存。
@@ -136,19 +139,33 @@ final class KeyboardView: NSView {
             let f = self.keysView.frame
             NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
             self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: self.currentLook, live: false)
+            self.clearGlobeHole()
         }
         v.cachedImage = { [unowned self] scale in
-            let look = self.currentLook, f = self.keysView.frame
+            let look = self.baseKey(self.currentLook), f = self.keysView.frame
             guard let img = self.keysCache[look], img.width == PaintView.pixels(f.width, scale),
                   img.height == PaintView.pixels(f.height, scale) else { return nil }
             return img
         }
         v.didRender = { [unowned self] img in
-            self.keysCache[self.currentLook] = img
+            self.keysCache[self.baseKey(self.currentLook)] = img
             self.onFreshRender?("按键底图")
             self.scheduleKeysPrewarm()
         }
         v.name = "按键底图"
+        return v
+    }()
+    /// 地球键那块（globeHole）：现在语言的样子，按语言缓存（globeLabelCache）。是 keysView 的子图层，
+    /// 范围就是底图上挖空的那块，合起来和整张现画的底图逐像素一样（每个像素只来自其中一层）。
+    private lazy var globeLabelView: PaintView = {
+        let v = PaintView { [unowned self] _ in self.paintGlobeHole(look: self.currentLook) }
+        v.cachedImage = { [unowned self] scale in self.globeLabelCache[self.globeLabelKey(self.currentLook.language, scale: scale)] }
+        v.didRender = { [unowned self] img in
+            self.globeLabelCache[self.globeLabelKey(self.currentLook.language, scale: v.scale)] = img
+            self.onFreshRender?("地球键字样")
+            self.scheduleKeysPrewarm()
+        }
+        v.name = "地球键字样"
         return v
     }()
     private let tilesView = PassThroughView()
@@ -186,6 +203,16 @@ final class KeyboardView: NSView {
         var shift: ShiftState
         var language: String
     }
+    /// 按键底图缓存的键：层和 Shift。语言只影响地球键的字样，不在底图里（见 globeLabelView）；
+    /// 不挖地球键那块时（usesGlobeHole，只有截图）底图里有字样，带上语言。
+    private struct BaseLook: Hashable {
+        var layer: Layer
+        var shift: ShiftState
+        var language: String?
+    }
+    private func baseKey(_ look: KeysLook) -> BaseLook {
+        BaseLook(layer: look.layer, shift: look.shift, language: usesGlobeHole ? nil : look.language)
+    }
     private var drawnLook: KeysLook?
 
     /// 符号层上没有字母键，也没有 Shift 键，Shift 不影响它的样子，统一记成“关”（少画几种底图）。
@@ -194,8 +221,13 @@ final class KeyboardView: NSView {
                  language: controller.currentLanguage)
     }
 
-    // 按键底图按样子缓存，其他常用样子在空闲时提前画好（见上面“分层重画”）。
-    private var keysCache: [KeysLook: CGImage] = [:]
+    // 按键底图按样子（层、Shift）缓存，中英文共用；其他常用样子在空闲时提前画好（见上面“分层重画”）。
+    private var keysCache: [BaseLook: CGImage] = [:]
+    /// 地球键那块按语言缓存（见 globeLabelView）。
+    private var globeLabelCache: [String: CGImage] = [:]
+    private func globeLabelKey(_ language: String, scale: CGFloat) -> String {
+        "\(language)|\(globeHole)|\(theme.name)|\(fontScale)|\(scale)"
+    }
     private var prewarmScheduled = false
     /// 停止操作（按下、拖动、松开、鼠标移动，拖动或缩放窗口结束）多久之后开始提前画图，之后每两张之间留多久（让鼠标事件插得进来）。
     /// 以前每 0.3 秒才画一张，刚显示键盘、刚切换样子后一两秒内要用的图常常还没画好
@@ -236,7 +268,8 @@ final class KeyboardView: NSView {
     }
 
     /// 画一张还没画好的图，按用得到的先后：
-    /// 1. 切换语言那一帧要用的：另一种语言同样层、同样 Shift 的底图（Shift 开着时也切得过去），另一种语言的小写；
+    /// 1. 切换语言那一帧要用的：同样层、同样 Shift 的底图（Shift 开着时也切得过去）和小写的底图（中英文共用），
+    ///    各语言地球键那块的图；
     ///    顶层不随候选变的底（topBase，之后每次出候选都用）；候选清空后的候选栏；地球键按下、松开后的小图（大屏模式是浮起的样子，带投影，现画最贵）。
     /// 2. 当前语言点一下就到的：另一层（字母层上是符号层）的底图，大屏模式（浮起）下符号层切换键浮起、浮起时按下的小图，
     ///    和松开后光标下那个键的这两种小图（马上切回来也不用现画）；小写、Shift 的底图和 Shift 键的这几张小图；
@@ -252,12 +285,12 @@ final class KeyboardView: NSView {
         tileCache.budget = tileBudget
         popupCache.budget = popupBudget
         func looks(_ ls: [KeysLook]) -> Bool {
-            guard let look = ls.first(where: { keysCache[$0] == nil }), let img = renderKeys(look: look, scale: scale) else { return false }
-            keysCache[look] = img
+            guard let look = ls.first(where: { keysCache[baseKey($0)] == nil }), let img = renderKeys(look: look, scale: scale) else { return false }
+            keysCache[baseKey(look)] = img
             return true
         }
-        if looks([cur] + others.flatMap { [KeysLook(layer: cur.layer, shift: cur.shift, language: $0),
-                                            KeysLook(layer: .letters, shift: .off, language: $0)] }) { return true }
+        if looks([cur, KeysLook(layer: .letters, shift: .off, language: cur.language)]) { return true }
+        if prewarmGlobeLabels([cur.language] + others, scale: scale) { return true }
         if prewarmTopBase(scale: scale) { return true }
         if prewarmClearedTop(scale: scale) { return true }
         if prewarmGlobeTiles(others: others, scale: scale) { return true }
@@ -373,15 +406,71 @@ final class KeyboardView: NSView {
         return false
     }
 
-    /// 离屏画一张某种样子的按键底图（范围、格式、色彩空间和 keysView 现画的一致）。
-    private func renderKeys(look: KeysLook, scale: CGFloat) -> CGImage? {
+    /// 离屏画一张某种样子的按键底图（范围、格式、色彩空间和 keysView 现画的一致，地球键那块挖空）。
+    /// hole 为 false 时不挖（测速比较用）。
+    private func renderKeys(look: KeysLook, scale: CGFloat, hole: Bool = true) -> CGImage? {
         let f = keysView.frame
         guard let ctx = PaintView.makeBitmap(size: f.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
         PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: f.size), scale: scale) { r in
             NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
             self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: look, live: false)
+            if hole { self.clearGlobeHole() }
         }
         return ctx.makeImage()
+    }
+
+    /// 底图上挖空、由 globeLabelView 补上的那块（视图坐标，对齐到整像素）：地球键本身，顶边往下让出上一排键投影的余量。
+    /// 只有地球键的字样随语言变；左右两个键（符号层切换键、空格）和下面（键盘边）在各层、各种 Shift 下都一样，
+    /// 上一排的键随层和 Shift 变（Shift 键的底色、符号层的标点键），它们的投影伸出键最多 keyShadowMargin，所以让开。
+    /// 这样这块只随语言变，按语言缓存就够。测速（keysTrimMismatchForBench）逐字节检查拼起来和整张现画的一样。
+    private var globeHole: CGRect {
+        guard let globe = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .globe }) else { return .zero }
+        let r = keyRect(globe)
+        let top = r.minY + Self.keyShadowMargin + 1
+        let s = keysView.scale
+        let px = CGRect(x: r.minX * s, y: top * s, width: r.width * s, height: (r.maxY - top) * s).integral
+        return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+    }
+
+    /// 在现在的画布（视图坐标）上把地球键那块清成透明（不挖的时候什么都不做）。
+    private func clearGlobeHole() {
+        guard usesGlobeHole else { return }
+        NSGraphicsContext.current?.cgContext.clear(globeHole)
+    }
+
+    /// 底图挖不挖地球键那块：和 keysFrame 裁不裁顶栏一样，高度不是整数 pt 时（只有截图 --snapshot）不挖，
+    /// 地球键那块的子图层藏起来。那时截图（cacheDisplay 合成各层的图）里两层的接缝落在半个像素上，
+    /// 那一行像素和整张底图差一点（2026-12-12 实测一行、约 190 像素）。截图不用缓存，不挖也不费内存。
+    private var usesGlobeHole: Bool { bounds.height == bounds.height.rounded() }
+
+    /// 画地球键那块（画布的原点在 globeHole 的左上角）：和整张底图一样按顺序画碰得到这块的键，只留这块里的像素。
+    private func paintGlobeHole(look: KeysLook) {
+        let hole = globeHole
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.translateBy(x: -hole.minX, y: -hole.minY)
+        ctx.clip(to: hole)
+        for key in KeyboardLayout.keys(for: look.layer)
+        where keyRect(key).insetBy(dx: -Self.keyShadowMargin - 1, dy: -Self.keyShadowMargin - 1).intersects(hole) {
+            drawKey(key, look: look, state: nil, u: unit)
+        }
+    }
+
+    /// 离屏画一张地球键那块的图（和 globeLabelView 现画的一样）。
+    private func renderGlobeLabel(look: KeysLook, scale: CGFloat) -> CGImage? {
+        let hole = globeHole
+        guard let ctx = PaintView.makeBitmap(size: hole.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
+        PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: hole.size), scale: scale) { _ in self.paintGlobeHole(look: look) }
+        return ctx.makeImage()
+    }
+
+    /// 画 langs 里第一种还没缓存的地球键那块。
+    private func prewarmGlobeLabels(_ langs: [String], scale: CGFloat) -> Bool {
+        guard usesGlobeHole else { return false }
+        let cur = currentLook
+        guard let lang = langs.first(where: { globeLabelCache[globeLabelKey($0, scale: scale)] == nil }),
+              let img = renderGlobeLabel(look: KeysLook(layer: cur.layer, shift: cur.shift, language: lang), scale: scale) else { return false }
+        globeLabelCache[globeLabelKey(lang, scale: scale)] = img
+        return true
     }
 
     /// 测速用：模拟收起再显示键盘（缓存全清，整块重画）。
@@ -390,12 +479,25 @@ final class KeyboardView: NSView {
         prepareToShow()
     }
 
-    /// 测速用：按键底图层去掉了上面的顶栏区域（keysFrame），检查生成的底图和以前整块键盘大小的图一样：在整块键盘大小的
-    /// 位图上画，返回不一样的像素数——范围外不透明度不为 0 的像素，加上范围内和 renderKeys 逐字节不同的像素。
-    /// 漏画检查 staleForBench 允许每个通道差 8，淡的投影边被裁掉它看不出来。每种语言的小写、Shift、符号层。
-    func keysTrimMismatchForBench() -> Int {
+    /// 测速用：按键底图层去掉了上面的顶栏区域（keysFrame），并挖掉地球键那块（globeHole，由 globeLabelView 按语言补上）。
+    /// 检查两层拼起来和以前整块键盘大小的整张图一样：在整块键盘大小的位图上画，返回不一样的像素数——范围外不透明度不为 0
+    /// 的像素，加上范围内和“底图 + 地球键那块”逐字节不同的像素。漏画检查 staleForBench 允许每个通道差 8，淡的投影边被裁掉、
+    /// 拼接差 1 它看不出来。每种语言的小写、Shift、大写锁定、符号层。
+    /// 另外逐字节比较两种语言的整张底图：不同的像素必须都在 globeHole 里（中英文共用底图的前提），在外面的也计入。
+    /// verbose 时打印两种语言不同的像素数和范围。
+    func keysTrimMismatchForBench(verbose: Bool = false) -> Int {
         let s = keysView.scale
         var n = 0
+        let hole = globeHole, f = keysView.frame
+        /// 底图和地球键那块按窗口里的层次拼成一张 keysFrame 大小的图。
+        func composite(_ look: KeysLook) -> CGImage? {
+            guard let base = renderKeys(look: look, scale: s), let label = renderGlobeLabel(look: look, scale: s),
+                  let ctx = PaintView.makeBitmap(size: f.size, scale: s, colorSpace: nil) else { return nil }
+            ctx.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
+            ctx.draw(label, in: CGRect(x: ((hole.minX - f.minX) * s).rounded(), y: ((f.maxY - hole.maxY) * s).rounded(),
+                                       width: CGFloat(label.width), height: CGFloat(label.height)))
+            return ctx.makeImage()
+        }
         /// 在 canvas 上画，和 actual（范围是 inner）比较。两个范围都在整像素上。
         func compare(_ actual: CGImage?, inner: CGRect, canvas: CGRect, _ draw: () -> Void) {
             guard let actual, let ctx = PaintView.makeBitmap(size: canvas.size, scale: s, colorSpace: nil) else { n += 1; return }
@@ -418,10 +520,47 @@ final class KeyboardView: NSView {
                 }
             }
         }
-        for lang in controller.languages.map(\.label) {
-            for look in [KeysLook(layer: .letters, shift: .off, language: lang), KeysLook(layer: .letters, shift: .once, language: lang),
-                         KeysLook(layer: .symbols, shift: .off, language: lang)] {
-                compare(renderKeys(look: look, scale: s), inner: keysView.frame, canvas: bounds) { self.drawKeys(in: self.bounds, look: look, live: false) }
+        let langs = controller.languages.map(\.label)
+        // 地球键那块只按语言缓存：同一种语言在各层、各种 Shift 下画出来要逐字节一样。
+        for lang in langs {
+            let looks = [(Layer.letters, ShiftState.off), (.letters, .once), (.letters, .locked), (.symbols, .off)]
+                .compactMap { renderGlobeLabel(look: KeysLook(layer: $0.0, shift: $0.1, language: lang), scale: s) }
+            guard looks.count == 4, let first = looks.first else { n += 1; continue }
+            for img in looks.dropFirst() {
+                let d = PaintView.exactDiffPixels(first, img)
+                if d != 0 { print("  地球键那块（\(lang)）随层或 Shift 变了：\(d) 像素"); n += d }
+            }
+        }
+        for (layer, shift) in [(Layer.letters, ShiftState.off), (.letters, .once), (.letters, .locked), (.symbols, .off)] {
+            var full: [CGImage] = []
+            for lang in langs {
+                let look = KeysLook(layer: layer, shift: shift, language: lang)
+                compare(composite(look), inner: f, canvas: bounds) { self.drawKeys(in: self.bounds, look: look, live: false) }
+                if let img = renderKeys(look: look, scale: s, hole: false) { full.append(img) } else { n += 1 }
+            }
+            // 两种语言的整张底图：不同的像素都应在 globeHole 里。
+            guard full.count == langs.count, let a = full.first else { continue }
+            let hx = Int(((hole.minX - f.minX) * s).rounded()), hy = Int(((hole.minY - f.minY) * s).rounded())
+            let hw = Int((hole.width * s).rounded()), hh = Int((hole.height * s).rounded())
+            for b in full.dropFirst() {
+                guard let da = a.dataProvider?.data, let db = b.dataProvider?.data, a.width == b.width, a.height == b.height,
+                      a.bytesPerRow == b.bytesPerRow, let pa = CFDataGetBytePtr(da), let pb = CFDataGetBytePtr(db) else { n += 1; continue }
+                var diff = 0, outside = 0
+                var box = (x0: Int.max, y0: Int.max, x1: -1, y1: -1)
+                for y in 0..<a.height {
+                    for x in 0..<a.width {
+                        let i = y * a.bytesPerRow + x * 4
+                        guard pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2] || pa[i + 3] != pb[i + 3] else { continue }
+                        diff += 1
+                        box = (min(box.x0, x), min(box.y0, y), max(box.x1, x), max(box.y1, y))
+                        if x < hx || y < hy || x >= hx + hw || y >= hy + hh { outside += 1 }
+                    }
+                }
+                n += outside
+                if verbose || outside > 0 {
+                    print("  两种语言的底图（\(layer)、Shift \(shift)）：\(diff) 像素不同，范围 x \(box.x0)–\(box.x1)、y \(box.y0)–\(box.y1)；"
+                          + "挖空的地球键那块 x \(hx)–\(hx + hw - 1)、y \(hy)–\(hy + hh - 1)，在外面的 \(outside) 像素")
+                }
             }
         }
         return n
@@ -432,7 +571,7 @@ final class KeyboardView: NSView {
         func sum<K>(_ d: [K: CGImage]) -> Int { d.values.reduce(0) { $0 + ImageCache.bytes(of: $1) } }
         let keys = sum(keysCache), topBase = sum(topBaseCache)
         let total = keys + tileCache.bytes + popupCache.bytes + topBase + sum(topCache) + (clearedTop.map { ImageCache.bytes(of: $0.image) } ?? 0)
-            + sum(keyBaseCache) + sum(liftBaseCache) + sum(popupBaseCache)
+            + sum(keyBaseCache) + sum(liftBaseCache) + sum(popupBaseCache) + sum(globeLabelCache)
         return (keys, tileCache.bytes, popupCache.bytes, topBase,
                 PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count, total)
     }
@@ -469,7 +608,7 @@ final class KeyboardView: NSView {
     /// 能发现“画按键时读了样子以外的状态”：那样缓存的图会和现画的不一样。
     func staleKeysCachePixels() -> Int? {
         let scale = keysView.scale
-        guard let cached = keysCache[currentLook], let fresh = renderKeys(look: currentLook, scale: scale) else { return nil }
+        guard let cached = keysCache[baseKey(currentLook)], let fresh = renderKeys(look: currentLook, scale: scale) else { return nil }
         return PaintView.diffPixels(cached, fresh)
     }
 
@@ -477,12 +616,12 @@ final class KeyboardView: NSView {
 
     /// 测速用：窗口里每帧做的事——有待重画的层生成新图。
     func commitForBench() {
-        for v in [topView, keysView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
+        for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
     /// 测速用：把各层都标成要重画（窗口换到倍数不同的屏幕时 AppKit 会这样做）。
     func markAllDirtyForBench() {
-        for v in [topView, keysView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
+        for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
     }
 
     /// 测速用：各层图层里的图和这一层现在需要的像素尺寸、倍数不一样的，返回说明。
@@ -490,11 +629,12 @@ final class KeyboardView: NSView {
     func layerSizeMismatchForBench(checkGrid: Bool) -> [String] {
         let s = keysView.scale
         var views: [PaintView] = [topView, keysView] + tilesView.subviews.compactMap { $0 as? PaintView }
+        if !globeLabelView.isHidden { views.append(globeLabelView) }
         if !popupView.isHidden { views.append(popupView) }
         if !bubbleView.isHidden { views.append(bubbleView) }
         var bad: [String] = []
         for v in views {
-            let f = v.frame
+            let f = v.convert(v.bounds, to: self)
             guard let c = v.layer?.contents else { bad.append("\(v.name) 没有图"); continue }
             let img = c as! CGImage
             let w = PaintView.pixels(f.width, s), h = PaintView.pixels(f.height, s)
@@ -582,6 +722,7 @@ final class KeyboardView: NSView {
         }
         blit(topView)
         blit(keysView)
+        if !globeLabelView.isHidden { blit(globeLabelView) }
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
         for t in tilesView.subviews { blit(t) }
         if !popupView.isHidden { blit(popupView) }
@@ -606,7 +747,7 @@ final class KeyboardView: NSView {
     func releaseForHide() {
         cancelGesture()
         releaseCaches()
-        for v in [topView, keysView, popupView, bubbleView] { v.layer?.contents = nil }
+        for v in [topView, keysView, globeLabelView, popupView, bubbleView] { v.layer?.contents = nil }
         for (_, t) in tiles { t.view.removeFromSuperview() }
         tiles = [:]
         setBubble(nil)
@@ -645,6 +786,7 @@ final class KeyboardView: NSView {
     /// 释放缓存的图（缩放、换主题、字号时作废）。
     func releaseCaches() {
         keysCache = [:]
+        globeLabelCache = [:]
         tileCache.removeAll()
         popupCache.removeAll()
         topBaseCache = [:]
@@ -746,7 +888,9 @@ final class KeyboardView: NSView {
     private func syncKeys() {
         let look = currentLook
         if look != drawnLook {
-            keysView.needsDisplay = true
+            // 切换语言只换地球键那块；底图中英文共用，不用换。
+            if baseKey(look) != drawnLook.map(baseKey) { keysView.needsDisplay = true }
+            if look.language != drawnLook?.language { globeLabelView.needsDisplay = true }
             drawnLook = look
             prewarmGen += 1
             // 换了样子（如切换了语言），接下来可能用到的图也变了。
@@ -964,6 +1108,8 @@ final class KeyboardView: NSView {
         topView.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                height: ((keysOrigin.y - unit * KeyboardLayout.numberRowHeight) * s).rounded(.up) / s)
         keysView.frame = keysFrame
+        globeLabelView.frame = globeHole.offsetBy(dx: -keysView.frame.minX, dy: -keysView.frame.minY)
+        globeLabelView.isHidden = !usesGlobeHole
         tilesView.frame = bounds
         trailView.frame = bounds
         trailView.headWidth = trailWidth
@@ -2335,6 +2481,20 @@ final class PaintView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
         ctx.restoreGState()
+    }
+
+    /// 两张图逐字节比较，返回不同的像素数。尺寸、格式不同时返回总像素数。
+    static func exactDiffPixels(_ a: CGImage, _ b: CGImage) -> Int {
+        guard a.width == b.width, a.height == b.height, a.bytesPerRow == b.bytesPerRow, a.bitsPerPixel == 32, b.bitsPerPixel == 32,
+              let da = a.dataProvider?.data, let db = b.dataProvider?.data,
+              let pa = CFDataGetBytePtr(da), let pb = CFDataGetBytePtr(db) else { return max(a.width * a.height, b.width * b.height) }
+        var n = 0
+        for y in 0..<a.height {
+            let row = y * a.bytesPerRow
+            for i in stride(from: row, to: row + a.width * 4, by: 4)
+            where pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2] || pa[i + 3] != pb[i + 3] { n += 1 }
+        }
+        return n
     }
 
     /// 两张同尺寸的图逐像素比较，返回差别明显（任一通道差超过 8）的像素数。尺寸不同时返回总像素数。

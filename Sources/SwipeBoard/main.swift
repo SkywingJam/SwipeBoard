@@ -1820,7 +1820,8 @@ enum DrawBench {
         view.commitForBench()
         if topBaseMismatch > 0 { stale = max(stale, topBaseMismatch); staleAt = "顶层铺底和整个现画不一样" }
 
-        // 按键底图层去掉了顶栏区域（keysFrame）：生成的底图和整块键盘大小的图逐字节一样。深色、浅色外观，普通、大屏（字号大）、高对比。
+        // 按键底图层去掉了顶栏区域（keysFrame）、挖掉了地球键那块（由 globeLabelView 按语言补上）：拼起来和整块键盘大小的图逐字节一样，
+        // 两种语言的整张底图只在地球键那块不同。深色、浅色外观，普通、大屏（字号大）、高对比。
         var marginInk = 0
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             view.appearance = NSAppearance(named: appearance)
@@ -1829,15 +1830,16 @@ enum DrawBench {
                 o.enabled = mode != "普通"
                 o.highContrast = mode == "高对比"
                 view.bigScreen = o
-                let n = autoreleasepool { view.keysTrimMismatchForBench() }
-                if n > 0 { print("按键底图裁掉顶栏后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
+                if verbose { print("  \(appearance.rawValue)、\(mode)：") }
+                let n = autoreleasepool { view.keysTrimMismatchForBench(verbose: verbose) }
+                if n > 0 { print("按键底图裁掉顶栏、挖掉地球键后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
                 marginInk += n
             }
         }
         view.appearance = nil
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
-        if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏后和整张图不一样" }
+        if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏、挖掉地球键后和整张图不一样" }
 
         // 预画调度和图片缓存的回归检查（缩放时停、收起时按着键、换像素倍数、打开放大字母），见 DrawRegressions。
         let reg = DrawRegressions.run(view: view, clock: clock, controller: controller, takePreviews: {
