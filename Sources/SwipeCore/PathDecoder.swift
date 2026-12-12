@@ -518,6 +518,11 @@ public final class PathDecoder: StrokeRecognizer {
         }
     }
 
+    func pinyinHintIndex(_ spelling: String, title: String) -> Int? {
+        guard joiner.isEmpty, let id = unitIndex[spelling], let hint = units[id].hint else { return nil }
+        return hint.split(separator: "/").firstIndex(of: Substring(title))
+    }
+
     /// 有候选拆分时用原拆分。连写拼音优先取词表中的整项，其次取最少单元的拆法。
     public func learningUnits(for label: String, units: [String]? = nil) -> [String] {
         if let units, !units.isEmpty { return units }

@@ -107,6 +107,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--check-packed-case"), i + 1 < 
     exit(failures == 0 ? 0 : 1)
 }
 if CommandLine.arguments.contains("--check-input-regressions") {
+    try checkSplitPinyin()
     try checkPersonalFocus()
     try checkLexiconMigration()
     try checkTypedSymbol()
@@ -304,6 +305,7 @@ if !evalOnly {
     checkLexiconStartupNotices()
     checkFling()
     try checkWordLearning()
+    try checkSplitPinyin()
     try checkWordPairLearning()
     print("\n[输入逻辑]")
     let enDecoder = try PathDecoder.load("words-en")!

@@ -20,6 +20,7 @@ final class SystemCandidates {
 
     private let queue = DispatchQueue(label: "SwipeBoard.SystemCandidates")
     private var generation = 0
+    private var currentGeneration = 0
     private(set) var current: Snapshot?
 
     /// 候选变化时在主线程调用。
@@ -45,13 +46,17 @@ final class SystemCandidates {
         }
     }
 
-    /// 选中第 index 个候选。成功返回 true（在后台执行，结果回到主线程）。
-    func pick(_ index: Int, completion: @escaping (Bool) -> Void) {
-        guard let snap = current, index < snap.buttons.count else { completion(false); return }
+    /// 已显示的旧候选在新一轮读取完成前仍可点击，但不能用它推断新一轮的整词。
+    func pick(_ index: Int, completion: @escaping (Bool, String?) -> Void) {
+        guard let snap = current, snap.buttons.indices.contains(index) else { completion(false, nil); return }
         let button = snap.buttons[index]
+        let fresh = currentGeneration == generation && snap.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
         queue.async {
             let ok = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-            DispatchQueue.main.async { completion(ok) }
+            DispatchQueue.main.async {
+                let sameApp = snap.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
+                completion(ok, ok && fresh && sameApp ? snap.titles[index] : nil)
+            }
         }
     }
 
@@ -61,6 +66,7 @@ final class SystemCandidates {
             let found = Self.read(pid: pid)
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
+                self.currentGeneration = gen
                 let titles = found?.titles ?? []
                 if titles != (self.current?.titles ?? []) || (found == nil) != (self.current == nil) {
                     self.current = found

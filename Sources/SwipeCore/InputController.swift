@@ -112,6 +112,7 @@ public final class InputController {
     private var previewFocus = (generation: 0, usesPersonalData: false)
     private let userLexicon = UserLexicon()
     private let learningLabeler = ImplicitLabeler()
+    private var splitPinyin = SplitPinyinLearning()
     /// 最近确认的英文词。整词退格时保留，供随后的重滑或手打改正使用。
     private var confirmedLearningWord: String?
     private var canLearn: Bool { !suppressOutput && wordLearningIsSecure?() == false }
@@ -167,6 +168,7 @@ public final class InputController {
     /// 开始输入前载入。文件不存在时使用空词库。
     public func loadLearnedWords(from url: URL = UserLexicon.defaultURL) throws {
         try userLexicon.load(from: url)
+        splitPinyin = SplitPinyinLearning()
         invalidateWordLearningContext()
     }
 
@@ -179,11 +181,13 @@ public final class InputController {
     public var learnedWordCount: Int { userLexicon.learnedCount }
 
     public func clearLearnedWords() {
+        splitPinyin = SplitPinyinLearning()
         invalidateWordLearningContext()
         userLexicon.clear()
     }
 
     public func forgetLearnedWord(_ word: String, in kind: Language.Kind) {
+        if kind == .pinyin { splitPinyin = SplitPinyinLearning() }
         invalidateWordLearningContext()
         userLexicon.forget(word, in: kind)
     }
@@ -210,12 +214,30 @@ public final class InputController {
         let revision = learningLabeler.revision
         return { [weak self] in
             guard let self, !self.busy, self.learningLabeler.revision == revision else { return }
-            if self.canLearn {
-                self.learningLabeler.acceptSystemCandidate()
-            } else {
-                self.learningLabeler.handle(.contextBreak)
-            }
+            _ = self.confirmPinyin(title: nil)
         }
+    }
+
+    /// 点选开始时取得回调。nil 表示只能按原来的规则逐笔学习（如数字键回退）。
+    package func systemCandidateSelection() -> (String?) -> Void {
+        let revision = learningLabeler.revision
+        let eligible = language.kind == .pinyin && !busy && canLearn
+        return { [weak self] title in
+            guard let self, !self.busy, self.learningLabeler.revision == revision else { return }
+            let single = eligible ? self.confirmPinyin(title: title) : nil
+            self.breakContext()
+            // 只有明确点中的单字能跨过这次选字，其他上下文中断一律丢弃。
+            self.splitPinyin.previous = single
+        }
+    }
+
+    private func confirmPinyin(title: String?) -> SplitPinyinLearning.Single? {
+        guard canLearn, let decoder = language.recognizer as? PathDecoder else {
+            learningLabeler.handle(.contextBreak)
+            return nil
+        }
+        learningLabeler.acceptSystemCandidate()
+        return splitPinyin.finish(title: title, decoder: decoder, lexicon: userLexicon)
     }
 
     private func publish(_ event: InputEvent, allowLearning: Bool = true) {
@@ -227,6 +249,9 @@ public final class InputController {
         default:
             if allowLearning, canLearn {
                 learningLabeler.handle(event)
+                if language.kind == .pinyin, case .tap = event {
+                    splitPinyin.flush(into: userLexicon)
+                }
             } else {
                 learningLabeler.handle(.contextBreak)
             }
@@ -235,12 +260,21 @@ public final class InputController {
     }
 
     private func learn(_ evidence: ImplicitLabeler.LearningEvidence) {
-        guard let decoder = language.recognizer as? PathDecoder else { return }
+        guard let decoder = language.recognizer as? PathDecoder else {
+            splitPinyin.reset()
+            confirmedLearningWord = nil
+            return
+        }
         let units: [String]
         switch evidence {
         case let .confirmed(label, parts):
             units = decoder.learningUnits(for: label, units: parts)
+            if language.kind == .pinyin {
+                splitPinyin.append(units, lexicon: userLexicon)
+                return
+            }
         case let .deleted(label, parts):
+            if language.kind == .pinyin { splitPinyin.flush(into: userLexicon) }
             userLexicon.reject(decoder.learningUnits(for: label, units: parts), in: language.kind,
                                after: confirmedLearningWord)
             return
@@ -248,6 +282,12 @@ public final class InputController {
             guard UserLexicon.isUnit(label) else { confirmedLearningWord = nil; return }
             units = decoder.learningUnits(for: label)
         case .boundary:
+            // 回车、句末标点会在同一次按键中先确认再断句，不能丢掉已确认的各笔。
+            if splitPinyin.hasStrokes && canLearn {
+                splitPinyin.flush(into: userLexicon)
+            } else {
+                splitPinyin.reset()
+            }
             confirmedLearningWord = nil
             return
         }

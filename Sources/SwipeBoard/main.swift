@@ -946,17 +946,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 选中第 i 个系统候选：先对候选按钮执行“按下”，不行就发数字键（系统拼音用 1–9、0 选当前页的候选）。
     private func pickSystemCandidate(_ i: Int) {
-        // 选中系统候选算一次确认：学这个拼音（要在 breakContext 之前）。
-        let confirm = controller.systemCandidateConfirmation()
-        systemCandidates.pick(i) { [weak self] ok in
+        let finish = controller.systemCandidateSelection()
+        systemCandidates.pick(i) { [weak self] ok, title in
             guard let self else { return }
-            if ok { confirm?() }
             if !ok, i < 10 {
-                // 按不动候选时退回按数字键选，也算一次确认。
+                // 数字键回退无法核实选中的汉字，仍只学原来的拼音单元。
                 EventTextSink().insert(i == 9 ? "0" : String(i + 1))
-                confirm?()
             }
-            self.controller.breakContext()
+            finish(title)
             self.systemCandidates.refreshSoon()
         }
     }
