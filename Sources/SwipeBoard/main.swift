@@ -172,6 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
         // 四指轻点触控板：开关键盘（用私有框架，加载失败就没有这个功能）。
         TrackpadGestures.shared.onFourFingerTap = { [weak self] in self?.toggle() }
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
+            probeGesture(out: CommandLine.arguments[i + 1])   // 在 start 之前：第一次取设备也要记下来
+        }
         TrackpadGestures.shared.start()
 
         // 前台 App 全屏时自动藏起来，退出全屏再恢复。
@@ -222,14 +225,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         if CommandLine.arguments.contains("--show") { show() }
         if CommandLine.arguments.contains("--test-bench") { openTestBench() }
-        if let i = CommandLine.arguments.firstIndex(of: "--probe-gesture"), i + 1 < CommandLine.arguments.count {
-            let out = CommandLine.arguments[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                let g = TrackpadGestures.shared
-                try? "available=\(self.gestureAvailable) devices=\(g.deviceCount) frames=\(g.frameCount)\n"
-                    .write(toFile: out, atomically: true, encoding: .utf8)
-            }
-        }
         // 调试：--probe-delete-preview 在 2 秒后按住退格往左滑 1.3 个键宽，停 4 秒再松手。
         // PROBE_UNDO_REDO=1：先把光标移到末尾（右移 PROBE_MOVE_END 格，默认 0），松手 1.5 秒后按撤销按钮，再过 2 秒按一次（重做），
         // 每步之后写标记文件 <PROBE_MARK>.N，方便脚本在每步之后读文字、截图。
@@ -818,6 +813,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+    }
+
+    /// 调试：--probe-gesture <文件>。启动 3 秒后写一行设备数和帧数（格式不变）。
+    /// PROBE_GESTURE_WATCH=秒：之后接着每秒追加一行（设备数、系统登记数、每块设备这一秒的帧数），
+    /// 每次重取设备也追加一行（原因、列表里几个、启动了几个、要不要重试），记满这么多秒为止。用来看重连、唤醒后的恢复。
+    private func probeGesture(out: String) {
+        let g = TrackpadGestures.shared
+        let watch = Double(ProcessInfo.processInfo.environment["PROBE_GESTURE_WATCH"] ?? "").flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+        let t0 = Date()
+        var lines: [String] = []
+        var headerWritten = false
+        func stamp() -> String { String(format: "t=%.1f", Date().timeIntervalSince(t0)) }
+        func flush() {
+            guard headerWritten else { return }
+            try? (lines.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
+        if watch > 0 {
+            g.trackDeviceFrames(true)
+            g.log = { lines.append("\(stamp()) \($0)"); flush() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            lines.insert("available=\(self.gestureAvailable) devices=\(g.deviceCount) frames=\(g.frameCount)", at: 0)
+            headerWritten = true
+            flush()
+            guard watch > 0 else { return }
+            _ = g.takeDeviceFrames()   // 之后每行只算这一秒的帧
+            Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
+                lines.append("\(stamp()) devices=\(g.deviceCount) services=\(g.serviceCount) frames=\(g.takeDeviceFrames())")
+                flush()
+                if Date().timeIntervalSince(t0) >= watch { timer.invalidate(); g.log = nil; g.trackDeviceFrames(false) }
+            }
+        }
     }
 
     /// 快捷键、四指轻点、菜单：显示 ↔ 隐藏；收起状态下展开；全屏被藏起来时也直接显示（用户主动要用）。

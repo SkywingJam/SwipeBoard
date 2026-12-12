@@ -35,21 +35,41 @@ final class TrackpadGestures {
     private typealias RegisterCallback = @convention(c) (UnsafeMutableRawPointer, Callback) -> Void
     private typealias DeviceStart = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
     private typealias DeviceStop = @convention(c) (UnsafeMutableRawPointer) -> Int32
+    private typealias DeviceIsBuiltIn = @convention(c) (UnsafeMutableRawPointer) -> Bool
 
-    private struct API {
-        let createList: DeviceCreateList
-        let register: RegisterCallback
-        let unregister: RegisterCallback
-        let start: DeviceStart
-        let stop: DeviceStop
+    /// 用到的设备接口。正式运行时是私有框架的函数和 IOKit；`--check-logic` 换成假的（TrackpadChecks）。
+    struct API {
+        var createList: () -> [AnyObject]
+        var register: (UnsafeMutableRawPointer) -> Void
+        var unregister: (UnsafeMutableRawPointer) -> Void
+        var start: (UnsafeMutableRawPointer) -> Int32
+        var stop: (UnsafeMutableRawPointer) -> Int32
+        /// 系统里登记的触控设备（AppleMultitouchDevice）有几个。
+        var services: () -> Int
+        /// 只给调试探针区分内建、外接；框架里找不到就是 nil。
+        var isBuiltIn: ((UnsafeMutableRawPointer) -> Bool)?
     }
     private var api: API?
+    /// 延迟执行（检查里换成手动推进的假时钟）。
+    var schedule: (Double, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }
+    /// 调试（--probe-gesture 连续记录）：每次重取设备记一行。
+    var log: ((String) -> Void)?
     /// 正在监听的设备（留着引用，重取时先停掉旧的）。
     private var devices: [AnyObject] = []
     private var notifyPort: IONotificationPortRef?
     private var rescanWork: DispatchWorkItem?
-    /// 有设备启动失败时还能自动重试几次（设备刚接上、刚唤醒时可能还没准备好）。
+    /// 设备没起来时还能自动重试几次（设备刚接上、刚唤醒、刚开机时可能还没准备好）。
     private var retriesLeft = 0
+    private static let retries = 3
+    /// 调试：按设备记帧数（只在探针打开时记，加锁读写）。停掉之后还送来的帧单独记（stale）。
+    private var countPerDevice = false
+    private var deviceFrames: [UInt: Int] = [:]
+    private var staleFrames = 0
+    private var stoppedDevices: Set<UInt> = []
+    /// 调试：每块设备的名字（builtin / external / devN），设备停掉后还留着，给它停掉前的帧用（主线程）。
+    private var deviceNames: [UInt: String] = [:]
+
+    init(api: API? = nil) { self.api = api }
 
     private static let callback: Callback = { device, data, count, timestamp, _ in
         TrackpadGestures.shared.handle(device: UInt(bitPattern: device), data: data, count: Int(count), time: timestamp)
@@ -70,59 +90,99 @@ final class TrackpadGestures {
               let pUnregister = dlsym(h, "MTUnregisterContactFrameCallback"),
               let pStart = dlsym(h, "MTDeviceStart"),
               let pStop = dlsym(h, "MTDeviceStop") else { return false }
-        api = API(createList: unsafeBitCast(pList, to: DeviceCreateList.self),
-                  register: unsafeBitCast(pRegister, to: RegisterCallback.self),
-                  unregister: unsafeBitCast(pUnregister, to: RegisterCallback.self),
-                  start: unsafeBitCast(pStart, to: DeviceStart.self),
-                  stop: unsafeBitCast(pStop, to: DeviceStop.self))
+        let createList = unsafeBitCast(pList, to: DeviceCreateList.self)
+        let register = unsafeBitCast(pRegister, to: RegisterCallback.self)
+        let unregister = unsafeBitCast(pUnregister, to: RegisterCallback.self)
+        let start = unsafeBitCast(pStart, to: DeviceStart.self)
+        let stop = unsafeBitCast(pStop, to: DeviceStop.self)
+        let isBuiltIn = dlsym(h, "MTDeviceIsBuiltIn").map { unsafeBitCast($0, to: DeviceIsBuiltIn.self) }
+        api = API(createList: { createList().takeRetainedValue() as [AnyObject] },
+                  register: { register($0, Self.callback) },
+                  unregister: { unregister($0, Self.callback) },
+                  start: { start($0, 0) },
+                  stop: { stop($0) },
+                  services: Self.serviceCount,
+                  isBuiltIn: isBuiltIn.map { f in { f($0) } })
         // 先挂上通知再取设备：两步之间接上的触控板，要么在取到的列表里，要么会发通知，不会漏掉。
         watchDevices()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.scheduleRescan()
+            self?.scheduleRescan(reason: "wake")
         }
-        rescan()
+        begin()
         return deviceCount > 0
     }
 
+    /// 第一次取设备。开机自启时设备可能还没准备好，和接上、唤醒时一样给重试次数。
+    func begin() {
+        retriesLeft = Self.retries
+        rescan(reason: "start")
+    }
+
     /// 停掉旧设备，重新取设备列表并启动。deviceCount 只算启动成功的。
-    private func rescan() {
+    private func rescan(reason: String) {
         guard let api else { return }
         // 先停再注销回调：停下来之后框架不会再读回调表。
         for d in devices {
             let ptr = Unmanaged.passUnretained(d).toOpaque()
             _ = api.stop(ptr)
-            api.unregister(ptr, Self.callback)
+            api.unregister(ptr)
         }
         lock.lock()
         touches.removeAll()
+        if countPerDevice { stoppedDevices.formUnion(devices.map(Self.key)) }
         lock.unlock()
         var started: [AnyObject] = []
         var failed = false
-        for d in api.createList().takeRetainedValue() as [AnyObject] {
+        let list = api.createList()
+        lock.lock()
+        stoppedDevices.subtract(list.map(Self.key))   // 新句柄可能和旧的地址相同
+        lock.unlock()
+        for d in list {
             let ptr = Unmanaged.passUnretained(d).toOpaque()
-            api.register(ptr, Self.callback)
-            if api.start(ptr, 0) == 0 {
+            api.register(ptr)
+            if api.start(ptr) == 0 {
                 started.append(d)
             } else {
-                api.unregister(ptr, Self.callback)
+                api.unregister(ptr)
                 failed = true
             }
         }
         devices = started
         deviceCount = started.count
-        if failed, retriesLeft > 0 {
+        if log != nil {
+            for (i, d) in started.enumerated() {
+                let ptr = Unmanaged.passUnretained(d).toOpaque()
+                deviceNames[Self.key(d)] = api.isBuiltIn.map { $0(ptr) ? "builtin" : "external" } ?? "dev\(i)"
+            }
+        }
+        // 系统里登记的触控设备比启动成功的多：有设备还没进列表（刚接上、刚唤醒时可能这样）或没启动成功，过一会儿再试。
+        // 真断开的设备系统里也没了，不重试；没有触控板时两边都是 0，也不重试。
+        let expected = api.services()
+        let retry = (failed || started.count < expected) && retriesLeft > 0
+        log?("rescan reason=\(reason) listed=\(list.count) started=\(started.count) failed=\(failed) services=\(expected) retry=\(retry) retriesLeft=\(retriesLeft)")
+        if retry {
             retriesLeft -= 1
-            scheduleRescan(after: 2, resetRetries: false)
+            scheduleRescan(after: 2, resetRetries: false, reason: "retry")
         }
     }
 
     /// 等设备稳定一下再重取（一次重连会连着发几条通知）。
-    private func scheduleRescan(after delay: Double = 1, resetRetries: Bool = true) {
-        if resetRetries { retriesLeft = 3 }
+    func scheduleRescan(after delay: Double = 1, resetRetries: Bool = true, reason: String = "notify") {
+        if resetRetries { retriesLeft = Self.retries }
         rescanWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.rescan() }
+        let work = DispatchWorkItem { [weak self] in self?.rescan(reason: reason) }
         rescanWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        schedule(delay, work)
+    }
+
+    /// 系统里登记的触控设备数（AppleMultitouchDevice，和下面的通知同一类）。读不到时当 0：退回到只看启动失败。
+    private static func serviceCount() -> Int {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"), &it) == KERN_SUCCESS else { return 0 }
+        defer { IOObjectRelease(it) }
+        var n = 0
+        while case let obj = IOIteratorNext(it), obj != 0 { n += 1; IOObjectRelease(obj) }
+        return n
     }
 
     /// 触控板（AppleMultitouchDevice）接上或断开时通知。
@@ -146,13 +206,48 @@ final class TrackpadGestures {
         while case let obj = IOIteratorNext(it), obj != 0 { IOObjectRelease(obj) }
     }
 
+    // MARK: - 调试探针（--probe-gesture，PROBE_GESTURE_WATCH）
+
+    /// 系统里登记的触控设备数。
+    var serviceCount: Int { api?.services() ?? 0 }
+
+    private static func key(_ d: AnyObject) -> UInt { UInt(bitPattern: Unmanaged.passUnretained(d).toOpaque()) }
+
+    /// 开始、停止按设备记帧数（主线程调用），清空计数。设备名留着（只在探针运行时增加，很少）。
+    func trackDeviceFrames(_ on: Bool) {
+        lock.lock()
+        countPerDevice = on
+        deviceFrames = [:]; staleFrames = 0; stoppedDevices = []
+        lock.unlock()
+    }
+
+    /// 上次取之后每块设备收到的帧数（主线程调用），如 `builtin:+120,external:+0`。
+    /// 内建、外接靠 MTDeviceIsBuiltIn 区分（找不到就按序号）；设备停掉之后还送来的帧记作 stale。
+    func takeDeviceFrames() -> String {
+        lock.lock()
+        let counts = deviceFrames, stale = staleFrames
+        deviceFrames = [:]; staleFrames = 0
+        lock.unlock()
+        var parts: [(name: String, n: Int)] = devices.map { (deviceNames[Self.key($0)] ?? "?", 0) }
+        for (k, n) in counts {
+            let name = deviceNames[k] ?? "?"
+            if let i = parts.firstIndex(where: { $0.name == name }) { parts[i].n += n } else { parts.append((name, n)) }
+        }
+        if stale > 0 { parts.append(("stale", stale)) }
+        return parts.isEmpty ? "-" : parts.map { "\($0.name):+\($0.n)" }.joined(separator: ",")
+    }
+
     /// 每个触点结构 96 字节，归一化坐标 (x, y) 在偏移 32、36 处（float）。
     private static let fingerStride = 96
 
-    private func handle(device: UInt, data: UnsafeMutableRawPointer?, count: Int, time: Double) {
+    /// 一帧触点（框架的线程调用；检查里直接调）。
+    func handle(device: UInt, data: UnsafeMutableRawPointer?, count: Int, time: Double) {
         lock.lock()
         defer { lock.unlock() }
         frames += 1
+        if countPerDevice {
+            if stoppedDevices.contains(device) { staleFrames += 1 } else { deviceFrames[device, default: 0] += 1 }
+        }
         var centroid = CGPoint.zero
         if let data, count > 0 {
             for i in 0..<count {
