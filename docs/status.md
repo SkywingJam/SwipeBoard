@@ -1,6 +1,10 @@
 # 状态
 
-更新于 2026-11-28 晚（扁平按键、跟着输入框、学习用词、开放词表、下一个词推荐、Wispr Flow 做完后）。只写现在的情况；旧版本见 [archive/status-2026-11-28.md](archive/status-2026-11-28.md)（按时间的开发记录）和 [archive/status-2026-11-28-evening.md](archive/status-2026-11-28-evening.md)（本次整理前）。
+更新于 2026-12-20。旧版本见 [archive/status-2026-11-28.md](archive/status-2026-11-28.md)（按时间的开发记录）和 [archive/status-2026-11-28-evening.md](archive/status-2026-11-28-evening.md)（本次整理前）。
+
+[v0.2.9 预发布版](https://github.com/SkywingJam/SwipeBoard/releases/tag/v0.2.9)（2026-12-20）：一笔拼音拆成多段时，个人词库加分按段数平均。拼起来是词表里的整词时，确认和退格都按整词算。英文评分和词库文件格式沿用上一版。
+
+[v0.2.8 预发布版](https://github.com/SkywingJam/SwipeBoard/releases/tag/v0.2.8)（2026-12-20）：空格键可选系统拼音首选词，焦点或候选变化时取消过期选择。大屏模式可单独打开空格键上的首选词提示。
 
 [v0.2.7 预发布版](https://github.com/SkywingJam/SwipeBoard/releases/tag/v0.2.7)（2026-12-13）：英文相近轨迹更好分（拐角重排、首尾键权重、Huber 键距），FUTO test 首选 84.8% → 86.9%，识别耗时不变。打包前的检查覆盖 424 项逻辑、31 项指标；关掉新加的几项时，候选和下一词预测与参考解码器逐笔一致。已装到本机和 Mini（旧版备份在 `~/Library/Application Support/SwipeBoard/Backups/`）。
 

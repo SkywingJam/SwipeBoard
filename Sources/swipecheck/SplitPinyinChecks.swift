@@ -10,6 +10,24 @@ func checkSplitPinyin() throws {
     let decoder = PathDecoder(entries: [
         ("zongyyi", 50, "宗义"), ("zongyi", 25, "综艺/总以"), ("zong", 1, "总/纵"), ("yi", 1, "一/以")
     ], joiner: "")
+    check(decoder.learningUnits(for: "zongyi", units: ["zong", "yi"]) == ["zongyi"],
+          "一笔拆成两段但命中词表时，确认和退格都按整词处理")
+    check(decoder.learningUnits(for: "yizong", units: ["yi", "zong"]) == ["yi", "zong"],
+          "拼接后没有对应词条时保留原分段")
+    do {
+        let parts = PathDecoder(entries: [("ni", 9, nil), ("hao", 8, nil), ("ma", 7, nil)], joiner: "")
+        let model = UserLexicon()
+        for _ in 0..<8 { model.learn(["ni", "hao"], in: .pinyin) }
+        let single = 0.65 * log(9.0)
+        for (text, expected) in [("ni", single), ("nihao", single), ("nihaoma", single * 2 / 3), ("nini", single / 2)] {
+            let path = SwipeRecognizer.keyPath(for: text)
+            func score(_ lexicon: UserLexicon?) -> Double {
+                parts.recognize(path, limit: 10, userLexicon: lexicon).first { $0.text == text }?.score ?? .nan
+            }
+            let delta = score(model) - score(nil)
+            check(abs(delta - expected) < 1e-8, "拼音 \(text) 的个人加分按段平均，重复单元只计一次，实得 \(delta)")
+        }
+    }
     let sink = RecordingSink()
     let c = InputController(sink: sink, languages: [Language(label: "中", kind: .pinyin, recognizer: decoder)])
     var secure: Bool? = false

@@ -66,15 +66,17 @@ public final class PathDecoder: StrokeRecognizer {
         public var cornerWindow: Int = 3
         /// 拐角重排看前几个不同的候选。
         public var rerankCount: Int = 30
+        fileprivate var averagePinyinBonus = true
         public init() {}
 
-        /// 关掉相近轨迹的几项（首尾键权重、Huber 键距、拐角重排），其余不变。冻结的旧版解码器对比用它。
+        /// 关闭首尾键权重、Huber 键距、拐角重排和拼音个人加分平均。冻结的旧版解码器对比用它。
         public func disambiguationOff() -> Params {
             var q = self
             q.startKeyWeight = 1
             q.endKeyWeight = 1
             q.keyHuber = 0
             q.cornerWeight = 0
+            q.averagePinyinBonus = false
             return q
         }
 
@@ -502,6 +504,17 @@ public final class PathDecoder: StrokeRecognizer {
             if count > 3 && u3 == t { return true }
             return false
         }
+        // 拼音按段数平均，重复单元只贡献一次。前缀已经加过分，只补均值的差额。
+        @inline(__always) func bonusDelta(_ u: Int, bonuses: [Int: Double], average: Bool) -> Double {
+            let raw = bonuses[u].map { contains(u) ? 0 : $0 } ?? 0
+            guard average, !isEmpty else { return raw }
+            // 追加前最多有三个单元，直接取值，不在每条搜索路径上分配数组。
+            var previous = bonuses[Int(u0)] ?? 0
+            if count > 1, u1 != u0 { previous += bonuses[Int(u1)] ?? 0 }
+            if count > 2, u2 != u0, u2 != u1 { previous += bonuses[Int(u2)] ?? 0 }
+            let n = Double(count)
+            return (previous + raw) / (n + 1) - previous / n
+        }
         @inline(__always) func appending(_ u: Int) -> InlineUnits {
             var copy = self
             switch count {
@@ -785,6 +798,7 @@ public final class PathDecoder: StrokeRecognizer {
 
         let baseNodeCount = childMasks.count
         let hasLearned = learned != nil
+        let average = kind == .pinyin && p.averagePinyinBonus
 
         keyCost.withUnsafeBufferPointer { kcBuf in
             suffixMinKeyCost.withUnsafeBufferPointer { smBuf in
@@ -916,7 +930,7 @@ public final class PathDecoder: StrokeRecognizer {
                                         let u = baseUnit >= 0 ? baseUnit : (hasLearned ? (learned!.terminal[node] ?? -1) : -1)
                                         let usable = u >= 0 && (s.units.isEmpty || canJoin(u))
                                         if usable {
-                                            let bonus = hasLearned ? (learned!.bonus[u].map { s.units.contains(u) ? 0 : $0 } ?? 0) : 0
+                                            let bonus = hasLearned ? s.units.bonusDelta(u, bonuses: learned!.bonus, average: average) : 0
                                             let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
                                                 + (s.units.isEmpty ? 0 : p.wordPenalty)
                                             let end = s.row[n - 1]
@@ -1131,7 +1145,13 @@ public final class PathDecoder: StrokeRecognizer {
     }
 
     public func learningUnits(for label: String, units: [String]? = nil) -> [String] {
-        if let units, !units.isEmpty { return units }
+        if let units, !units.isEmpty {
+            if joiner.isEmpty, units.count > 1 {
+                let joined = units.joined().lowercased()
+                if findUnit(joined) != nil { return [joined] }
+            }
+            return units
+        }
         let text = label.lowercased()
         if !joiner.isEmpty { return text.split(separator: " ").map(String.init) }
         guard UserLexicon.isUnit(text) else { return [] }
