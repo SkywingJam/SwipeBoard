@@ -836,12 +836,14 @@ final class KeyboardView: NSView {
         var deleteCount: Int?
         /// 移动光标中的空格键。
         var cursor = false
+        var firstCandidate: String?
         var description: String {
             var parts: [String] = []
             if lifted { parts.append("浮起") }
             if pressed { parts.append("按下") }
             if let n = deleteCount { parts.append("删词 \(n)") }
             if cursor { parts.append("移动光标") }
+            if let firstCandidate { parts.append("选 " + firstCandidate) }
             return parts.joined(separator: "、")
         }
     }
@@ -851,7 +853,8 @@ final class KeyboardView: NSView {
         // 弹出放大字母时，这个键照常显示按下的样子（字母块浮在它上方，不盖住它）；浮起见 liftedKey，弹出时不浮起。
         let st = TileState(lifted: key == liftedKey, pressed: key == highlightedKey,
                            deleteCount: deleteMode && key.action == .backspace ? deleteCount : nil,
-                           cursor: cursorMode && key.action == .space)
+                           cursor: cursorMode && key.action == .space,
+                           firstCandidate: key.action == .space && !cursorMode ? spaceHint : nil)
         return st == TileState() ? nil : st
     }
 
@@ -902,7 +905,7 @@ final class KeyboardView: NSView {
         var want: [String: (Key, TileState)] = [:]
         let keys = KeyboardLayout.keys(for: look.layer)
         for key in [liftedKey, highlightedKey, deleteMode ? keys.first { $0.action == .backspace } : nil,
-                    cursorMode ? keys.first { $0.action == .space } : nil].compactMap({ $0 }) {
+                    (cursorMode || spaceHint != nil) ? keys.first { $0.action == .space } : nil].compactMap({ $0 }) {
             if let st = liveState(of: key) { want[tileID(key)] = (key, st) }
         }
         for (id, t) in tiles where want[id] == nil { t.view.removeFromSuperview(); tiles[id] = nil }
@@ -922,7 +925,8 @@ final class KeyboardView: NSView {
                 v.name = "按键 \(key.label)"
                 v.cachedImage = { [unowned self] _ in self.tiles[id].flatMap { self.tileCache.get($0.state) } }
                 v.didRender = { [unowned self] img in
-                    guard let k = self.tiles[id]?.state else { return }
+                    guard let tile = self.tiles[id], tile.tile.firstCandidate == nil else { return }
+                    let k = tile.state
                     self.tileCache.budget = self.tileBudget
                     self.tileCache.store(img, for: k, gen: self.prewarmGen)
                     self.onFreshRender?(self.tiles[id]?.tile.lifted == true ? "浮起的按键小图 \(key.label)" : "按键小图 \(key.label)")
@@ -1333,7 +1337,21 @@ final class KeyboardView: NSView {
     var notice: String? { didSet { needsDisplay = true } }
 
     /// 系统输入法的候选（中文模式，由 App 读入）。非空时主候选行显示它们，我们的拼音候选挪到次候选行。
-    var systemCandidates: [String] = [] { didSet { needsDisplay = true } }
+    var systemCandidates: [String] = [] {
+        didSet {
+            if oldValue != systemCandidates { candidatesChanged = true }
+            needsDisplay = true
+        }
+    }
+    private var candidatesChanged = false
+    /// 远看提示只改变键帽，点按仍确认当前首选。
+    var spaceHint: String? { bigScreen.enabled && bigScreen.spaceHint ? spaceCandidate : nil }
+    private var spaceCandidate: String? {
+        guard showsSystem, let first = systemCandidates.first, !first.isEmpty else { return nil }
+        return first
+    }
+    /// 新一笔开始时就撤掉上一轮候选，不等后台识别结束。
+    var onStartInput: (() -> Void)?
     /// 点了第 i 个系统候选。
     var onPickSystem: ((Int) -> Void)?
     /// 每次点击、滑动、点候选之后调用（App 用它刷新系统候选）。
@@ -1409,16 +1427,17 @@ final class KeyboardView: NSView {
                 let lr = liftRect(key)
                 let lradius = u * 0.2
                 drawLiftBase(in: lr, radius: lradius, u: u)
-                drawLabel(for: key, in: lr, u: u * Self.liftScale * fontScale, look: look, tile: nil, color: t.liftText, weight: .semibold)
+                drawLabel(for: key, in: lr, u: u * Self.liftScale * fontScale, look: look, tile: state, color: t.liftText, weight: .semibold)
                 if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
                 return
             }
-            if cursor || deleting {
-                let fill: NSColor = cursor ? .controlAccentColor : ((state.deleteCount ?? 0) > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
+            if cursor || deleting || state.firstCandidate != nil {
+                let fill: NSColor = !deleting ? .controlAccentColor : ((state.deleteCount ?? 0) > 0 ? .systemRed : NSColor(white: 0.45, alpha: 1))
                 fill.setFill()
                 let big = r.insetBy(dx: -1, dy: -1)
                 NSBezierPath(roundedRect: big, xRadius: radius + 1, yRadius: radius + 1).fill()
                 drawLabel(for: key, in: r, u: u * fontScale, look: look, tile: state, color: .white)
+                if pressed, state.firstCandidate != nil { drawRing(around: r, radius: radius, u: u, color: t.pressedRing) }
                 return
             }
             if let solid = t.pressedSolid {
@@ -2025,7 +2044,11 @@ final class KeyboardView: NSView {
         case .shift:
             drawCentered(look.shift == .locked ? "⇪" : "⇧", attrs: big, in: r)
         case .space:
-            drawCentered(tile?.cursor == true ? tr("◀  移动光标  ▶", "◀  move cursor  ▶") : "space", attrs: small, in: r)
+            if let first = tile?.firstCandidate {
+                drawFitted("选 " + first, attrs: big, in: r)
+            } else {
+                drawCentered(tile?.cursor == true ? tr("◀  移动光标  ▶", "◀  move cursor  ▶") : "space", attrs: small, in: r)
+            }
         case .backspace where tile?.deleteCount != nil:
             let n = tile?.deleteCount ?? 0
             drawCentered(n > 0 ? tr("删 \(n) 词", "−\(n) word\(n == 1 ? "" : "s")") : tr("取消", "cancel"), attrs: small, in: r)
@@ -2180,6 +2203,8 @@ final class KeyboardView: NSView {
         lastMoveAt = downTime
         swipeTimes = [0]
         pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+        if let pressedKey, pressedKey.action != .space || spaceCandidate == nil { onStartInput?() }
+        candidatesChanged = false
         strokeSerial += 1
         previewedCount = 0
         previewedPoint = nil
@@ -2299,12 +2324,18 @@ final class KeyboardView: NSView {
 
     func end(at p: CGPoint) {
         lastInput = prewarmClock.now()
+        var refresh = true
         defer {
             clearGesture()
             trailView.release()
             setBubble(nil)
             needsDisplay = true
-            controller.whenIdle { [weak self] in self?.afterInput?() }
+            if refresh {
+                let serial = strokeSerial
+                controller.whenIdle { [weak self] in
+                    if self?.strokeSerial == serial { self?.afterInput?() }
+                }
+            }
         }
         guard downUnit != nil else { return }
         if isSwiping {
@@ -2317,13 +2348,20 @@ final class KeyboardView: NSView {
             finishDelete(commit: true)
             return
         }
+        // 按下后换了候选，不把这次点击解释成新候选、拼音替换或普通空格。
+        if pressedKey?.action == .space, candidatesChanged || spaceCandidate != nil {
+            refresh = false
+            if !candidatesChanged { onPickSystem?(0) }
+            return
+        }
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
             // 语音输入按钮（按钮周围留一点余量，好点中）。
             if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { onDictation?(); return }
             if undoRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { pressUndoButton(); return }
+            if candidatesChanged { refresh = false; return }
             if showsSystem {
-                if let i = systemRects.firstIndex(where: { $0.contains(p) }) { onPickSystem?(i); return }
+                if let i = systemRects.firstIndex(where: { $0.contains(p) }) { refresh = false; onPickSystem?(i); return }
                 for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }
             } else if controller.candidates.isEmpty, !controller.predictions.isEmpty {
                 for i in 0..<3 where slot(i, in: mainRow).contains(p) { controller.pickPrediction(i) }

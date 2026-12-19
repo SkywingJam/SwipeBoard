@@ -94,19 +94,24 @@ final class DailyRecorder {
 
     /// 焦点元素是不是密码框。读不到时当成是（宁可少记）。
     static func focusedIsSecure(pid: pid_t, site: String) -> Bool {
+        nonSecureFocus(pid: pid, site: site) == nil
+    }
+
+    static func nonSecureFocus(pid: pid_t, site: String) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         var focused: CFTypeRef?
         AXCount.call(site, kAXFocusedUIElementAttribute)
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let el = focused else { return true }
+              let focused else { return nil }
+        let el = focused as! AXUIElement
         var sub: CFTypeRef?
         AXCount.call(site, kAXSubroleAttribute)
-        let err = AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        let err = AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
         // 没有子角色（普通文本框常见）是正常的；其他错误（超时、App 没响应）判断不出来，当成是。
-        if err == .noValue || err == .attributeUnsupported { return false }
-        guard err == .success else { return true }
-        return (sub as? String) == kAXSecureTextFieldSubrole
+        if err == .noValue || err == .attributeUnsupported { return el }
+        guard err == .success else { return nil }
+        return (sub as? String) == kAXSecureTextFieldSubrole ? nil : el
     }
 
     // MARK: - 过滤和保存

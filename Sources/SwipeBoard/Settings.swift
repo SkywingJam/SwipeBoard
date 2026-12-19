@@ -66,7 +66,7 @@ final class SettingsModel: ObservableObject {
         return KeyboardPanel.Placement.presets.contains { abs($0 - w) < 0.01 }
     }
     /// 远看提示开了几项。
-    var aidsOn: Int { [bigScreen.focus, bigScreen.liveTop, bigScreen.popup].filter { $0 }.count }
+    var aidsOn: Int { [bigScreen.focus, bigScreen.liveTop, bigScreen.popup, bigScreen.spaceHint].filter { $0 }.count }
     var dictationEngine: Dictation.Engine {
         get { host?.dictationEngine ?? .system }
         set { set { $0.dictationEngine = newValue } }
@@ -177,7 +177,7 @@ struct SettingsView: View {
             }
             Section {
                 Toggle(tr("大屏模式", "Big-screen mode"), isOn: $model.bigScreen.enabled)
-                // 关着时只显示开关；打开后三行：风格、字号、可展开的远看提示（默认都开，平时不用动）。
+                // 关着时只显示开关；打开后三行：风格、字号、可展开的远看提示。
                 if model.bigScreen.enabled {
                     Picker(tr("风格", "Style"), selection: $model.bigScreen.highContrast) {
                         Text(tr("跟随系统", "Match system")).tag(false)
@@ -192,12 +192,13 @@ struct SettingsView: View {
                         Toggle(tr("光标所在的键浮起", "Lift the key under the pointer"), isOn: $model.bigScreen.focus)
                         Toggle(tr("滑动时显示实时首选", "Show the top suggestion while swiping"), isOn: $model.bigScreen.liveTop)
                         Toggle(tr("点键时弹出放大的字母", "Pop up an enlarged letter on tap"), isOn: $model.bigScreen.popup)
+                        Toggle(tr("在空格键上显示拼音首选词", "Show the first Pinyin candidate on the space bar"), isOn: $model.bigScreen.spaceHint)
                     } label: {
                         // 整行都能点开 / 收起（系统的 DisclosureGroup 只有左边的小箭头能点，太难点中）。
                         HStack {
                             Text(tr("远看提示", "Viewing aids"))
                             Spacer()
-                            Text(tr("已开 \(model.aidsOn)/3 项", "\(model.aidsOn) of 3 on")).foregroundStyle(.secondary)
+                            Text(tr("已开 \(model.aidsOn)/4 项", "\(model.aidsOn) of 4 on")).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { withAnimation { aidsExpanded.toggle() } }

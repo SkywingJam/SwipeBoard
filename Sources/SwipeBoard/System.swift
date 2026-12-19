@@ -162,6 +162,10 @@ final class InputSourceGuard {
         saved = nil
     }
 
+    static var pinyinActive: Bool {
+        sourceID(TISCopyCurrentKeyboardInputSource().takeRetainedValue()) == pinyinID && !IsSecureEventInputEnabled()
+    }
+
     static var pinyinAvailable: Bool { enabledSource(id: pinyinID) != nil }
 
     private static func enabledSource(id: String) -> TISInputSource? {

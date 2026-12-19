@@ -168,6 +168,7 @@ struct BigScreenOptions: Equatable {
     var focus = true
     /// 滑动时在指针上方显示实时首选。
     var liveTop = true
+    var spaceHint = false
     /// 点键时弹出放大的字母。
     var popup = true
     /// 高对比风格（C）。
@@ -186,7 +187,7 @@ struct BigScreenOptions: Equatable {
     var highContrastOn: Bool { enabled && highContrast }
 
     private static let keys = (enabled: "bigScreen", focus: "bigScreenFocus", liveTop: "bigScreenLiveTop", highContrast: "bigScreenHighContrast",
-                               fontScale: "bigScreenFontScale", popup: "bigScreenPopup")
+                               fontScale: "bigScreenFontScale", popup: "bigScreenPopup", spaceHint: "bigScreenSpaceHint")
 
     static func load() -> BigScreenOptions {
         let d = UserDefaults.standard
@@ -194,6 +195,7 @@ struct BigScreenOptions: Equatable {
         o.enabled = d.bool(forKey: keys.enabled)
         if d.object(forKey: keys.focus) != nil { o.focus = d.bool(forKey: keys.focus) }
         if d.object(forKey: keys.liveTop) != nil { o.liveTop = d.bool(forKey: keys.liveTop) }
+        o.spaceHint = d.bool(forKey: keys.spaceHint)
         o.highContrast = d.bool(forKey: keys.highContrast)
         if d.object(forKey: keys.popup) != nil { o.popup = d.bool(forKey: keys.popup) }
         if d.object(forKey: keys.fontScale) != nil { o.fontScale = d.double(forKey: keys.fontScale) }
@@ -205,6 +207,7 @@ struct BigScreenOptions: Equatable {
         d.set(enabled, forKey: Self.keys.enabled)
         d.set(focus, forKey: Self.keys.focus)
         d.set(liveTop, forKey: Self.keys.liveTop)
+        d.set(spaceHint, forKey: Self.keys.spaceHint)
         d.set(highContrast, forKey: Self.keys.highContrast)
         d.set(fontScale, forKey: Self.keys.fontScale)
         d.set(popup, forKey: Self.keys.popup)

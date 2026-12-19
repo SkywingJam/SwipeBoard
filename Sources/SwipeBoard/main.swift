@@ -98,7 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 done(result)
             })
         }
-        controller.onWordLearningContextInvalidated = { [weak view] in
+        controller.onWordLearningContextInvalidated = { [weak view, weak self] in
+            self?.systemCandidates.clear()
             guard mayShowLivePreview else { return }
             mayShowLivePreview = false
             guard let view, view.bigScreen.liveTopOn else { return }
@@ -128,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
         // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
         systemCandidates.onChange = { [weak view] titles in view?.systemCandidates = titles }
+        view.onStartInput = { [weak self] in self?.systemCandidates.clear() }
         view.afterInput = { [weak self] in
             guard let self else { return }
             if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
@@ -1001,18 +1003,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
 
-    /// 选中第 i 个系统候选：先对候选按钮执行“按下”，不行就发数字键（系统拼音用 1–9、0 选当前页的候选）。
+    /// 候选按钮失效时不补按数字，避免把数字送到新的输入位置。
     private func pickSystemCandidate(_ i: Int) {
-        let finish = controller.systemCandidateSelection()
-        systemCandidates.pick(i) { [weak self] ok, title in
-            guard let self else { return }
-            if !ok, i < 10 {
-                // 数字键回退无法核实选中的汉字，仍只学原来的拼音单元。
-                EventTextSink().insert(i == 9 ? "0" : String(i + 1))
-            }
-            finish(title)
-            self.systemCandidates.refreshSoon()
-        }
+        guard !controller.isRecognizing, !controller.suppressOutput, controller.language.kind == .pinyin else { return }
+        systemCandidates.pick(i, completion: controller.systemCandidateSelection())
     }
 
     /// 大屏模式的选项（菜单、设置窗口都改这里）：保存、换成这个模式的大小和位置、通知键盘。

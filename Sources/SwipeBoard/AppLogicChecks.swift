@@ -23,6 +23,7 @@ enum AppLogicChecks {
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.prohibited)
         print("App 逻辑检查")
+        checkPinyinSpace()
         checkDeleteCancel()
         checkMoveCancel()
         checkVisibility()
@@ -54,6 +55,47 @@ enum AppLogicChecks {
         func deleteSelection() { log("deleteSelection") }
         func undo() { log("undo") }
         func redo() { log("redo") }
+    }
+
+    private static func checkPinyinSpace() {
+        let sink = Sink()
+        let zh = Language(label: "中", kind: .pinyin, recognizer: NoRecognizer())
+        let view = KeyboardView(controller: InputController(sink: sink, languages: [zh]))
+        view.frame = CGRect(x: 0, y: 0, width: 600, height: KeyboardView.height(forWidth: 600).rounded())
+        let keys = KeyboardLayout.keys(for: .letters)
+        let space = keys.first { $0.action == .space }!.center
+        var picks: [Int] = []
+        view.onPickSystem = { picks.append($0) }
+        func press() { view.beginForBench(units: [space]) }
+        func release() { view.endForBench(unit: space) }
+        view.systemCandidates = ["周末综艺", "周末"]
+        view.bigScreen.enabled = true
+        check(view.spaceHint == nil, "大屏模式默认不在空格键上显示首选")
+        view.bigScreen.spaceHint = true
+        check(view.spaceHint == "周末综艺", "打开远看提示后空格键显示首选")
+        view.bigScreen.enabled = false
+        check(view.spaceHint == nil && view.bigScreen.spaceHint, "普通模式隐藏首选提示，保留大屏偏好")
+        press(); release()
+        check(picks == [0] && sink.ops.isEmpty, "空格点一次只选一次系统首选，不发按键")
+        picks = []; sink.ops = []
+        press(); view.systemCandidates = []; release()
+        view.systemCandidates = ["周末"]
+        press(); view.systemCandidates = ["周末综艺"]; release()
+        check(picks.isEmpty && sink.ops.isEmpty, "按住时系统首选消失或换字，松手不选也不发空格")
+        sink.ops = []
+        press()
+        view.moveForBench(unit: CGPoint(x: space.x + 0.4, y: space.y))
+        view.moveForBench(unit: CGPoint(x: space.x - 0.1, y: space.y))
+        release()
+        check(picks.isEmpty && sink.ops == ["?:moveCursor(1)", "?:moveCursor(-1)"], "有首选时左右滑空格仍只移动光标")
+        sink.ops = []
+        let digit = keys.first { $0.label == "2" }!.center
+        view.beginForBench(units: [digit]); view.endForBench(unit: digit)
+        check(picks.isEmpty && sink.ops == ["?:insert(2)"], "数字键仍发原编号")
+        sink.ops = []
+        view.systemCandidates = []
+        press(); release()
+        check(sink.ops == ["?:insert( )"], "无系统候选时照常输入空格")
     }
 
     // MARK: - 滑动删词中收起

@@ -13,6 +13,7 @@ final class SystemCandidates {
     struct Snapshot {
         let pid: pid_t
         let titles: [String]
+        fileprivate let focus: AXUIElement
         fileprivate let buttons: [AXUIElement]
         /// 调试用（探测工具选第 1 个候选）。
         var firstButton: AXUIElement? { buttons.first }
@@ -20,7 +21,6 @@ final class SystemCandidates {
 
     private let queue = DispatchQueue(label: "SwipeBoard.SystemCandidates")
     private var generation = 0
-    private var currentGeneration = 0
     private(set) var current: Snapshot?
 
     /// 候选变化时在主线程调用。
@@ -28,12 +28,13 @@ final class SystemCandidates {
 
     /// 输入之后调用：隔一小段时间读两次（输入法更新候选窗有延迟）。
     func refreshSoon() {
-        generation += 1
+        clear()
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         let gen = generation
         for delay in [0.06, 0.25] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, gen == self.generation else { return }
-                self.readNow(generation: gen)
+                self.readNow(pid: pid, generation: gen)
             }
         }
     }
@@ -46,34 +47,39 @@ final class SystemCandidates {
         }
     }
 
-    /// 已显示的旧候选在新一轮读取完成前仍可点击，但不能用它推断新一轮的整词。
-    func pick(_ index: Int, completion: @escaping (Bool, String?) -> Void) {
-        guard let snap = current, snap.buttons.indices.contains(index) else { completion(false, nil); return }
-        let button = snap.buttons[index]
-        let fresh = currentGeneration == generation && snap.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-        queue.async {
-            let ok = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-            DispatchQueue.main.async {
-                let sameApp = snap.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-                completion(ok, ok && fresh && sameApp ? snap.titles[index] : nil)
+    private func isCurrent(_ gen: Int, pid: pid_t) -> Bool {
+        gen == generation && pid == NSWorkspace.shared.frontmostApplication?.processIdentifier && InputSourceGuard.pinyinActive
+    }
+
+    /// 点一次只用一次快照。排队期间可能又打了字，按下前重读输入框和候选按钮。
+    func pick(_ index: Int, completion: @escaping (String) -> Void) {
+        guard let snap = current, snap.buttons.indices.contains(index) else { return }
+        clear()
+        let gen = generation
+        queue.async { [self] in
+            let fresh = Self.read(pid: snap.pid)
+            let matches = fresh?.focus == snap.focus && fresh?.titles == snap.titles
+                && fresh?.buttons[index] == snap.buttons[index]
+            guard DispatchQueue.main.sync(execute: { isCurrent(gen, pid: snap.pid) }) else { return }
+            let ok = matches && AXUIElementPerformAction(snap.buttons[index], kAXPressAction as CFString) == .success
+            DispatchQueue.main.async { [self] in
+                guard isCurrent(gen, pid: snap.pid) else { return }
+                if ok { completion(snap.titles[index]) }
+                refreshSoon()
             }
         }
     }
 
-    private func readNow(generation gen: Int) {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+    private func readNow(pid: pid_t, generation gen: Int) {
         queue.async { [weak self] in
             let found = Self.read(pid: pid)
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                self.currentGeneration = gen
-                let titles = found?.titles ?? []
-                if titles != (self.current?.titles ?? []) || (found == nil) != (self.current == nil) {
-                    self.current = found
-                    self.onChange?(titles)
-                } else {
-                    self.current = found
-                }
+                guard self.isCurrent(gen, pid: pid) else { self.clear(); return }
+                if let old = self.current, old.focus != found?.focus { self.clear(); return }
+                let changed = found?.titles != self.current?.titles
+                self.current = found
+                if changed { self.onChange?(found?.titles ?? []) }
             }
         }
     }
@@ -114,7 +120,8 @@ final class SystemCandidates {
             let buttons = children(of: list, attribute: kAXChildrenAttribute) ?? []
             let titles = buttons.map { string(of: $0, attribute: kAXTitleAttribute) ?? "" }
             guard !titles.isEmpty else { continue }
-            return Snapshot(pid: pid, titles: titles, buttons: buttons)
+            guard let focus = DailyRecorder.nonSecureFocus(pid: pid, site: "candidate.focus") else { return nil }
+            return Snapshot(pid: pid, titles: titles, focus: focus, buttons: buttons)
         }
         return nil
     }

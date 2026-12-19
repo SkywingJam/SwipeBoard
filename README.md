@@ -22,7 +22,7 @@ A large keyboard floats on screen. Swipe across the letters of a word in one str
 - Learns the words you use, including names and other words missing from its list (can be turned off).
 
 **Chinese**
-- Swipe Pinyin; the system Pinyin candidates show up on the keyboard, numbered 1–0. Tap one or press its number.
+- Swipe in Pinyin to see the macOS candidates numbered 1–0. Tap a candidate or press its number. Tap Space to pick the first one. In Settings → Big-screen mode → Viewing aids, you can also show the first candidate on the space bar.
 
 **Editing**
 - Hold space and slide to move the cursor.
@@ -85,6 +85,7 @@ The app is built to `build/SwipeBoard.app` and a keyboard icon appears in the me
 | Press and drag (or three-finger drag) across letters | Type one or more words |
 | Tap a suggestion | Swap the word for it |
 | Number keys 1–0 (Chinese) | Pick that system candidate |
+| Tap Space with Pinyin candidates on screen | Pick the first candidate |
 | 🌐 key | Switch EN / 中 (the system input source switches too) |
 | Tap backspace | Delete the word just swiped, otherwise one character |
 | Hold backspace, slide left | Pick words to delete; release to delete, slide back to cancel |
