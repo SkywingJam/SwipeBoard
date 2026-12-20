@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private var hotKey: HotKey?
     private var statusItem: NSStatusItem!
     private let inputSource = InputSourceGuard()
+    private var inputSourceDeferred = false
     private var mouseMonitor: Any?
     private var testBench: TestBenchWindow?
     private let dockIcon = DockIconPanel()
@@ -928,6 +929,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 跟着输入框：焦点换到新的输入框。键盘隐藏着或收成小图标就弹出来，显示着就挪过去；
     /// 用户主动隐藏过（hiddenByUser）、全屏藏起来时不动。
     private func focusMoved() {
+        // 从密码框直接换到普通输入框时，键盘可能一直开着，不会再走显示流程。
+        if inputSourceDeferred, panel.isVisible { switchInputSource(to: controller.language.kind) }
         // 读不到该躲开的位置（如 Chrome 报的整个网页区域）：不弹出也不挪，免得键盘跳回平常的位置再跳回来。
         blurWork?.cancel()
         guard followFocus, !suppressedByFullscreen, let f = focusFollower.current,
@@ -991,6 +994,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 让本程序短暂激活一下，再把焦点还给原来的 App。
     /// done 在切换完成（切到拼音时焦点也还回原来的 App）后调用。
     private func switchInputSource(to kind: Language.Kind, done: (() -> Void)? = nil) {
+        // 密码框由系统管理输入源。授权窗刚出现时安全输入可能还没开启，也不要激活自己。
+        inputSourceDeferred = IsSecureEventInputEnabled()
+            || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.SecurityAgent"
+        guard !inputSourceDeferred else { done?(); return }
         guard inputSource.activate(for: kind) else { NSSound.beep(); done?(); return }
         guard kind == .pinyin,
               let front = NSWorkspace.shared.frontmostApplication,
