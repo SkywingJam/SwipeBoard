@@ -987,6 +987,9 @@ final class KeyboardView: NSView {
                                deleteMode ? "删词 \(deleteCount) \(deletePreview.map { "预览:" + $0 } ?? "未读到")" : "",
                                "\(barCanUndo) \(barCanRedo) \(showsSystem) \(cands.isEmpty ? "" : String(describing: controller.selectedCandidate))"]
         if showsSystem { parts += systemCandidates }
+        if !topCleared, controller.usingDirectChinese {
+            parts += ["direct", controller.chineseSpelling, String(controller.chinesePage), String(controller.chinesePages)]
+        }
         for i in cands.indices { parts.append("\(cands[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
         parts.append("推荐 " + barPredictions.joined(separator: " "))
         return parts.joined(separator: "\u{1}")
@@ -1344,8 +1347,12 @@ final class KeyboardView: NSView {
         }
     }
     private var candidatesChanged = false
+    private var pressedChineseRevision = 0
     /// 远看提示只改变键帽，点按仍确认当前首选。
-    var spaceHint: String? { bigScreen.enabled && bigScreen.spaceHint ? spaceCandidate : nil }
+    var spaceHint: String? {
+        guard bigScreen.enabled && bigScreen.spaceHint else { return nil }
+        return controller.usingDirectChinese ? controller.candidates.first : spaceCandidate
+    }
     private var spaceCandidate: String? {
         guard showsSystem, let first = systemCandidates.first, !first.isEmpty else { return nil }
         return first
@@ -1366,7 +1373,7 @@ final class KeyboardView: NSView {
     /// 最近一次绘制时各系统候选的位置，用于点击判断。
     private var systemRects: [CGRect] = []
 
-    private var showsSystem: Bool { !topCleared && controller.language.kind == .pinyin && !systemCandidates.isEmpty }
+    private var showsSystem: Bool { !topCleared && !controller.usingDirectChinese && controller.language.kind == .pinyin && !systemCandidates.isEmpty }
 
     // MARK: - 绘制
 
@@ -1937,7 +1944,19 @@ final class KeyboardView: NSView {
             drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: messageRow)
             return
         }
-        if showsSystem {
+        if controller.usingDirectChinese && !topCleared {
+            if barPredictions.isEmpty { drawOwnCandidates(u, in: mainRow, small: false) }
+            else { drawPredictions(u) }
+            let spelling = controller.chineseSpelling
+            let page = controller.chinesePage, count = controller.chinesePages
+            let caption = controller.chineseAtLimit ? "已到 8 笔，请选字或退格" : spelling.isEmpty ? (barPredictions.isEmpty ? "独立中文" : "接着输入") :
+                count == 0 ? spelling + " · 继续拼写或退格" : spelling + "  \(page + 1)/\(count)"
+            let font = NSFont.systemFont(ofSize: u * 0.24, weight: .medium)
+            drawFitted(caption, attrs: [.font: font, .foregroundColor: theme.subtext],
+                       in: count > 1 ? slot(1, in: subRow) : subRow)
+            if page > 0 { drawCentered("‹ 上一页", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(0, in: subRow)) }
+            if page + 1 < count { drawCentered("下一页 ›", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(2, in: subRow)) }
+        } else if showsSystem {
             drawSystemCandidates(u)
             drawOwnCandidates(u, in: subRow, small: true)
         } else if barCandidates.isEmpty, !barPredictions.isEmpty {
@@ -2205,6 +2224,7 @@ final class KeyboardView: NSView {
         pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
         if let pressedKey, pressedKey.action != .space || spaceCandidate == nil { onStartInput?() }
         candidatesChanged = false
+        pressedChineseRevision = controller.chineseRevision
         strokeSerial += 1
         previewedCount = 0
         previewedPoint = nil
@@ -2348,6 +2368,10 @@ final class KeyboardView: NSView {
             finishDelete(commit: true)
             return
         }
+        if pressedChineseRevision != controller.chineseRevision {
+            if pressedKey == nil || pressedKey?.action == .space || pressedKey?.action == .backspace ||
+                pressedKey?.action == .enter || pressedKey?.label.first?.isNumber == true { return }
+        }
         // 按下后换了候选，不把这次点击解释成新候选、拼音替换或普通空格。
         if pressedKey?.action == .space, candidatesChanged || spaceCandidate != nil {
             refresh = false
@@ -2360,6 +2384,14 @@ final class KeyboardView: NSView {
             if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { onDictation?(); return }
             if undoRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { pressUndoButton(); return }
             if candidatesChanged { refresh = false; return }
+            if controller.usingDirectChinese {
+                if notice != nil { return }
+                if subRow.contains(p) {
+                    if slot(0, in: subRow).contains(p) { controller.turnChinesePage(-1) }
+                    if slot(2, in: subRow).contains(p) { controller.turnChinesePage(1) }
+                    return
+                }
+            }
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { refresh = false; onPickSystem?(i); return }
                 for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }

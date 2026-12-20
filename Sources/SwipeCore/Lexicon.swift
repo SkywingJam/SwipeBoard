@@ -120,7 +120,7 @@ public enum Lexicon {
         Bundle.main.bundleURL.pathExtension == "app" ? nil : sourceDirectory
     }
 
-    private static let sourceDirectory = URL(fileURLWithPath: #filePath)
+    package static let sourceDirectory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources", isDirectory: true)
 }

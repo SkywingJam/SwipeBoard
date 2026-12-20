@@ -24,6 +24,7 @@ enum AppLogicChecks {
         NSApplication.shared.setActivationPolicy(.prohibited)
         print("App 逻辑检查")
         checkPinyinSpace()
+        checkIndependentChinese()
         checkDeleteCancel()
         checkMoveCancel()
         checkVisibility()

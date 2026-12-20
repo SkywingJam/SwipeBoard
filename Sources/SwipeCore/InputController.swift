@@ -86,7 +86,17 @@ public final class InputController {
     private var candidateInfo: [SwipeCandidate] = []
     private var candidateGeneration: Int?
     public private(set) var selectedCandidate: Int?
-    public let languages: [Language]
+    public private(set) var languages: [Language]
+    private var addedChinese = false
+    private var chinese: ChineseComposition?
+    package private(set) var directChinese: DirectChinese?
+    package var directBlocked: () -> Bool = { false }
+    package var usingDirectChinese: Bool { directChinese != nil && language.kind == .pinyin && !suppressOutput }
+    package var chineseSpelling: String { chinese?.strokes.map(\.spelling).joined(separator: " ") ?? "" }
+    package var chineseAtLimit: Bool { (chinese?.strokes.count ?? 0) >= 8 }
+    package var chinesePage: Int { chinese?.page ?? 0 }
+    package var chinesePages: Int { ((chinese?.choices.count ?? 0) + 2) / 3 }
+    package private(set) var chineseRevision = 0
     public private(set) var languageIndex = 0
     public var language: Language { languages[languageIndex] }
     public var currentLanguage: String { language.label }
@@ -115,7 +125,7 @@ public final class InputController {
     private var splitPinyin = SplitPinyinLearning()
     /// 最近确认的英文词。整词退格时保留，供随后的重滑或手打改正使用。
     private var confirmedLearningWord: String?
-    private var canLearn: Bool { !suppressOutput && wordLearningIsSecure?() == false }
+    private var canLearn: Bool { !usingDirectChinese && !suppressOutput && wordLearningIsSecure?() == false }
     private var personalDataGeneration: Int? {
         canLearn && language.recognizer is PathDecoder ? focusGeneration : nil
     }
@@ -194,6 +204,11 @@ public final class InputController {
 
     /// 焦点重新判定时，撤下旧的个人候选和推荐，并作废在途的个人识别。
     public func invalidateWordLearningContext() {
+        if chinese != nil || (usingDirectChinese && busy) {
+            cancelPending()
+            clearSwipe()
+            onChange?()
+        }
         focusGeneration &+= 1
         learningLabeler.handle(.contextBreak)
         let hadPersonalSuggestions = candidateGeneration != nil || predictionsUseLearning
@@ -210,7 +225,7 @@ public final class InputController {
     /// 发起系统拼音候选点选前取回调。成功上屏后在主线程调用回调，须在 breakContext 前。
     /// 点选过程中来了新输入或焦点变了，回调就作废。只记录拼音。
     public func systemCandidateConfirmation() -> (() -> Void)? {
-        guard language.kind == .pinyin, !busy, canLearn else { return nil }
+        guard !usingDirectChinese, language.kind == .pinyin, !busy, canLearn else { return nil }
         let revision = learningLabeler.revision
         return { [weak self] in
             guard let self, !self.busy, self.learningLabeler.revision == revision else { return }
@@ -339,6 +354,7 @@ public final class InputController {
     public func tap(_ key: Key, at point: CGPoint? = nil, now: Date = Date()) {
         if deferIfBusy({ [unowned self] in self.tap(key, at: point, now: now) }) { return }
         publish(.tap(key: key.label, point: point, language: language.label))
+        if usingDirectChinese && handleChineseKey(key.action) { return }
         let wasSpaceAfterWord = spaceAfterWord
         spaceAfterWord = false
         switch key.action {
@@ -411,8 +427,10 @@ public final class InputController {
     public func swipe(_ points: [CGPoint], times: [Double] = []) {
         if deferIfBusy({ [unowned self] in self.swipe(points, times: times) }) { return }
         // 其他按键排队等待，焦点仍可能在后台识别期间改变。
+        if usingDirectChinese && directBlocked() { breakContext(); return }
+        if usingDirectChinese && chineseAtLimit { return }
         let personalGeneration = personalDataGeneration
-        let work = recognitionWork(points, limit: 3, times: times, useLearning: personalGeneration != nil)
+        let work = recognitionWork(points, limit: usingDirectChinese ? 8 : 3, times: times, useLearning: personalGeneration != nil)
         let run = runRecognition ?? { work, done in done(work()) }
         isRecognizing = true
         recognitionGeneration += 1
@@ -477,6 +495,16 @@ public final class InputController {
 
     private func finishSwipe(_ points: [CGPoint], times: [Double], info: [SwipeCandidate],
                              personalGeneration: Int?, allowLearning: Bool) {
+        if usingDirectChinese {
+            guard !directBlocked() else { breakContext(); return }
+            publish(.stroke(points: points, times: times, language: language.label, candidates: info, committed: nil),
+                    allowLearning: false)
+            guard !info.isEmpty else { return }
+            var state = chinese ?? ChineseComposition()
+            state.strokes.append(.swipe(points, paths: info))
+            updateChinese(state)
+            return
+        }
         // 拼音不跟 Shift：大写字母会让拼音输入法直接输出英文。
         let english = language.kind == .english
         spaceAfterWord = false
@@ -504,6 +532,10 @@ public final class InputController {
     /// 点候选词：把刚滑出来的词换掉。
     public func pickCandidate(_ index: Int) {
         guard !busy else { return }
+        if usingDirectChinese {
+            if candidates.indices.contains(index) { commitChinese(candidates[index], index: index) }
+            return
+        }
         if let candidateGeneration, !personalDataIsCurrent(candidateGeneration) {
             invalidateWordLearningContext()
             return
@@ -540,7 +572,8 @@ public final class InputController {
     /// 点下一个词推荐：插入这个词（需要时先补空格），当成刚打完一个词（退格整个删掉、下一笔自动补空格），
     /// 再接着推荐它后面的词。
     public func pickPrediction(_ index: Int) {
-        guard !busy, index < predictions.count else { return }
+        guard !busy, predictions.indices.contains(index) else { return }
+        if usingDirectChinese { commitChinese(predictions[index], index: nil); return }
         if predictionsUseLearning, !canLearn {
             invalidateWordLearningContext()
             return
@@ -687,6 +720,7 @@ public final class InputController {
 
     /// 键盘收起时调用，下次弹出不再接着上次的状态补空格。
     public func reset() {
+        if usingDirectChinese { cancelPending() }
         if deferIfBusy({ [unowned self] in self.reset() }) { return }
         publish(.contextBreak)
         clearSwipe()
@@ -733,6 +767,7 @@ public final class InputController {
     }
 
     private func clearSwipe() {
+        if chinese != nil { chinese = nil; chineseRevision &+= 1 }
         predictions = []
         predictionsUseLearning = false
         spaceAfterWord = false
@@ -778,4 +813,110 @@ final class NullSink: TextSink {
     func deleteSelection() {}
     func undo() {}
     func redo() {}
+}
+
+
+// MARK: - Independent Chinese
+
+extension InputController {
+    /// A machine with no system Pinyin source can still use the bundled decoder.
+    package func setDirectChinese(_ engine: DirectChinese?, fallback: Language? = nil) {
+        cancelPending()
+        reset()
+        directChinese = engine
+        if engine != nil, !languages.contains(where: { $0.kind == .pinyin }), let fallback {
+            languages.append(fallback)
+            addedChinese = true
+        } else if engine == nil && addedChinese {
+            if language.kind == .pinyin { languageIndex = 0 }
+            languages.removeLast()
+            addedChinese = false
+        }
+        chineseRevision &+= 1
+        onChange?()
+    }
+
+    package func turnChinesePage(_ delta: Int) {
+        guard !busy, !directBlocked(), var state = chinese, (0..<chinesePages).contains(state.page + delta) else { return }
+        state.page += delta
+        displayChinese(state)
+    }
+
+    private func updateChinese(_ input: ChineseComposition, page: Int = 0) {
+        guard let engine = directChinese else { return }
+        var state = input
+        state.choices = engine.candidates(state.strokes, previous: state.history.last?.word ?? "")
+        state.page = min(page, max(0, (state.choices.count - 1) / 3))
+        displayChinese(state)
+    }
+
+    private func displayChinese(_ state: ChineseComposition) {
+        clearSwipe()
+        chinese = state
+        chineseRevision &+= 1
+        if state.strokes.isEmpty {
+            let context = state.history.map(\.word).joined()
+            predictions = directChinese?.prediction.predict(String(context.suffix(64))) ?? []
+        } else {
+            candidates = Array(state.choices.dropFirst(state.page * 3).prefix(3))
+        }
+        onChange?()
+    }
+
+    private func commitChinese(_ word: String, index: Int?) {
+        guard var state = chinese, !directBlocked() else { breakContext(); return }
+        state.history.append(.init(word: word, strokes: state.strokes, page: state.page))
+        if state.history.count > 12 { state.history.removeFirst() }
+        state.strokes = []
+        state.choices = []
+        state.page = 0
+        sink.insert(word)
+        displayChinese(state)
+        if let index { publish(.pick(index: index, text: word), allowLearning: false) }
+        else { publish(.predict(word)) }
+    }
+
+    private func handleChineseKey(_ action: KeyAction) -> Bool {
+        if directBlocked() {
+            let hadSelection = chinese != nil
+            if hadSelection { breakContext() }
+            return hadSelection && action != .globe
+        }
+        var state = chinese ?? ChineseComposition()
+        let pending = !state.strokes.isEmpty
+        switch action {
+        case .char(let c) where c.isASCII && c.isLetter:
+            if let typed = state.strokes.last?.typed {
+                guard typed.count < 48 else { return true }
+                state.strokes[state.strokes.count - 1].typed = typed + String(c)
+            } else {
+                guard !chineseAtLimit else { return true }
+                state.strokes.append(ChineseStroke(typed: String(c)))
+            }
+            updateChinese(state)
+        case .backspace where pending:
+            var stroke = state.strokes.removeLast()
+            if let typed = stroke.typed, typed.count > 1 {
+                stroke.typed = String(typed.dropLast())
+                state.strokes.append(stroke)
+            }
+            updateChinese(state)
+        case .backspace where !state.history.isEmpty:
+            let last = state.history.removeLast()
+            sink.deleteBackward(last.word.count)
+            state.strokes = last.strokes
+            updateChinese(state, page: last.page)
+        case .space where pending, .enter where pending:
+            pickCandidate(0)
+        case .char(let digit) where pending && digit.isNumber:
+            if let n = digit.wholeNumberValue, (1...3).contains(n) { pickCandidate(n - 1) }
+        case .char where pending:
+            guard !candidates.isEmpty else { return true }
+            pickCandidate(0)
+            return false
+        default:
+            return false
+        }
+        return true
+    }
 }

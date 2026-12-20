@@ -27,6 +27,19 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
+## 独立中文验收
+
+先退出正在运行的 SwipeBoard，再打开 `build/zh-acceptance/SwipeBoard.app`。验收包和日用版使用相同的应用标识、设置和快捷键。用完退出验收包，重新打开应用程序里的版本即可。
+
+1. 默认关着“独立中文”。点地球切到“中”，先试原来的系统拼音。打开设置里的“独立中文”，切到“中”，此时由键盘直接发送汉字。
+2. 滑 `zhoumo`，点“周末”，接着点“综艺”“推荐”。也可以不点推荐，直接滑下一笔。连滑 `shipin`、`anquan` 后空格确认“食品安全”。
+3. 单滑 `shipin`，在“视频”“食品”“饰品”里任选，退格改选，观察推荐是否跟着变。待选时退格只撤最后一笔或一个点入的字母。下排可翻页。
+4. 试 `kuaidi` → 快递 → 单号 → 查询。“单号”来自本地 QQ 词表。关闭“独立中文”应恢复系统拼音。
+
+`SWIPEBOARD_VERSION=0.2.10-local.zh scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，生成上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
+
+独立中文按需加载。识别仍走拼音解码器，最多合选八笔，联想用本次输入中最近确认的汉字。候选排好前不写入目标应用。可对两种包分别跑 `Contents/MacOS/SwipeBoard --check-logic`，用离屏键盘和假输入框检查。
+
 ## 发布
 
 - `scripts/package-release.sh 0.1.0`：按这个版本号打包（`SWIPEBOARD_VERSION` 写进 Info.plist），用“SwipeBoard Dev”证书签名，生成 `dist/SwipeBoard-0.1.0-arm64.zip` 和 `.sha256`（`dist/` 不进仓库）。没有这张证书时脚本直接退出：发布包换了签名，用户更新后要重新授权辅助功能。
@@ -163,7 +176,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 ## 测试平台的记录格式
 
-每次测试一个 JSONL 文件，一行一个事件：`session`（题组、键盘面板大小、版本，以及 `device` 输入设备 `trackpad` / `mouse`；中文题有 `zhPath`，现在只有 `system-pinyin`；练习题有 `split` 和题库版本 `corpus`）、`prompt`、`stroke`（`points` 是 `[x, y, 毫秒]` 的列表，`candidates`、`committed`，采样时有 `label`）、`tap`、`pick`、`language`、`cursor`、`deleteWords`、`undo`、`text`（打字和练习时本窗口输入框的内容：已上屏的 `committed` 和系统拼音还在拼的 `marked`，变了才写）、`submit`（题目、打出的文字、用时、编辑距离，练习时 `auto` 表示打对自动提交）、`skip`、`end`。只存在本机。2026-12-20 之前的记录没有 `device` 和 `text`。
+每次测试一个 JSONL 文件，一行一个事件：`session`（题组、键盘面板大小、版本，以及 `device` 输入设备 `trackpad` / `mouse`；中文题有 `zhPath`，默认 `system-pinyin`，独立中文为 `direct-chinese`；练习题有 `split` 和题库版本 `corpus`）、`prompt`、`stroke`（`points` 是 `[x, y, 毫秒]` 的列表，`candidates`、`committed`，采样时有 `label`）、`tap`、`pick`、`language`、`cursor`、`deleteWords`、`undo`、`text`（打字和练习时本窗口输入框的内容：已上屏的 `committed` 和系统拼音还在拼的 `marked`，变了才写）、`submit`（题目、打出的文字、用时、编辑距离，练习时 `auto` 表示打对自动提交）、`skip`、`end`。只存在本机。2026-12-20 之前的记录没有 `device` 和 `text`。
 
 ### 中文打字练习
 

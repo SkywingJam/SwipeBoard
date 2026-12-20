@@ -78,6 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         SettingsMigration.run()
         pinyinNotice = input.pinyinNotice
         controller = InputController(sink: EventTextSink(), languages: input.languages)
+        controller.directBlocked = { [weak self] in
+            IsSecureEventInputEnabled() || self?.focusSecure.value == true ||
+                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.SecurityAgent"
+        }
         // 识别放到后台（每笔几十毫秒，放在主线程会让松手那一下掉帧），结果回主线程出字。
         let recognitionQueue = DispatchQueue(label: "SwipeBoard.Recognition", qos: .userInteractive)
         controller.runRecognition = { work, done in
@@ -88,7 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         // 日常记录（菜单里打开，默认关）。测试平台运行时会临时接管这个回调。
         daily.attachDecoders(input.languages)
-        controller.onEvent = { [weak self] e in self?.daily.handle(e) }
+        controller.onEvent = { [weak self] e in
+            guard let self, !self.controller.usingDirectChinese else { return }
+            self.daily.handle(e)
+        }
         let view = KeyboardView(controller: controller)
         let runPreview = view.runPreview
         var mayShowLivePreview = false
@@ -126,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             }
         }
         panel = KeyboardPanel(view: view)
+        if UserDefaults.standard.bool(forKey: "directChinese") { directChineseEnabled = true }
         panel.onPlacementChange = { [weak self] in self?.settings.model.refresh() }
 
         // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
@@ -133,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         view.onStartInput = { [weak self] in self?.systemCandidates.clear() }
         view.afterInput = { [weak self] in
             guard let self else { return }
-            if self.controller.language.kind == .pinyin { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
+            if self.controller.language.kind == .pinyin && !self.controller.usingDirectChinese { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
         }
         view.onPickSystem = { [weak self] i in self?.pickSystemCandidate(i) }
         view.onHide = { [weak self] in self?.hide() }
@@ -998,6 +1006,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         inputSourceDeferred = IsSecureEventInputEnabled()
             || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.SecurityAgent"
         guard !inputSourceDeferred else { done?(); return }
+        // 直选发 Unicode，用字母输入源，避免中文输入法把键事件当成拼音。
+        let kind: Language.Kind = controller.directChinese != nil && kind == .pinyin ? .english : kind
         guard inputSource.activate(for: kind) else { NSSound.beep(); done?(); return }
         guard kind == .pinyin,
               let front = NSWorkspace.shared.frontmostApplication,
@@ -1012,7 +1022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 候选按钮失效时不补按数字，避免把数字送到新的输入位置。
     private func pickSystemCandidate(_ i: Int) {
-        guard !controller.isRecognizing, !controller.suppressOutput, controller.language.kind == .pinyin else { return }
+        guard !controller.usingDirectChinese, !controller.isRecognizing, !controller.suppressOutput, controller.language.kind == .pinyin else { return }
         systemCandidates.pick(i, completion: controller.systemCandidateSelection())
     }
 
@@ -1117,6 +1127,33 @@ extension AppDelegate: NSMenuDelegate {
         guard controller != nil else { return }
         daily.flush(wait: true)
         saveLearnedWords(wait: true)
+    }
+
+    var directChineseEnabled: Bool {
+        get { controller.directChinese != nil }
+        set {
+            guard newValue != directChineseEnabled else { return }
+            guard testBench?.isRunning != true else {
+                showNotice(tr("请先结束测试", "Finish the test first"))
+                return
+            }
+            do {
+                let engine = newValue ? try DirectChinese.load() : nil
+                var fallback: Language?
+                if newValue && !controller.languages.contains(where: { $0.kind == .pinyin }) {
+                    let decoder = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                    fallback = Language(label: "中", kind: .pinyin, recognizer: decoder)
+                }
+                let updateSource = controller.language.kind == .pinyin && panel.isVisible
+                systemCandidates.clear()
+                controller.setDirectChinese(engine, fallback: fallback)
+                UserDefaults.standard.set(newValue, forKey: "directChinese")
+                if updateSource { controller.onLanguageChange?(controller.language) }
+            } catch {
+                NSLog("SwipeBoard: \(error)")
+                showNotice(tr("独立中文词表不可用", "Independent Chinese dictionaries unavailable"))
+            }
+        }
     }
 
     // MARK: - 学习用词

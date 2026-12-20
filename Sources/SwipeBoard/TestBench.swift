@@ -180,6 +180,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private var scroll: NSScrollView!
 
     private var set: TestSet?
+    var isRunning: Bool { recorder != nil }
+    private var zhPath = "system-pinyin"
     private var index = 0
     private var recorder: SessionRecorder?
     private var promptShownAt = Date()
@@ -293,8 +295,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             return
         }
         var extra: [String: Any] = ["device": device.rawValue]
-        // 中文现在只有系统拼音这条路；以后加了直接选汉字，按这个字段区分两种方式的成绩。
-        if s.language == "中" { extra["zhPath"] = "system-pinyin" }
+        zhPath = controller.directChinese != nil && s.mode != .calibration ? "direct-chinese" : "system-pinyin"
+        if s.language == "中" { extra["zhPath"] = zhPath }
         if s.mode == .drill {
             extra["split"] = s.split ?? NSNull()
             extra["corpus"] = TestSet.drillCorpusVersion
@@ -361,6 +363,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func showPrompt() {
         guard let s = set, index < s.prompts.count else { finish(); return }
+        if controller.usingDirectChinese { controller.breakContext() }
         let p = s.prompts[index]
         promptLabel.stringValue = p.text
         let oneSwipe = tr("一笔滑完", "in one swipe"), pressReturn = tr("打完按回车", "press Return when done")
@@ -453,7 +456,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let acc = typedChars > 0 ? max(0, 1 - Double(typedErrors) / Double(typedChars)) : 0
         let row: [String: Any] = [
             "date": ISO8601DateFormatter().string(from: Date()), "set": s.name, "split": s.split ?? NSNull(),
-            "device": device.rawValue, "zhPath": "system-pinyin", "corpus": TestSet.drillCorpusVersion,
+            "device": device.rawValue, "zhPath": zhPath, "corpus": TestSet.drillCorpusVersion,
             "chars": typedChars, "seconds": (typedSeconds * 10).rounded() / 10, "errors": typedErrors,
             "skipped": skipped, "speed": (speed * 10).rounded() / 10, "accuracy": (acc * 1000).rounded() / 1000,
             "file": (file as NSString).lastPathComponent,
@@ -469,7 +472,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         }
         let past = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
             (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
-        }.filter { $0["set"] as? String == s.name && $0["device"] as? String == device.rawValue }
+        }.filter { $0["set"] as? String == s.name && $0["device"] as? String == device.rawValue
+            && ($0["zhPath"] as? String ?? "system-pinyin") == zhPath }
         let speeds = past.suffix(5).compactMap { $0["speed"] as? Double }.map { String(format: "%.1f", $0) }
         guard speeds.count > 1 else { return "" }
         return tr("\n这一轮用\(device.title)最近 \(speeds.count) 次：", "\nLast \(speeds.count) runs of this round on \(device.title): ")

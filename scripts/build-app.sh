@@ -1,13 +1,23 @@
 #!/bin/zsh
 # 打包成 build/SwipeBoard.app（无 Dock 图标，菜单栏常驻）。
-# 用法：scripts/build-app.sh [--open]
+# 用法：scripts/build-app.sh [--open | --local-qq]，后者仅用于本地验收。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 同时编译 App 和用于生成、校验紧凑格式资源的 swipecheck。
-swift build -c release -j 4
-# 先在 build/.staging 里装好、签好，全部成功后再替换 build/SwipeBoard.app：中途失败时保留上一份可用的包。
 FINAL=build/SwipeBoard.app
+if [[ ${1:-} == --local-qq ]]; then
+  FINAL=build/zh-acceptance/SwipeBoard.app
+  QQ=local-data/qbqtc.json
+  [[ -s "$QQ" ]] || { echo "缺少本地词表 $QQ"; exit 1; }
+fi
+# 同时编译 App 和用于生成、校验紧凑格式资源的 swipecheck。
+if [[ ${1:-} == --local-qq || ${SWIPEBOARD_SERIAL_BUILD:-0} == 1 ]]; then
+  swift build -c release -j 1 -Xswiftc -num-threads -Xswiftc 1
+else
+  swift build -c release -j 4
+fi
+# 先在 build/.staging 里装好、签好，全部成功后再替换目标包。
+mkdir -p "$(dirname "$FINAL")"
 APP=build/.staging/SwipeBoard.app
 rm -rf build/.staging
 trap 'rm -rf build/.staging' EXIT
@@ -21,6 +31,14 @@ for name in words-en pinyin-zh bigrams-en; do
   .build/release/swipecheck --pack "Resources/$name.txt" "$APP/Contents/Resources/$name.bin"
 done
 cp Resources/LICENSE.md "$APP/Contents/Resources/"
+# 仅复制列出的资源。普通构建和发布脚本均不带本地 QBQTC 统计。
+ZH="$APP/Contents/Resources/Chinese"
+mkdir -p "$ZH"
+cp Resources/Chinese/{rime.json,extras.json,search.json,phrases.json,t2ranking.json,Apache-2.0,NOTICE.md} "$ZH/"
+if [[ ${1:-} == --local-qq ]]; then
+  cp "$QQ" "$ZH/qbqtc.json"
+  cmp "$QQ" "$ZH/qbqtc.json"
+fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

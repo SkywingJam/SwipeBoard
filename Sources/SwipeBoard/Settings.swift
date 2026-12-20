@@ -12,6 +12,7 @@ protocol SettingsHost: AnyObject {
     var gestureAvailable: Bool { get }
     var dictationEngine: Dictation.Engine { get set }
     var dailyEnabled: Bool { get set }
+    var directChineseEnabled: Bool { get set }
     var wordLearning: Bool { get set }
     var learnedWordCount: Int { get }
     func clearLearnedWords()
@@ -70,6 +71,10 @@ final class SettingsModel: ObservableObject {
     var dictationEngine: Dictation.Engine {
         get { host?.dictationEngine ?? .system }
         set { set { $0.dictationEngine = newValue } }
+    }
+    var directChinese: Bool {
+        get { host?.directChineseEnabled ?? false }
+        set { set { $0.directChineseEnabled = newValue } }
     }
     var wordLearning: Bool {
         get { host?.wordLearning ?? true }
@@ -209,6 +214,12 @@ struct SettingsView: View {
             } footer: {
                 FooterText(tr("为电视设计：远处更容易对准、看清。键盘大小和位置单独记。",
                               "Made for TVs: easier to aim and read from across the room. Keyboard size and position are remembered separately."))
+            }
+            Section {
+                Toggle(tr("独立中文", "Independent Chinese"), isOn: $model.directChinese)
+            } footer: {
+                FooterText(tr("默认用系统拼音。打开后切到「中」，滑动或点拼音，点汉字或按空格确认。退格可改选。独立中文不学习、不记日常滑动。",
+                              "Off by default. Switch to 中, swipe or type Pinyin, then select Chinese text or press Space. Backspace reopens the choices. Learning and everyday recording pause in this mode."))
             }
             if model.trusted { permissionSection }
             Section {
