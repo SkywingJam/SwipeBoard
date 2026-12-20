@@ -144,7 +144,7 @@ func loadSessions(_ paths: [String], fixedDataset: Bool = false) -> ReplaySessio
                     seconds: obj["seconds"] as? Double ?? 0,
                     editDistance: obj["editDistance"] as? Int ?? 0))
             case "tap", "pick", "language", "cursor", "deleteWords", "undo", "redo",
-                 "predict", "contextBreak", "skip", "prompt", "end":
+                 "predict", "contextBreak", "skip", "prompt", "end", "text":
                 break   // 有效的记录，但不参与轨迹或打字测试回放。
             default:
                 skip("未知记录类型")

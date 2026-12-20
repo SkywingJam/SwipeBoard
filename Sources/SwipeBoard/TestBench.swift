@@ -14,17 +14,26 @@ struct TestPrompt {
 }
 
 struct TestSet {
-    enum Mode: String { case calibration, typing }
+    /// calibration：每条一笔；typing：打完按回车；drill：金山打字式练习，打对自动换下一条。
+    enum Mode: String { case calibration, typing, drill }
     let name: String
     let mode: Mode
     /// "EN" 或 "中"
     let language: String
     let prompts: [TestPrompt]
+    /// 练习题的划分：dev 可以拿来调参，test 只在定方案后做对比。
+    var split: String? = nil
+    /// 练习题从这一条起是一段（每条一句），之前是短语。
+    var paragraphStart: Int? = nil
 
     /// 界面上显示的名字（name 会写进记录文件，保持中文不变，方便和旧记录对照）。
     var displayName: String {
         let en = ["英文采样（每条一笔）": "English samples (one swipe each)", "中文采样（每条一笔）": "Chinese samples (one swipe each)",
                   "英文打字测试": "English typing test", "中文打字测试": "Chinese typing test"]
+        if mode == .drill {
+            let round = name.replacingOccurrences(of: "中文打字 ", with: "")
+            return tr(name, "Chinese drill " + round.replacingOccurrences(of: "练习", with: "practice ").replacingOccurrences(of: "测验", with: "test "))
+        }
         return tr(name, en[name] ?? name)
     }
 
@@ -53,7 +62,19 @@ struct TestSet {
             ("帮我搜索音乐", "bang wo sousuo yinyue"), ("这个视频很好看", "zhege shipin hen haokan"),
             ("谢谢你的帮助", "xiexie ni de bangzhu"), ("周末去看综艺节目", "zhoumo qu kan zongyi jiemu"),
         ])),
-    ]
+    ] + drillZh
+}
+
+/// 测试时用的输入设备，由用户在测试平台里选，写进记录。
+enum BenchDevice: String, CaseIterable {
+    case trackpad, mouse
+    var title: String {
+        switch self {
+        case .trackpad: return tr("触控板", "Trackpad")
+        case .mouse: return tr("鼠标", "Mouse")
+        }
+    }
+    static let defaultsKey = "benchInputDevice"
 }
 
 // MARK: - 记录
@@ -70,16 +91,18 @@ final class SessionRecorder {
             .appendingPathComponent("SwipeBoard/sessions", isDirectory: true)
     }
 
-    init(set: TestSet, panelSize: CGSize) throws {
+    init(set: TestSet, panelSize: CGSize, extra: [String: Any] = [:]) throws {
         try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
         url = Self.directory.appendingPathComponent("\(f.string(from: Date()))-\(set.mode.rawValue).jsonl")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try FileHandle(forWritingTo: url)
-        write(["type": "session", "set": set.name, "mode": set.mode.rawValue, "language": set.language,
-               "panel": ["w": panelSize.width, "h": panelSize.height],
-               "version": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "dev"])
+        var header: [String: Any] = ["type": "session", "set": set.name, "mode": set.mode.rawValue, "language": set.language,
+                                     "panel": ["w": panelSize.width, "h": panelSize.height],
+                                     "version": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "dev"]
+        header.merge(extra) { _, new in new }
+        write(header)
     }
 
     func write(_ fields: [String: Any]) {
@@ -143,14 +166,17 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private var window: NSWindow!
     private let setPicker = NSPopUpButton()
+    private let devicePicker = NSPopUpButton()
     private let startButton = NSButton(title: tr("开始", "Start"), target: nil, action: nil)
     private let skipButton = NSButton(title: tr("跳过", "Skip"), target: nil, action: nil)
     private let stopButton = NSButton(title: tr("结束并保存", "Finish and Save"), target: nil, action: nil)
     private let promptLabel = NSTextField(labelWithString: tr("选择一组题目，点“开始”", "Pick a test set and click “Start”"))
     private let pinyinLabel = NSTextField(labelWithString: "")
+    /// 练习模式的题目：打过的字标绿或标红，当前要打的字加底色；段落一次显示全部句子。
+    private let drillLabel = NSTextField(wrappingLabelWithString: "")
     private let resultLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
-    private let textView = NSTextView()
+    private let textView = BenchTextView()
     private var scroll: NSScrollView!
 
     private var set: TestSet?
@@ -160,8 +186,12 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private var firstInputAt: Date?
     // 统计
     private var strokeTop1 = 0, strokeTop3 = 0, strokeCount = 0
-    private var typedChars = 0, typedSeconds = 0.0, typedErrors = 0
+    private var typedChars = 0, typedSeconds = 0.0, typedErrors = 0, skipped = 0
     private var advancing = false
+    /// 上一次写进记录的输入框内容（已上屏的字、还在拼的拼音），没变就不重复写。
+    private var lastText: (committed: String, marked: String)?
+    /// 练习时每半秒刷新一次实时速度。
+    private var liveTimer: Timer?
 
     init(controller: InputController, showKeyboard: @escaping () -> Void, panelSize: @escaping () -> CGSize) {
         self.controller = controller
@@ -187,6 +217,14 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         }
 
         setPicker.addItems(withTitles: TestSet.all.map(\.displayName))
+        devicePicker.autoenablesItems = false
+        devicePicker.addItem(withTitle: tr("输入设备…", "Input device…"))
+        devicePicker.item(at: 0)?.isEnabled = false
+        devicePicker.addItems(withTitles: BenchDevice.allCases.map(\.title))
+        let savedDevice = UserDefaults.standard.string(forKey: BenchDevice.defaultsKey)
+        devicePicker.selectItem(at: (BenchDevice.allCases.firstIndex { $0.rawValue == savedDevice } ?? -1) + 1)
+        devicePicker.target = self
+        devicePicker.action = #selector(deviceChanged)
         for (b, sel) in [(startButton, #selector(startTapped)), (skipButton, #selector(skipTapped)), (stopButton, #selector(stopTapped))] {
             b.target = self
             b.action = sel
@@ -197,6 +235,8 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
         promptLabel.font = .systemFont(ofSize: 44, weight: .semibold)
         promptLabel.alignment = .center
+        drillLabel.alignment = .center
+        drillLabel.isHidden = true
         pinyinLabel.font = .systemFont(ofSize: 22)
         pinyinLabel.textColor = .secondaryLabelColor
         pinyinLabel.alignment = .center
@@ -209,6 +249,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         textView.font = .systemFont(ofSize: 30)
         textView.isRichText = false
         textView.delegate = self
+        textView.onMarkedTextChange = { [weak self] in self?.inputChanged() }
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
@@ -219,9 +260,9 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         textView.autoresizingMask = [.width]
         textView.isVerticallyResizable = true
 
-        let toolbar = NSStackView(views: [setPicker, startButton, skipButton, stopButton])
+        let toolbar = NSStackView(views: [setPicker, devicePicker, startButton, skipButton, stopButton])
         toolbar.spacing = 12
-        let stack = NSStackView(views: [toolbar, promptLabel, pinyinLabel, scroll, resultLabel, statusLabel])
+        let stack = NSStackView(views: [toolbar, promptLabel, drillLabel, pinyinLabel, scroll, resultLabel, statusLabel])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 14
@@ -237,6 +278,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
             scroll.heightAnchor.constraint(equalToConstant: 90),
             resultLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
+            drillLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
         ])
         scroll.isHidden = true
     }
@@ -246,8 +288,19 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     @objc private func startTapped() {
         stop(save: true)
         let s = TestSet.all[setPicker.indexOfSelectedItem]
+        guard let device = selectedDevice else {
+            resultLabel.stringValue = tr("先选这次用的输入设备：触控板还是鼠标", "Pick the input device first: trackpad or mouse")
+            return
+        }
+        var extra: [String: Any] = ["device": device.rawValue]
+        // 中文现在只有系统拼音这条路；以后加了直接选汉字，按这个字段区分两种方式的成绩。
+        if s.language == "中" { extra["zhPath"] = "system-pinyin" }
+        if s.mode == .drill {
+            extra["split"] = s.split ?? NSNull()
+            extra["corpus"] = TestSet.drillCorpusVersion
+        }
         do {
-            recorder = try SessionRecorder(set: s, panelSize: panelSize())
+            recorder = try SessionRecorder(set: s, panelSize: panelSize(), extra: extra)
         } catch {
             resultLabel.stringValue = tr("无法创建记录文件：", "Couldn't create the recording file: ") + error.localizedDescription
             return
@@ -255,7 +308,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         set = s
         index = 0
         strokeTop1 = 0; strokeTop3 = 0; strokeCount = 0
-        typedChars = 0; typedSeconds = 0; typedErrors = 0
+        typedChars = 0; typedSeconds = 0; typedErrors = 0; skipped = 0
         if let li = controller.languages.firstIndex(where: { $0.label == s.language }) {
             controller.selectLanguage(li)
         } else {
@@ -276,9 +329,14 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         skipButton.isEnabled = true
         stopButton.isEnabled = true
         setPicker.isEnabled = false
+        devicePicker.isEnabled = false
+        if s.mode == .drill {
+            liveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.updateStatus() }
+        }
         showKeyboard()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        resultLabel.stringValue = ""
         showPrompt()
     }
 
@@ -286,10 +344,20 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         // 上一笔还在识别：结果会记到下一题头上，丢掉。
         controller.cancelPending()
         recorder?.write(["type": "skip", "index": index])
+        skipped += 1
         next()
     }
 
     @objc private func stopTapped() { stop(save: true) }
+
+    @objc private func deviceChanged() {
+        if let d = selectedDevice { UserDefaults.standard.set(d.rawValue, forKey: BenchDevice.defaultsKey) }
+    }
+
+    private var selectedDevice: BenchDevice? {
+        let i = devicePicker.indexOfSelectedItem - 1
+        return BenchDevice.allCases.indices.contains(i) ? BenchDevice.allCases[i] : nil
+    }
 
     private func showPrompt() {
         guard let s = set, index < s.prompts.count else { finish(); return }
@@ -299,10 +367,16 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         pinyinLabel.stringValue = p.pinyin ?? (s.mode == .calibration ? oneSwipe : pressReturn)
         if s.mode == .calibration, p.pinyin != nil { pinyinLabel.stringValue = (p.pinyin ?? "") + "  ·  " + oneSwipe }
         if s.mode == .typing { pinyinLabel.stringValue = (p.pinyin.map { $0 + "  ·  " } ?? "") + pressReturn }
-        resultLabel.stringValue = ""
+        if s.mode == .drill { pinyinLabel.stringValue = p.pinyin ?? "" }
+        promptLabel.isHidden = s.mode == .drill
+        drillLabel.isHidden = s.mode != .drill
+        // 练习时保留上一条的结果，自动换题后还能看到刚才那条对没对。
+        if s.mode != .drill { resultLabel.stringValue = "" }
         textView.inputContext?.discardMarkedText()
         textView.string = ""
-        if s.mode == .typing { window.makeFirstResponder(textView) }
+        lastText = nil
+        if s.mode != .calibration { window.makeFirstResponder(textView) }
+        if s.mode == .drill { renderDrill(committed: "") }
         promptShownAt = Date()
         firstInputAt = nil
         advancing = false
@@ -337,28 +411,69 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         showPrompt()
     }
 
-    private func submit() {
-        guard let s = set, s.mode == .typing, index < s.prompts.count else { return }
+    /// auto：练习时打对了自动提交（不用按回车）。
+    private func submit(auto: Bool = false) {
+        guard let s = set, s.mode == .typing || s.mode == .drill, index < s.prompts.count, !advancing else { return }
         let target = s.prompts[index].text
-        let typed = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = (s.mode == .drill ? currentText().committed : textView.string).trimmingCharacters(in: .whitespacesAndNewlines)
         let start = firstInputAt ?? promptShownAt
         let seconds = max(Date().timeIntervalSince(start), 0.1)
         let dist = editDistance(Array(typed.lowercased()), Array(target.lowercased()))
         typedChars += target.count
         typedSeconds += seconds
         typedErrors += dist
-        recorder?.write(["type": "submit", "index": index, "target": target, "typed": typed,
-                         "seconds": (seconds * 10).rounded() / 10, "editDistance": dist])
+        var row: [String: Any] = ["type": "submit", "index": index, "target": target, "typed": typed,
+                                  "seconds": (seconds * 10).rounded() / 10, "editDistance": dist]
+        if s.mode == .drill { row["auto"] = auto }
+        recorder?.write(row)
         resultLabel.stringValue = String(format: tr("%@  用时 %.1f 秒，错 %d 处", "%@  %.1f s, %d errors"), dist == 0 ? "✓" : "✗", seconds, dist)
         next()
     }
 
     private func finish() {
         promptLabel.stringValue = tr("完成", "Done")
+        promptLabel.isHidden = false
+        drillLabel.isHidden = true
         pinyinLabel.stringValue = ""
         let path = recorder?.url.path ?? ""
+        let history = set?.mode == .drill ? appendHistory(file: path) : ""
         stop(save: true)
-        resultLabel.stringValue = summary() + tr("\n记录已保存：", "\nSaved to: ") + path
+        resultLabel.stringValue = summary() + history + tr("\n记录已保存：", "\nSaved to: ") + path
+    }
+
+    /// 练习历史：每轮做完追加一行，和打字记录分开放（`--replay` 读 sessions 文件夹，不能混进去）。
+    static var historyURL: URL {
+        SessionRecorder.directory.deletingLastPathComponent().appendingPathComponent("typing-history.jsonl")
+    }
+
+    /// 记下这一轮的成绩，返回同一轮、同一设备最近几次的速度。
+    private func appendHistory(file: String) -> String {
+        guard let s = set, typedSeconds > 0, let device = selectedDevice else { return "" }
+        let speed = Double(typedChars) / typedSeconds * 60
+        let acc = typedChars > 0 ? max(0, 1 - Double(typedErrors) / Double(typedChars)) : 0
+        let row: [String: Any] = [
+            "date": ISO8601DateFormatter().string(from: Date()), "set": s.name, "split": s.split ?? NSNull(),
+            "device": device.rawValue, "zhPath": "system-pinyin", "corpus": TestSet.drillCorpusVersion,
+            "chars": typedChars, "seconds": (typedSeconds * 10).rounded() / 10, "errors": typedErrors,
+            "skipped": skipped, "speed": (speed * 10).rounded() / 10, "accuracy": (acc * 1000).rounded() / 1000,
+            "file": (file as NSString).lastPathComponent,
+        ]
+        let url = Self.historyURL
+        if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) {
+            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile()
+                h.write(data + Data("\n".utf8))
+                try? h.close()
+            }
+        }
+        let past = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        }.filter { $0["set"] as? String == s.name && $0["device"] as? String == device.rawValue }
+        let speeds = past.suffix(5).compactMap { $0["speed"] as? Double }.map { String(format: "%.1f", $0) }
+        guard speeds.count > 1 else { return "" }
+        return tr("\n这一轮用\(device.title)最近 \(speeds.count) 次：", "\nLast \(speeds.count) runs of this round on \(device.title): ")
+            + speeds.joined(separator: " → ") + tr(" 字/分钟", " chars/min")
     }
 
     private var savedOnEvent: ((InputEvent) -> Void)?
@@ -382,9 +497,12 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         savedOnEvent = nil
         savedLearningCheck = nil
         controller.suppressOutput = false
+        liveTimer?.invalidate()
+        liveTimer = nil
         skipButton.isEnabled = false
         stopButton.isEnabled = false
         setPicker.isEnabled = true
+        devicePicker.isEnabled = true
         if set != nil, index < (set?.prompts.count ?? 0) {
             resultLabel.stringValue = tr("已结束。", "Finished. ") + summary() + tr("\n记录已保存：", "\nSaved to: ") + r.url.path
         }
@@ -397,9 +515,16 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             guard strokeCount > 0 else { return tr("还没有滑动", "No swipes yet") }
             return tr("共 \(strokeCount) 笔：首选正确 \(strokeTop1)，在前 3 个候选里 \(strokeTop3)",
                       "\(strokeCount) swipes: \(strokeTop1) correct first choice, \(strokeTop3) in the top 3")
-        case .typing:
-            guard typedSeconds > 0 else { return tr("还没有提交", "Nothing submitted yet") }
-            let perMin = Double(typedChars) / typedSeconds * 60
+        case .typing, .drill:
+            // 练习时把正在打的这条也算进去，速度实时变化。
+            var chars = typedChars, seconds = typedSeconds
+            if s.mode == .drill, recorder != nil, !advancing, index < s.prompts.count, let first = firstInputAt {
+                let target = Array(s.prompts[index].text), typed = Array(currentText().committed)
+                chars += zip(target, typed).prefix { $0 == $1 }.count
+                seconds += Date().timeIntervalSince(first)
+            }
+            guard seconds > 0 else { return tr("还没有提交", "Nothing submitted yet") }
+            let perMin = Double(chars) / seconds * 60
             let speed = s.language == "EN" ? String(format: tr("%.1f 词/分钟", "%.1f WPM"), perMin / 5)
                                            : String(format: tr("%.1f 字/分钟", "%.1f characters/min"), perMin)
             let acc = typedChars > 0 ? max(0, 1 - Double(typedErrors) / Double(typedChars)) : 0
@@ -422,7 +547,12 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
         var rng = SeededRandom(seed: 1)
         func at(_ delay: Double, _ f: @escaping () -> Void) { steps.append((delay, f)) }
         func start(_ i: Int) {
-            at(0.5) { self.setPicker.selectItem(at: i); self.startTapped() }
+            at(0.5) {
+                // 自检记录放在 selftest 子文件夹，设备随便选一个（不改用户保存的选择）。
+                if self.selectedDevice == nil { self.devicePicker.selectItem(at: 1) }
+                self.setPicker.selectItem(at: i)
+                self.startTapped()
+            }
         }
         func stroke(for text: String) -> [CGPoint] {
             SwipeSynth.path(for: text.replacingOccurrences(of: " ", with: ""), noise: 0.12, rng: &rng)
@@ -443,6 +573,14 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             start(1)
             for k in 0..<4 { at(1.3) { swipe(stroke(for: TestSet.all[1].prompts[k].expectedStroke)) } }
             save()
+            // 中文练习：第 1 题逐词滑动，记录里应有系统拼音拼写中的输入框内容（text 行的 marked）。
+            let drill = TestSet.all.firstIndex { $0.mode == .drill }!
+            start(drill)
+            for w in (TestSet.all[drill].prompts[0].pinyin ?? "").split(separator: " ") { at(1.0) { swipe(stroke(for: String(w))) } }
+            // 空格选系统首选：首选是整句时打对，应自动提交（submit 行 auto 为 true）并换到第 2 题。
+            at(1.0) { self.controller.tap(KeyboardLayout.keys(for: .letters).first { $0.action == .space }!) }
+            at(1.0) {}
+            save()
         }
         at(0.5) { done(paths) }
 
@@ -458,7 +596,7 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     // 回车 = 提交（打字测试）。
     func textView(_ textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.insertNewline(_:)), set?.mode == .typing {
+        if sel == #selector(NSResponder.insertNewline(_:)), set?.mode == .typing || set?.mode == .drill {
             submit()
             return true
         }
@@ -466,6 +604,69 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) { stop(save: true) }
+
+    // MARK: 练习
+
+    /// 输入框内容分成已上屏的字和系统拼音还在拼的部分（marked text）。只看本窗口自己的输入框。
+    private func currentText() -> (committed: String, marked: String) {
+        let str = textView.string as NSString
+        let r = textView.markedRange()
+        guard r.location != NSNotFound, r.length > 0, NSMaxRange(r) <= str.length else { return (str as String, "") }
+        return (str.replacingCharacters(in: r, with: ""), str.substring(with: r))
+    }
+
+    func textDidChange(_ notification: Notification) { inputChanged() }
+
+    private func inputChanged() {
+        guard let s = set, s.mode != .calibration, recorder != nil, index < s.prompts.count, !advancing else { return }
+        let now = currentText()
+        if lastText?.committed != now.committed || lastText?.marked != now.marked {
+            lastText = now
+            // 离线标注每一笔要看拼音拼到哪里、上屏了什么（scripts/typing-report.py）。
+            recorder?.write(["type": "text", "index": index, "committed": now.committed, "marked": now.marked])
+        }
+        guard s.mode == .drill else { return }
+        if firstInputAt == nil, !(now.committed.isEmpty && now.marked.isEmpty) { firstInputAt = Date() }
+        renderDrill(committed: now.committed)
+        updateStatus()
+        let done = now.marked.isEmpty && now.committed.trimmingCharacters(in: .whitespacesAndNewlines) == s.prompts[index].text
+        if done { submit(auto: true) }
+    }
+
+    private func renderDrill(committed: String) {
+        guard let s = set, index < s.prompts.count else { return }
+        let big = NSFont.systemFont(ofSize: 44, weight: .semibold), small = NSFont.systemFont(ofSize: 30)
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineSpacing = 6
+        let out = NSMutableAttributedString()
+        func add(_ text: String, _ color: NSColor, _ font: NSFont, _ extra: [NSAttributedString.Key: Any] = [:]) {
+            var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: para]
+            a.merge(extra) { _, new in new }
+            out.append(NSAttributedString(string: text, attributes: a))
+        }
+        let start = s.paragraphStart ?? s.prompts.count
+        let lines = index >= start ? Array(start..<s.prompts.count) : [index]
+        for (k, i) in lines.enumerated() {
+            if k > 0 { add("\n", .labelColor, small) }
+            let text = Array(s.prompts[i].text)
+            if i != index {
+                add(String(text), i < index ? .tertiaryLabelColor : .secondaryLabelColor, small)
+                continue
+            }
+            let typed = Array(committed)
+            for (j, ch) in text.enumerated() {
+                if j < typed.count {
+                    let ok = typed[j] == ch
+                    add(String(ch), ok ? .systemGreen : .systemRed, big, ok ? [:] : [.underlineStyle: NSUnderlineStyle.single.rawValue])
+                } else {
+                    add(String(ch), .labelColor, big, j == typed.count ? [.backgroundColor: NSColor.selectedTextBackgroundColor] : [:])
+                }
+            }
+            if typed.count > text.count { add("  +\(typed.count - text.count)", .systemRed, small) }
+        }
+        drillLabel.attributedStringValue = out
+    }
 
     private func editDistance(_ a: [Character], _ b: [Character]) -> Int {
         if a.isEmpty { return b.count }
@@ -479,5 +680,21 @@ final class TestBenchWindow: NSObject, NSTextViewDelegate, NSWindowDelegate {
             prev = cur
         }
         return prev[b.count]
+    }
+}
+
+/// 测试平台的输入框。系统拼音拼写中的内容（marked text）变化时 NSTextView 不发 textDidChange，
+/// 这里补一个回调，练习模式才能记下每一笔拼到哪里。
+final class BenchTextView: NSTextView {
+    var onMarkedTextChange: (() -> Void)?
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onMarkedTextChange?()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onMarkedTextChange?()
     }
 }

@@ -163,7 +163,16 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 ## 测试平台的记录格式
 
-每次测试一个 JSONL 文件，一行一个事件：`session`（题组、键盘面板大小、版本）、`prompt`、`stroke`（`points` 是 `[x, y, 毫秒]` 的列表，`candidates`、`committed`，采样时有 `label`）、`tap`、`pick`、`language`、`cursor`、`deleteWords`、`undo`、`submit`（题目、打出的文字、用时、编辑距离）、`skip`、`end`。只存在本机。
+每次测试一个 JSONL 文件，一行一个事件：`session`（题组、键盘面板大小、版本，以及 `device` 输入设备 `trackpad` / `mouse`；中文题有 `zhPath`，现在只有 `system-pinyin`；练习题有 `split` 和题库版本 `corpus`）、`prompt`、`stroke`（`points` 是 `[x, y, 毫秒]` 的列表，`candidates`、`committed`，采样时有 `label`）、`tap`、`pick`、`language`、`cursor`、`deleteWords`、`undo`、`text`（打字和练习时本窗口输入框的内容：已上屏的 `committed` 和系统拼音还在拼的 `marked`，变了才写）、`submit`（题目、打出的文字、用时、编辑距离，练习时 `auto` 表示打对自动提交）、`skip`、`end`。只存在本机。2026-12-20 之前的记录没有 `device` 和 `text`。
+
+### 中文打字练习
+
+测试平台里的“中文打字 练习1–4 / 测验A–D”是金山打字式的练习（`mode` 为 `drill`）：每轮 12 条短语加一段 4 句，约 100 字。打过的字标绿或标红，当前字加底色，窗口底部实时显示速度和准确率；打对自动换下一条，回车可以带着错提交。开始前在工具栏选输入设备（触控板或鼠标，记在设置里）。
+
+- 题库：`scripts/typing-corpus-zh.txt`（手写，只有汉字），`python3 scripts/make-typing-corpus.py` 生成 `Sources/SwipeBoard/TypingCorpus.swift`。读音先查拼音词表，查不到再用 macOS 的汉字转拼音，两边不一致的词会打印出来人工核对。练习轮是 dev，可以拿来调参；测验轮是 test，只在定方案后做对比。测验轮的短语不和 direct-zh 原型的自编搜索表重复（`--check-overlap` 检查）。
+- 每做完一轮，成绩追加到 `~/Library/Application Support/SwipeBoard/typing-history.jsonl`（不放在 `sessions/` 里，免得 `--replay` 读到），结束时显示同一轮、同一设备最近几次的速度。
+- 成绩和逐笔标注：`python3 scripts/typing-report.py` 按设备、中文方式和划分汇总速度、准确率、每个位置第一笔的首选命中率、重滑、点拼音候选和退格。`--labels 文件夹` 把能确定答案的笔写成 `swipecheck --replay` 能读的文件，`labelSource` 区分输出就对（`output`）、点拼音候选改对（`pick`）、重滑改对（`reswipe`，重滑可能只滑了一部分，评测时可以去掉）。标注规则见脚本开头，`--self-check` 用构造的记录检查规则。这些笔不在固定评测集里，要进门禁时另外定。
+- 直接选汉字做好后，两种方式用没打过的测验轮交替做，比较同一设备上的速度。
 
 ## App 的调试开关
 
@@ -174,7 +183,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--show` | 启动时显示键盘 |
 | `--test-bench` | 启动时打开测试平台 |
 | `--snapshot out.png 词 [--zh] [--fake-system]` | 离屏画一张键盘截图（模拟滑动一次），不需要权限 |
-| `--bench-selftest` | 用合成轨迹走一遍测试平台，记录挪到 `sessions/selftest/` |
+| `--bench-selftest` | 用合成轨迹走一遍测试平台（英文采样、英文打字；有系统拼音时加中文采样和中文练习第 1 题），记录挪到 `sessions/selftest/` |
 | `--probe-ime 文件` | 在前台 App 里打出 `nihao`，读系统候选、选中第 1 个，结果写到文件 |
 | `--probe-gesture 文件` | 启动 3 秒后写出触控板设备数和收到的触点帧数（一行）。`PROBE_GESTURE_WATCH=秒`：接着每秒追加一行（启动成功的设备数、系统登记的 `AppleMultitouchDevice` 数、每块设备这一秒的帧数，内建 / 外接靠私有函数 `MTDeviceIsBuiltIn` 区分，停掉的旧设备还送来的帧记作 `stale`），每次重取设备再追加一行（原因 start / notify / wake / retry、列表里几个、启动了几个、要不要重试），记满这么多秒为止。用来看蓝牙重连、唤醒后能不能恢复。帧只在摸触控板时才有 |
 | `--probe-delete-preview` | 启动 2 秒后模拟按住退格往左滑 1.3 个键宽（环境变量 `PROBE_DELETE_KEYS` 改距离），停 4 秒再松手，用来截图检查删除预览。松手时会真的删掉选中的文字，只在测试用的文档里跑；键盘要显示着（配 `--show`）。`PROBE_MOVE_END=格数` 先把光标右移到末尾；`PROBE_UNDO_REDO=1` 配 `PROBE_MARK=路径`：松手后依次按撤销、重做按钮，每步之后写 `路径.1`（删完）、`.2`（撤销完）、`.3`（重做完），脚本在标记出现后读 TextEdit 的文字比对 |
