@@ -30,14 +30,17 @@ final class SystemCandidates {
     /// 候选变化时在主线程调用。
     var onChange: (([String]) -> Void)?
 
+    /// 旧按钮已作废。候选栏可以暂留画面，等新的候选或上屏确认后再换。
+    var onSettled: (() -> Void)?
+
     /// 输入之后调用：隔一小段时间读两次（输入法更新候选窗有延迟）。
     func refreshSoon() {
-        clear()
+        invalidateButtons()
         scheduleReads()
     }
 
     private func scheduleReads() {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { clear(); return }
         let gen = generation
         for delay in [0.06, 0.25] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -48,6 +51,11 @@ final class SystemCandidates {
     }
 
     func clear() {
+        invalidateButtons()
+        onSettled?()
+    }
+
+    func invalidateButtons() {
         generation += 1
         selected = nil
         if current != nil {
@@ -64,7 +72,7 @@ final class SystemCandidates {
     func pick(_ index: Int, completion: @escaping (String) -> Void) {
         guard let snap = current, snap.buttons.indices.contains(index) else { return }
         let prefix = selected?.focus == snap.focus ? selected?.text ?? "" : ""
-        clear()
+        invalidateButtons()
         let gen = generation
         queue.async { [self] in
             let fresh = Self.read(pid: snap.pid)
@@ -98,14 +106,16 @@ final class SystemCandidates {
                     if let found {
                         guard found.focus == selected.focus else { self.clear(); return }
                     } else if final {
-                        self.clear()
+                        self.invalidateButtons()
                         if confirmed { self.onCommitted?(selected.text) }
+                        self.onSettled?()
                         return
                     }
                 } else if let old = self.current, old.focus != found?.focus { self.clear(); return }
                 let changed = found?.titles != self.current?.titles
                 self.current = found
                 if changed { self.onChange?(found?.titles ?? []) }
+                if found != nil || final { self.onSettled?() }
             }
         }
     }

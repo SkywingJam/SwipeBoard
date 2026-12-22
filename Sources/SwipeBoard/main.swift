@@ -143,7 +143,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, let model = self.systemPrediction else { return }
             self.controller.showSystemPredictions(text, using: model)
         }
-        view.onStartInput = { [weak self] in self?.systemCandidates.clear() }
+        systemCandidates.onSettled = { [weak view] in view?.finishSystemBarUpdate() }
+        view.onStartInput = { [weak self, weak view] in
+            view?.holdSystemBar()
+            self?.systemCandidates.invalidateButtons()
+        }
         view.afterInput = { [weak self] in
             guard let self else { return }
             if self.controller.language.kind == .pinyin && !self.controller.usingDirectChinese { self.systemCandidates.refreshSoon() } else { self.systemCandidates.clear() }
@@ -1028,6 +1032,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     /// 候选按钮失效时不补按数字，避免把数字送到新的输入位置。
     private func pickSystemCandidate(_ i: Int) {
         guard !controller.usingDirectChinese, !controller.isRecognizing, !controller.suppressOutput, controller.language.kind == .pinyin else { return }
+        guard systemCandidates.current?.titles.indices.contains(i) == true else { return }
+        panel.keyboardView.holdSystemBar()
         systemCandidates.pick(i, completion: controller.systemCandidateSelection())
     }
 

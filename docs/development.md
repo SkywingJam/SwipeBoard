@@ -36,10 +36,11 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 3. 独立中文每页最多八项，收起时一行，可点选或按屏幕数字 1–8。点右侧箭头，整个键盘换成选字面板。用 `shi` 试第八项以外的同音字，退格应回到选中项所在页。滑 `shipin` 分别选“视频”“食品”“饰品”，退格改选后看联想是否跟着变。两个模式都可以连点联想，也可以直接续滑。
 4. 试 `kuaidi` → 快递 → 单号 → 查询。“单号”在本地 QQ 词表加权后排到前三。关闭“独立中文”应恢复系统拼音。
 5. 系统拼音和独立中文在确认后共用一行，先排最多八个词，再用「，。？！、……」补空位。试“墨尔本”，点“天气”旁的问号，应该直接得到“墨尔本？”。展开后可点全部六个标点和最多 24 个联想。只有标点或没有候选时，右侧恢复麦克风。系统选字时展开只显示输入法实际提供的选项。选项较多时用面板顶上的左右箭头翻页。点右上角收起保留拼音，点一个候选则正常选字，恢复键盘。
+6. 用系统拼音逐键点 `zhoumo`，再点“周末”。按键之间和等联想时，主行应直接换词，不能短暂变空、显示麦克风或把次行拼音移上来。再试空格选字、联想接滑和展开选字。等待期间点旧词应无效，换输入框应立即撤下旧词。
 
 离屏检查可用 `SNAP_ZH_CONTEXT=墨尔本 build/zh-acceptance/SwipeBoard.app/Contents/MacOS/SwipeBoard --snapshot /tmp/swipeboard-zh.png zhoumo --zh`。加 `SNAP_ZH_MORE=1` 先点展开。改用 `SNAP_ZH_DIRECT=1` 和 `shi --zh` 可看独立中文，`nihao --zh --fake-system` 可看模拟的系统候选。输入框和已确认的文字由测试提供，联想用包内实际词表。
 
-`SWIPEBOARD_VERSION=0.2.10-local.zh4 scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，生成上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
+`SWIPEBOARD_VERSION=0.2.10-local.zh6 scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，生成上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
 
 独立中文按需加载。识别仍走拼音解码器，最多合选八笔，联想用本次输入中最近确认的汉字。候选排好前不写入目标应用。可对两种包分别跑 `Contents/MacOS/SwipeBoard --check-logic`，用离屏键盘和假输入框检查。
 

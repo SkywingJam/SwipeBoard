@@ -203,6 +203,81 @@ extension AppLogicChecks {
             click(v.micRect)
             check(dictations == 1, "无候选恢复麦克风（模拟回调）")
             reset()
+            // 离屏逐帧检查。模拟系统先作废旧按钮，稍后才回传新候选。
+            do {
+                let sys = SystemCandidates()
+                sys.onSettled = { [weak v] in v?.finishSystemBarUpdate() }
+                c.onClearSystemCandidates = { sys.clear() }
+                v.onStartInput = { [weak v] in v?.holdSystemBar(); v?.systemCandidates = [] }
+                var picked = 0
+                v.onPickSystem = { [weak v] _ in
+                    picked += 1
+                    v?.holdSystemBar()
+                    v?.systemCandidates = []
+                }
+                func image() -> CGImage {
+                    v.commitForBench()
+                    let top = v.subviews.compactMap { $0 as? PaintView }.first { $0.name == "顶层" }!
+                    return top.layer!.contents as! CGImage
+                }
+                func unchanged(_ previous: CGImage) -> Bool { PaintView.diffPixels(previous, image()) == 0 }
+                let h = key(.char("h")).center
+                v.systemCandidates = ["字", "最"]
+                let first = image()
+                v.beginForBench(units: [h])
+                check(v.systemCandidates.isEmpty && unchanged(first), "按下字母立即作废系统候选，顶栏逐像素不变")
+                v.endForBench(unit: h)
+                v.markAllDirtyForBench()
+                check(unchanged(first), "等系统拼音期间重绘也不露出空栏或麦克风")
+                click(v.micRect)
+                v.tapCandidateForBench(0)
+                check(!v.expanded && dictations == 1 && picked == 0 && sink.text == "h", "旧候选与展开按钮不可点击")
+                v.systemCandidates = ["中", "这"]
+                sys.onSettled?()
+                check(!unchanged(first), "收到新汉字后替换顶栏")
+                reset()
+                swipe("zhoumo")
+                v.systemCandidates = ["周末"]
+                sys.onSettled?()
+                let han = image()
+                let space = key(.space).center
+                v.beginForBench(units: [space]); v.endForBench(unit: space)
+                check(picked == 1 && unchanged(han), "空格选字期间不把次行拼音移到主行")
+                c.systemCandidateSelection()("周末")
+                check(unchanged(han), "确认已选汉字时不闪空栏")
+                c.showSystemPredictions("周末", using: engine.prediction)
+                sys.onSettled?()
+                check(!unchanged(han) && c.predictions.first == "综艺", "最终确认后直接从汉字换到联想")
+                let next = image()
+                swipe("nihao")
+                check(!c.candidates.isEmpty && unchanged(next), "联想接着滑，拼音备选不抢主行")
+                c.invalidateWordLearningContext()
+                check(!unchanged(next), "换焦点立即撤掉暂留的联想画面")
+                reset()
+                v.systemCandidates = ["周末"]
+                let prior = image()
+                click(v.micRect)
+                _ = image()
+                v.tapCandidateForBench(0)
+                check(!v.expanded && unchanged(prior), "展开选字后暂留收起的一行，不留面板标题")
+                sys.onSettled?()
+                check(!unchanged(prior), "系统最终无候选即清空")
+                reset()
+                v.systemCandidates = ["你", "拟"]
+                let priorToSwipe = image()
+                swipe("zhoumo")
+                let beforeSpace = sink.text
+                v.beginForBench(units: [space])
+                let steady = unchanged(priorToSwipe)
+                v.endForBench(unit: space)
+                check(steady && unchanged(priorToSwipe) && sink.text == beforeSpace + " " && picked == 2,
+                      "新字还没返回就按空格，不闪拼音、不选旧字，照常发空格")
+                sys.onSettled?()
+                v.onStartInput = nil
+                c.onClearSystemCandidates = nil
+                v.onPickSystem = nil
+                reset()
+            }
             let focus = FocusSecureTracker()
             focus.keyboardVisible = { true }
             focus.frontPID = { 42 }

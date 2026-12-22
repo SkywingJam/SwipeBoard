@@ -184,6 +184,7 @@ final class KeyboardView: NSView {
         v.base = { [unowned self] scale in self.topBaseCache[self.topBaseKey(scale: scale)] }
         // 显示系统候选时不用缓存：画的时候要记下各候选的点击范围（systemRects）。
         v.cachedImage = { [unowned self] scale in
+            if !self.topCleared, let held = self.heldSystemBar { return held }
             guard !self.showsSystem else { return nil }
             let k = self.topCacheKey(scale: scale)
             guard let img = self.clearedTop?.key == k ? self.clearedTop?.image : self.topCache[k] else { return nil }
@@ -793,6 +794,7 @@ final class KeyboardView: NSView {
 
     /// 释放缓存的图（缩放、换主题、字号时作废）。
     func releaseCaches() {
+        discardSystemBar()
         keysCache = [:]
         globeLabelCache = [:]
         tileCache.removeAll()
@@ -978,8 +980,13 @@ final class KeyboardView: NSView {
         get { super.needsDisplay }
         set {
             guard newValue else { super.needsDisplay = false; return }
+            if heldSystemBar != nil && (controller.language.kind != .pinyin || controller.usingDirectChinese ||
+                controller.suppressOutput || deleteMode || cursorMode || notice != nil || dictationActive) {
+                discardSystemBar()
+            }
             syncChoicePanel()
             syncKeys()
+            if heldSystemBar != nil { return }
             let top = topSignature
             if top != drawnTop { topView.needsDisplay = true; drawnTop = top }
         }
@@ -1350,6 +1357,57 @@ final class KeyboardView: NSView {
     var dictationActive = false { didSet { if dictationActive != oldValue { expansion = nil; candidatesChanged = true; needsDisplay = true } } }
     /// 候选栏里短暂显示的提示（如“Handy 没在运行”），App 设置并负责清掉。
     var notice: String? { didSet { if notice != nil { expansion = nil }; needsDisplay = true } }
+
+    // 等待系统拼音期间只留顶栏位图。辅助功能按钮和命中范围立即作废，
+    // 不让下排拼音、空栏和麦克风轮流占据主行。键帽和轨迹仍然实时更新。
+    private var heldSystemBar: CGImage?
+    private var barTimeout: DispatchWorkItem?
+
+    func holdSystemBar() {
+        guard controller.language.kind == .pinyin, !controller.usingDirectChinese,
+              !controller.suppressOutput, !dictationActive, notice == nil, !controller.directBlocked(),
+              pressedKey == nil || pressedKey?.isLetter == true ||
+                  ((pressedKey?.action == .backspace || pressedKey?.action == .space) &&
+                   (showsSystem || heldSystemBar != nil)) else {
+            finishSystemBarUpdate()
+            return
+        }
+        if heldSystemBar == nil {
+            if !choiceView.isHidden {
+                // 从整面板选字时，先画一行收起的候选，不保留面板标题。
+                heldSystemBar = topView.render(scale: topView.scale)
+                topView.needsDisplay = true
+            } else if let contents = topView.layer?.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
+                heldSystemBar = (contents as! CGImage)
+            }
+        }
+        guard heldSystemBar != nil else { return }
+        systemRects = []
+        // 选字在松手时触发，直接用等待回包的时限。滑动要给手势本身留时间。
+        armBarTimeout(pressedKey == nil || pressedKey?.action == .space ? 0.6 : 1.5)
+    }
+
+    private func armBarTimeout(_ delay: Double) {
+        barTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in self?.finishSystemBarUpdate() }
+        barTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timeout)
+    }
+
+    private func discardSystemBar() {
+        guard heldSystemBar != nil else { return }
+        barTimeout?.cancel()
+        barTimeout = nil
+        heldSystemBar = nil
+        drawnTop = nil
+        candidatesChanged = true
+    }
+
+    func finishSystemBarUpdate() {
+        guard heldSystemBar != nil else { return }
+        discardSystemBar()
+        needsDisplay = true
+    }
 
     /// 系统输入法的候选（中文模式，由 App 读入）。非空时主候选行显示它们，我们的拼音候选挪到次候选行。
     var systemCandidates: [String] = [] {
@@ -2008,7 +2066,8 @@ final class KeyboardView: NSView {
         let words = items.reduce(0) { $0 + $1.w }
         let spread = items.count > 1 ? min(u * 1.2, (row.width - words) / CGFloat(items.count - 1)) : 0
         let used = words + spread * CGFloat(max(0, items.count - 1))
-        var x = row.midX - used / 2
+        // 灰色的“1”比末尾的汉字窄且淡。整行稍向左移，点击范围跟着文字走。
+        var x = row.midX - used / 2 - unit * 0.06
         let gap = spread
         for it in items {
             // 点击范围包括右边的间隔一半和左边的一半，相邻的候选之间没有空隙。
@@ -2458,6 +2517,8 @@ final class KeyboardView: NSView {
     }
 
     func begin(at p: CGPoint) {
+        // 等待期间点到旧图，连手势都不开始，免得取消上一笔排队的候选刷新。
+        if heldSystemBar != nil && toUnit(p).y < KeyboardLayout.top { return }
         lastInput = prewarmClock.now()
         trailView.begin(at: p)
         isSwiping = false
@@ -2596,6 +2657,7 @@ final class KeyboardView: NSView {
     }
 
     func end(at p: CGPoint) {
+        guard downUnit != nil else { return }
         lastInput = prewarmClock.now()
         var refresh = true
         defer {
@@ -2610,7 +2672,7 @@ final class KeyboardView: NSView {
                 }
             }
         }
-        guard downUnit != nil else { return }
+        if heldSystemBar != nil { armBarTimeout(0.6) }
         if let action = pressedChoice {
             refresh = false
             guard expanded, !candidatesChanged, pressedChineseRevision == controller.chineseRevision,
@@ -2640,7 +2702,7 @@ final class KeyboardView: NSView {
         }
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
-            if candidatesChanged { refresh = false; return }
+            if heldSystemBar != nil || candidatesChanged { refresh = false; return }
             if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) {
                 if canExpand {
                     refresh = false
@@ -2670,7 +2732,12 @@ final class KeyboardView: NSView {
             }
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { refresh = false; onPickSystem?(i); return }
-                for i in 0..<3 where slot(i, in: subRow).contains(p) { controller.pickCandidate(i) }
+                refresh = false
+                for i in controller.candidates.indices.prefix(3) where slot(i, in: subRow).contains(p) {
+                    holdSystemBar()
+                    controller.pickCandidate(i)
+                    refresh = true
+                }
             } else if controller.candidates.isEmpty, !controller.predictions.isEmpty {
                 for i in 0..<3 where slot(i, in: mainRow).contains(p) { controller.pickPrediction(i) }
             } else {

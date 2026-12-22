@@ -249,7 +249,8 @@ public final class InputController {
         return { [weak self] title in
             guard let self, !self.busy, self.learningLabeler.revision == revision else { return }
             let single = eligible ? self.confirmPinyin(title: title) : nil
-            self.breakContext()
+            // 系统选字已作废旧按钮，仍在同一输入框等待剩余候选或联想。
+            self.breakContext(sameField: true)
             // 只有明确点中的单字能跨过这次选字，其他上下文中断一律丢弃。
             self.splitPinyin.previous = single
         }
@@ -264,10 +265,10 @@ public final class InputController {
         return splitPinyin.finish(title: title, decoder: decoder, lexicon: userLexicon)
     }
 
-    private func publish(_ event: InputEvent, allowLearning: Bool = true) {
+    private func publish(_ event: InputEvent, allowLearning: Bool = true, sameField: Bool = false) {
         switch event {
         case .contextBreak:
-            invalidateWordLearningContext()
+            invalidateWordLearningContext(sameField: sameField)
         case .cursor, .deleteWords, .undo, .redo, .language, .predict:
             learningLabeler.handle(.contextBreak)
         default:
@@ -718,11 +719,13 @@ public final class InputController {
 
     /// 用户在键盘外点了鼠标（换了光标位置、点了输入法候选窗等）：之前的上下文不再可靠，
     /// 不再补空格，也不再整词删除或替换刚滑出的词。
-    public func breakContext() {
+    public func breakContext() { breakContext(sameField: false) }
+
+    private func breakContext(sameField: Bool) {
         // 在键盘外点了鼠标：正在识别的那一笔和排队的操作原本是给旧输入框的，丢掉（不打进新的焦点）。
         cancelPending()
-        if deferIfBusy({ [unowned self] in self.breakContext() }) { return }
-        publish(.contextBreak)
+        if deferIfBusy({ [unowned self] in self.breakContext(sameField: sameField) }) { return }
+        publish(.contextBreak, sameField: sameField)
         guard chinese != nil || swipedWord != nil || lastWasWordChar || !candidates.isEmpty
                 || spaceAfterWord || canUndoDelete || canRedoDelete || swipeContext != nil else { return }
         clearSwipe()
