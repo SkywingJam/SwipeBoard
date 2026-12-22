@@ -19,6 +19,10 @@ final class SystemCandidates {
         var firstButton: AXUIElement? { buttons.first }
     }
 
+    // 只有经 AXPress 确认的标题才能进入联想。分段选词期间保留已选部分。
+    private var selected: (focus: AXUIElement, text: String)?
+    var onCommitted: ((String) -> Void)?
+
     private let queue = DispatchQueue(label: "SwipeBoard.SystemCandidates")
     private var generation = 0
     private(set) var current: Snapshot?
@@ -29,18 +33,23 @@ final class SystemCandidates {
     /// 输入之后调用：隔一小段时间读两次（输入法更新候选窗有延迟）。
     func refreshSoon() {
         clear()
+        scheduleReads()
+    }
+
+    private func scheduleReads() {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         let gen = generation
         for delay in [0.06, 0.25] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, gen == self.generation else { return }
-                self.readNow(pid: pid, generation: gen)
+                self.readNow(pid: pid, generation: gen, final: delay == 0.25)
             }
         }
     }
 
     func clear() {
         generation += 1
+        selected = nil
         if current != nil {
             current = nil
             onChange?([])
@@ -54,6 +63,7 @@ final class SystemCandidates {
     /// 点一次只用一次快照。排队期间可能又打了字，按下前重读输入框和候选按钮。
     func pick(_ index: Int, completion: @escaping (String) -> Void) {
         guard let snap = current, snap.buttons.indices.contains(index) else { return }
+        let prefix = selected?.focus == snap.focus ? selected?.text ?? "" : ""
         clear()
         let gen = generation
         queue.async { [self] in
@@ -64,19 +74,35 @@ final class SystemCandidates {
             let ok = matches && AXUIElementPerformAction(snap.buttons[index], kAXPressAction as CFString) == .success
             DispatchQueue.main.async { [self] in
                 guard isCurrent(gen, pid: snap.pid) else { return }
-                if ok { completion(snap.titles[index]) }
-                refreshSoon()
+                guard ok else { refreshSoon(); return }
+                let title = snap.titles[index]
+                completion(title)
+                // completion 会清空旧候选并结束该笔的拼音学习。
+                selected = (snap.focus, String((prefix + title).suffix(64)))
+                scheduleReads()
             }
         }
     }
 
-    private func readNow(pid: pid_t, generation gen: Int) {
+    private func readNow(pid: pid_t, generation gen: Int, final: Bool) {
+        let expected = selected?.focus
         queue.async { [weak self] in
-            let found = Self.read(pid: pid)
+            var absent = false
+            let found = Self.read(pid: pid, onEmpty: { absent = true })
+            let confirmed = final && absent && expected != nil &&
+                DailyRecorder.nonSecureFocus(pid: pid, site: "candidate.commit") == expected
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
                 guard self.isCurrent(gen, pid: pid) else { self.clear(); return }
-                if let old = self.current, old.focus != found?.focus { self.clear(); return }
+                if let selected = self.selected {
+                    if let found {
+                        guard found.focus == selected.focus else { self.clear(); return }
+                    } else if final {
+                        self.clear()
+                        if confirmed { self.onCommitted?(selected.text) }
+                        return
+                    }
+                } else if let old = self.current, old.focus != found?.focus { self.clear(); return }
                 let changed = found?.titles != self.current?.titles
                 self.current = found
                 if changed { self.onChange?(found?.titles ?? []) }
@@ -108,7 +134,7 @@ final class SystemCandidates {
     }
 
     /// 在 pid 进程的窗口里找候选列表。
-    static func read(pid: pid_t) -> Snapshot? {
+    static func read(pid: pid_t, onEmpty: () -> Void = {}) -> Snapshot? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         guard let windows = children(of: app, attribute: kAXWindowsAttribute) else { return nil }
@@ -123,6 +149,7 @@ final class SystemCandidates {
             guard let focus = DailyRecorder.nonSecureFocus(pid: pid, site: "candidate.focus") else { return nil }
             return Snapshot(pid: pid, titles: titles, focus: focus, buttons: buttons)
         }
+        onEmpty()
         return nil
     }
 

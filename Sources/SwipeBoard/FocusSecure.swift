@@ -27,7 +27,7 @@ final class FocusSecureTracker {
     /// 在后台读这个 App 的焦点是不是密码框，读完在主线程调用 done。
     var query: (pid_t, @escaping (Bool) -> Void) -> Void = { _, _ in }
     /// 每次作废都调用（撤下个人候选、作废在途的个人识别）。
-    var onInvalidate: () -> Void = {}
+    var onInvalidate: (_ sameField: Bool) -> Void = { _ in }
     /// 什么时候要读。检查里换成“总是读”，当作以前的做法对照。
     var shouldRead: (Trigger, Bool) -> Bool = FocusSecureTracker.shouldRead(_:keyboardVisible:)
 
@@ -35,10 +35,11 @@ final class FocusSecureTracker {
         trigger == .keyboardShown || keyboardVisible
     }
 
-    func refresh(_ trigger: Trigger) {
+    func refresh(_ trigger: Trigger, sameField: Bool = false) {
         AXCount.event("secureRefresh")
         value = nil
-        onInvalidate()
+        // 相同 AX 元素的重复通知仍停用个人词库，保留原输入框的选字和联想。
+        onInvalidate(sameField)
         seq += 1
         let mine = seq
         guard shouldRead(trigger, keyboardVisible()) else { AXCount.event("secureRefresh.skipped"); return }
@@ -46,6 +47,7 @@ final class FocusSecureTracker {
         query(pid) { [weak self] secure in
             guard let self, mine == self.seq else { return }
             self.value = secure
+            if sameField && secure { self.onInvalidate(false) }
         }
     }
 }

@@ -24,7 +24,7 @@ final class FocusFollower {
     private var seq = 0
 
     /// 每次焦点变化（不管能不能输入、是不是同一个元素）都通知：App 用它重读“焦点是不是密码框”。主线程。
-    var onAnyChange: (() -> Void)?
+    var onAnyChange: (_ sameField: Bool) -> Void = { _ in }
     /// 让 Chrome 系和 Electron 应用打开辅助功能支持（读得到网页里的输入框，但 VS Code 会提示检测到屏幕阅读器）。
     /// 只在打开“跟着输入框”时设；只用来察觉焦点变化（密码框判断）时不设。
     var enhanced = false {
@@ -120,8 +120,9 @@ final class FocusFollower {
     /// 焦点变了：在后台读元素的信息（辅助功能调用可能要等目标 App 几十毫秒，不能卡住键盘），读完回主线程。
     private func focusChanged(_ element: AXUIElement) {
         AXCount.event("focusChange")
-        onAnyChange?()
-        if let last = lastElement, CFEqual(last, element) { AXCount.event("focusChange.sameElement"); return }
+        let repeated = lastElement.map { CFEqual($0, element) } ?? false
+        onAnyChange(repeated)
+        if repeated { AXCount.event("focusChange.sameElement"); return }
         lastElement = element
         seq += 1
         let mine = seq

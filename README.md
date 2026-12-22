@@ -23,6 +23,8 @@ A large keyboard floats on screen. Swipe across the letters of a word in one str
 
 **Chinese**
 - Swipe in Pinyin to see the macOS candidates numbered 1–0. Tap a candidate or press its number. Tap Space to pick the first one. In Settings → Big-screen mode → Viewing aids, you can also show the first candidate on the space bar.
+- Tap the arrow on the right to expand the candidate list across the keyboard. Tap it again to collapse. Once you finish choosing characters by tapping candidates or Space in SwipeBoard, you can tap successive suggestions. Punctuation fills unused slots.
+- System Pinyin is the default. Turn on Independent Chinese in Settings to choose characters from the bundled dictionaries. You can swipe `wancheng` and tap `l` to get 完成了.
 
 **Editing**
 - Hold space and slide to move the cursor.
@@ -126,7 +128,7 @@ The project documents are in Chinese.
 | `Resources/words-en.txt` | Word frequencies from [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer (`large_en`, which combines Wikipedia, OpenSubtitles and SUBTLEX subtitles, NewsCrawl, Google Books Ngrams, OSCAR web text, Twitter and Reddit), filtered with [FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_full` (OpenSubtitles 2018). SUBTLEX data is credited to its authors (Brysbaert, New and colleagues) and is freely available | wordfreq data: CC BY-SA 4.0; FrequencyWords content: CC BY-SA 4.0 |
 | `Resources/bigrams-en.txt` | Word-pair counts computed from the English [Wikipedia](https://dumps.wikimedia.org/enwiki/) article dump (2026-11-01, first four parts) and [Tatoeba](https://tatoeba.org/en/downloads) English sentences | Wikipedia text: CC BY-SA 4.0 / GFDL; Tatoeba: CC BY 2.0 FR |
 | `Resources/pinyin-zh.txt` | Mainly FrequencyWords `zh_cn_full` (OpenSubtitles), supplemented by jieba `dict.txt`; Pinyin from pypinyin; Traditional → Simplified with OpenCC | CC BY-SA 4.0; jieba and pypinyin are MIT; OpenCC is Apache-2.0 |
-| `Resources/Chinese/` | Rime simplified Pinyin, T2Ranking and hand-written phrases for independent Chinese (off by default) | [Sources and terms by file](Resources/Chinese/NOTICE.md) |
+| `Resources/Chinese/` | Rime simplified Pinyin for optional direct selection, plus T2Ranking and hand-written phrases for Chinese suggestions | [Sources and terms by file](Resources/Chinese/NOTICE.md) |
 | Evaluation only (not in the repo) | FUTO swipe dataset (swipe.futo.org) | MIT |
 
 ## License

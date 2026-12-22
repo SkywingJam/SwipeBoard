@@ -23,6 +23,8 @@
 
 **中文**
 - 滑出拼音，系统拼音的候选直接显示在键盘上，带 1–0 编号，点候选或按数字键选字，点空格选第一项。想在空格键上看清首选词，可以打开设置 → 大屏模式 → 远看提示 → 在空格键上显示拼音首选词。
+- 点右侧箭头展开全部候选，再点一次收起。用 SwipeBoard 点选或按屏幕空格选完拼音后，可以连续点联想词，空位会补上标点。
+- 默认用系统拼音。设置里打开“独立中文”可用本地词典直接选字，支持滑 `wancheng` 后点 `l` 选“完成了”。
 
 **编辑**
 - 按住空格左右滑：移动光标。
@@ -124,7 +126,7 @@ scripts/build-app.sh --open
 | `Resources/words-en.txt` | Robyn Speer 的 [wordfreq](https://github.com/rspeer/wordfreq) 词频（`large_en`，综合 Wikipedia、OpenSubtitles 和 SUBTLEX 字幕、NewsCrawl 新闻、Google Books Ngrams、OSCAR 网页、Twitter、Reddit），用 [FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_full`（OpenSubtitles 2018）过滤。SUBTLEX 数据归功于其作者（Brysbaert、New 等），可免费使用 | wordfreq 数据为 CC BY-SA 4.0；FrequencyWords 内容为 CC BY-SA 4.0 |
 | `Resources/bigrams-en.txt` | 从英文 [Wikipedia](https://dumps.wikimedia.org/enwiki/) 文章导出（2026-11-01 版前 4 段）和 [Tatoeba](https://tatoeba.org/en/downloads) 英文句子自行统计的词对次数 | Wikipedia 文本为 CC BY-SA 4.0 / GFDL；Tatoeba 为 CC BY 2.0 FR |
 | `Resources/pinyin-zh.txt` | FrequencyWords `zh_cn_full`（OpenSubtitles）为主，jieba `dict.txt` 补充，pypinyin 注音，OpenCC 繁转简 | CC BY-SA 4.0；jieba、pypinyin 为 MIT；OpenCC 为 Apache-2.0 |
-| `Resources/Chinese/` | 独立中文用的 Rime 简体拼音、T2Ranking 和手写短语，默认关闭 | [各文件的来源和许可](Resources/Chinese/NOTICE.md) |
+| `Resources/Chinese/` | 可选的独立中文用 Rime 简体拼音，两种中文模式的联想用 T2Ranking 和手写短语 | [各文件的来源和许可](Resources/Chinese/NOTICE.md) |
 | 评测用（不进仓库） | FUTO swipe.futo.org 滑动数据集 | MIT |
 
 ## 许可证

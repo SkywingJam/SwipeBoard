@@ -3,6 +3,8 @@ import Foundation
 /// Only created when independent Chinese is enabled. PathDecoder still recognizes the strokes.
 package final class DirectChinese {
     private let dictionary: ChineseTable
+    // 只给末尾未拼完的音节和双字简拼补全。完整拼音仍走原词表。
+    private var completions: ChineseTable = [:]
     private let extras: [String: [String]]
     private var topics: [String: Int] = [:]
     private var links = Set<String>()
@@ -17,14 +19,10 @@ package final class DirectChinese {
         dictionary = try read("rime")
         extras = try read("extras")
         let search: [[String]] = try read("search")
-        let phrases: [[String]] = try read("phrases")
-        var tables: [ChineseTable] = [try read("t2ranking")]
-        if includeQQ, let qq: ChineseTable = try? read("qbqtc"), !qq.isEmpty { tables.append(qq) }
-        hasQQ = tables.count == 2
-        guard !dictionary.isEmpty, !phrases.isEmpty, phrases.allSatisfy({ !$0.isEmpty }) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        prediction = ChinesePrediction(documents: phrases, tables: tables)
+        guard !dictionary.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        prediction = try ChinesePrediction.load(directory: directory, includeQQ: includeQQ)
+        hasQQ = prediction.hasQQ
+        indexShortForms()
         for query in search {
             for word in query { topics[word, default: 0] += 1 }
             for (a, b) in zip(query, query.dropFirst()) { links.insert(a + " " + b) }
@@ -32,9 +30,48 @@ package final class DirectChinese {
     }
 
     package static func load() throws -> DirectChinese {
+        try DirectChinese(directory: resourceDirectory())
+    }
+
+    static func resourceDirectory() throws -> URL {
         let root = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : Lexicon.sourceDirectory
         guard let root else { throw Lexicon.ResourceError.missing("Chinese") }
-        return try DirectChinese(directory: root.appendingPathComponent("Chinese"))
+        return root.appendingPathComponent("Chinese")
+    }
+
+    private func indexShortForms() {
+        var syllables = Set<String>()
+        for (py, entries) in dictionary {
+            let single = entries.filter { $0.word.count == 1 }
+            guard !single.isEmpty else { continue }
+            syllables.insert(py)
+            for length in 1..<py.count {
+                completions[String(py.prefix(length)), default: []] += single.prefix(8)
+            }
+        }
+        // 从词的实际读音分音节，不把所有声母的候选逐一做笛卡尔积。
+        for (py, entries) in dictionary where py.count >= 3 {
+            guard entries.contains(where: { $0.word.count == 2 }) else { continue }
+            for split in 1...min(6, py.count - 1) {
+                let a = String(py.prefix(split)), b = String(py.dropFirst(split))
+                guard syllables.contains(a), syllables.contains(b),
+                      let left = dictionary[a], let right = dictionary[b] else { continue }
+                let key = String(a.prefix(1)) + String(b.prefix(1))
+                for entry in entries where entry.word.count == 2 {
+                    if left.contains(where: { $0.word == entry.word.prefix(1) }) &&
+                       right.contains(where: { $0.word == entry.word.suffix(1) }) {
+                        completions[key, default: []].append(entry)
+                    }
+                }
+            }
+        }
+        for key in completions.keys {
+            var seen = Set<String>()
+            let sorted = completions[key]!.sorted { a, b in
+                a.count == b.count ? a.word < b.word : a.count > b.count
+            }
+            completions[key] = Array(sorted.filter { seen.insert($0.word).inserted }.prefix(24))
+        }
     }
 
     private struct Choice {
@@ -83,16 +120,31 @@ package final class DirectChinese {
     }
 
     /// Typed Pinyin can span several words. Prefer a whole dictionary entry to splitting it.
-    private func spelled(_ py: String) -> [Choice] {
+    private func spelled(_ py: String, afterWord: Bool) -> [Choice] {
         let direct = choices(py)
-        if !direct.isEmpty { return direct }
+        if !direct.isEmpty && py != "m" && py != "n" { return direct }
         let letters = Array(py)
         var beams = [[Choice(text: "", tail: "", cost: 0)]]
         for end in 1...letters.count {
             var pool: [Choice] = []
             for start in max(0, end-16)..<end where !beams[start].isEmpty {
-                let words = choices(String(letters[start..<end]))
-                if !words.isEmpty { pool += join(Array(beams[start].prefix(6)), words, penalty: 3) }
+                let part = String(letters[start..<end])
+                var words = choices(part)
+                let short = part == "m" || part == "n"
+                if end == letters.count, words.isEmpty || short, let matches = completions[part] {
+                    let peak = Double(matches.first?.count ?? 0)
+                    let partial = matches.enumerated().map { i, item in
+                        let particle = (start > 0 || afterWord) && part.count == 1 &&
+                            ["了", "的", "吗", "呢", "吧", "啊"].contains(item.word)
+                        let cost = 0.32 * log((peak + 40) / Double(item.count + 40)) + 0.24 * Double(i)
+                        return Choice(text: item.word, tail: item.word, cost: cost - (particle ? 0.55 : 0))
+                    }
+                    words = partial + words.map { Choice(text: $0.text, tail: $0.tail, cost: $0.cost + 2) }
+                    pool += join(Array(beams[start].prefix(6)), words, penalty: 4 + 0.18 * Double(part.count))
+                } else if !words.isEmpty {
+                    // 同样分成两段时，优先保留较长的已拼前缀（完成 + 了）。
+                    pool += join(Array(beams[start].prefix(6)), words, penalty: 3 + (start == 0 ? 0 : 0.08 * Double(end-start)))
+                }
             }
             beams.append(best(pool))
         }
@@ -106,7 +158,7 @@ package final class DirectChinese {
         for (i, stroke) in input.enumerated() {
             var words: [Choice] = []
             if let py = stroke.typed {
-                words = spelled(py)
+                words = spelled(py, afterWord: i > 0 || !previous.isEmpty)
             } else {
                 for (rank, path) in stroke.paths.enumerated() {
                     var group = choices(path.text, hint: path.hint)
@@ -163,6 +215,7 @@ struct ChineseComposition {
     var strokes: [ChineseStroke] = []
     var choices: [String] = []
     var page = 0
+    var consumed = 0
     struct Commit {
         let word: String
         let strokes: [ChineseStroke]

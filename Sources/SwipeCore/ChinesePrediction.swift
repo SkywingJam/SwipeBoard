@@ -26,6 +26,26 @@ package struct ChinesePrediction {
     private let averageLength: Double
     private let maxLength: Int
 
+    var hasQQ: Bool { tables.count == 2 }
+
+    package static func load() throws -> ChinesePrediction {
+        try load(directory: DirectChinese.resourceDirectory(), includeQQ: true)
+    }
+
+    static func load(directory: URL, includeQQ: Bool) throws -> ChinesePrediction {
+        func read<T: Decodable>(_ file: String) throws -> T {
+            let url = directory.appendingPathComponent(file + ".json")
+            return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+        }
+        let phrases: [[String]] = try read("phrases")
+        var tables: [ChineseTable] = [try read("t2ranking")]
+        if includeQQ, let qq: ChineseTable = try? read("qbqtc"), !qq.isEmpty { tables.append(qq) }
+        guard !phrases.isEmpty, phrases.allSatisfy({ !$0.isEmpty }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return ChinesePrediction(documents: phrases, tables: tables)
+    }
+
     init(documents: [[String]], tables: [ChineseTable]) {
         self.documents = documents
         self.tables = tables
@@ -129,6 +149,6 @@ package struct ChinesePrediction {
         }
         for (word, score) in evidence { votes[word, default: 0] += 0.94 * score / (4 + score) }
         if let protected { votes[protected] = .infinity }
-        return Array(order.sorted { votes[$0]! > votes[$1]! }.prefix(3))
+        return Array(order.sorted { votes[$0]! > votes[$1]! }.prefix(24))
     }
 }

@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             self.systemCandidates.readSelectedText(completion: done)
         })
     private let systemCandidates = SystemCandidates()
+    private lazy var systemPrediction = try? ChinesePrediction.load()
     private var pinyinNotice: LexiconStartupNotice?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -106,8 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                 done(result)
             })
         }
-        controller.onWordLearningContextInvalidated = { [weak view, weak self] in
-            self?.systemCandidates.clear()
+        controller.onClearSystemCandidates = { [weak self] in self?.systemCandidates.clear() }
+        controller.onWordLearningContextInvalidated = { [weak view] in
             guard mayShowLivePreview else { return }
             mayShowLivePreview = false
             guard let view, view.bigScreen.liveTopOn else { return }
@@ -138,6 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
 
         // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
         systemCandidates.onChange = { [weak view] titles in view?.systemCandidates = titles }
+        systemCandidates.onCommitted = { [weak self] text in
+            guard let self, let model = self.systemPrediction else { return }
+            self.controller.showSystemPredictions(text, using: model)
+        }
         view.onStartInput = { [weak self] in self?.systemCandidates.clear() }
         view.afterInput = { [weak self] in
             guard let self else { return }
@@ -205,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         // 焦点监听一直开着：密码框判断要知道焦点换了（如按 Tab 从普通输入框换到密码框）；
         // 只有打开“跟着输入框”时才弹出、挪动、隐藏键盘，也才让 Chrome、Electron 打开辅助功能支持。
-        focusFollower.onAnyChange = { [weak self] in self?.refreshFocusSecure(.focusChange) }
+        focusFollower.onAnyChange = { [weak self] same in self?.focusSecure.refresh(.focusChange, sameField: same) }
         focusFollower.enhanced = followFocus
         focusFollower.enabled = true
         setUpStatusItem()
@@ -1201,7 +1206,7 @@ extension AppDelegate: NSMenuDelegate {
     private func configureFocusSecure() {
         focusSecure.keyboardVisible = { [weak self] in self?.panel.isVisible ?? false }
         focusSecure.frontPID = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
-        focusSecure.onInvalidate = { [weak self] in self?.controller.invalidateWordLearningContext() }
+        focusSecure.onInvalidate = { [weak self] same in self?.controller.invalidateWordLearningContext(sameField: same) }
         focusSecure.query = { [learningQueue] pid, done in
             learningQueue.async {
                 let secure = DailyRecorder.focusedIsSecure(pid: pid, site: "secure.learning")
@@ -1339,10 +1344,23 @@ enum Snapshot {
         var rng = SeededRandom(seed: 3)
         // 轨迹按时间显示：截图用假时钟，按真人速度滑，只画出最后一截彗星，每次一样。
         view.freezeTrailClockForSnapshot()
-        view.simulateSwipe(units: SwipeSynth.path(for: word, noise: 0.2, rng: &rng))
+        if chinese, env["SNAP_ZH_DIRECT"] != nil, let engine = try? DirectChinese.load() {
+            controller.setDirectChinese(engine)
+            view.simulateSwipe(units: SwipeRecognizer.keyPath(for: word))
+        } else if chinese, let context = env["SNAP_ZH_CONTEXT"], let model = try? ChinesePrediction.load() {
+            controller.showSystemPredictions(context, using: model)
+            print("联想", controller.predictions, "首屏", view.suggestionRow().items.count)
+        } else {
+            view.simulateSwipe(units: SwipeSynth.path(for: word, noise: 0.2, rng: &rng))
+        }
         // 截图用的假系统候选（TextEdit 里 nihao 的实测结果）。
         if chinese, CommandLine.arguments.contains("--fake-system") {
             view.systemCandidates = ["你好", "👋", "你号", "你", "你哈", "尼", "泥", "腻", "妮", "拟"]
+        }
+        if chinese, env["SNAP_ZH_MORE"] != nil {
+            let p = CGPoint(x: view.micRect.midX, y: view.micRect.midY)
+            view.begin(at: p); view.end(at: p)
+            print("展开", view.expanded, view.choiceLayout.count)
         }
         // SNAP_LIVE_TRAIL=1：轨迹按滑动中（没松手）的样子画（README 配图用）。假时钟停在最后一个点，和刚松手那一刻一样。
         if env["SNAP_LIVE_TRAIL"] != nil { view.showLiveTrailForSnapshot() }

@@ -44,6 +44,7 @@ final class KeyboardView: NSView {
         addSubview(trailView)
         // 按键小图层（按下、浮起、删词、移动光标）在轨迹上面：浮起的键要盖住轨迹（方案 B）。
         addSubview(tilesView)
+        addSubview(choiceView)
         addSubview(popupView)
         popupView.isHidden = true
         addSubview(bubbleView)
@@ -617,11 +618,13 @@ final class KeyboardView: NSView {
 
     /// 测速用：窗口里每帧做的事——有待重画的层生成新图。
     func commitForBench() {
+        if !choiceView.isHidden && choiceView.isDirty { choiceView.updateLayer() }
         for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
     /// 测速用：把各层都标成要重画（窗口换到倍数不同的屏幕时 AppKit 会这样做）。
     func markAllDirtyForBench() {
+        if expanded { choiceView.needsDisplay = true }
         for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
     }
 
@@ -692,6 +695,7 @@ final class KeyboardView: NSView {
         PaintView.draw(in: fresh, rect: bounds, scale: scale) { r in
             self.drawTopBase()
             self.drawCandidates(self.unit * self.fontScale)
+            if self.expanded { self.drawChoicePanel(); return }
             self.drawKeys(in: r, look: self.currentLook, live: false)
             self.trailView.draw(r)
             self.drawKeyTiles(in: r, look: self.currentLook)
@@ -722,6 +726,7 @@ final class KeyboardView: NSView {
                                        width: CGFloat(img.width), height: CGFloat(img.height)))
         }
         blit(topView)
+        if !choiceView.isHidden { blit(choiceView); return }
         blit(keysView)
         if !globeLabelView.isHidden { blit(globeLabelView) }
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
@@ -746,6 +751,8 @@ final class KeyboardView: NSView {
 
     /// 收起键盘时：取消正在进行的手势，释放缓存的图和各层正在显示的图（大屏上每张十几 MB）。再显示前调用 prepareToShow。
     func releaseForHide() {
+        expansion = nil
+        syncChoicePanel()
         cancelGesture()
         releaseCaches()
         for v in [topView, keysView, globeLabelView, popupView, bubbleView] { v.layer?.contents = nil }
@@ -971,6 +978,7 @@ final class KeyboardView: NSView {
         get { super.needsDisplay }
         set {
             guard newValue else { super.needsDisplay = false; return }
+            syncChoicePanel()
             syncKeys()
             let top = topSignature
             if top != drawnTop { topView.needsDisplay = true; drawnTop = top }
@@ -988,9 +996,10 @@ final class KeyboardView: NSView {
                                "\(barCanUndo) \(barCanRedo) \(showsSystem) \(cands.isEmpty ? "" : String(describing: controller.selectedCandidate))"]
         if showsSystem { parts += systemCandidates }
         if !topCleared, controller.usingDirectChinese {
-            parts += ["direct", controller.chineseSpelling, String(controller.chinesePage), String(controller.chinesePages)]
+            parts += ["direct", controller.chineseSpelling, String(controller.chinesePage), String(controller.chinesePages), String(controller.chinesePartial)]
         }
         for i in cands.indices { parts.append("\(cands[i])|\(controller.label(at: i))|\(controller.hint(at: i) ?? "")") }
+        parts.append("\(showsChineseSuggestions) \(accessorySymbol) \(expanded ? choiceLayout.page : 0)")
         parts.append("推荐 " + barPredictions.joined(separator: " "))
         return parts.joined(separator: "\u{1}")
     }
@@ -1018,13 +1027,13 @@ final class KeyboardView: NSView {
     private var topBaseOrder: [String] = []
     private static let topBaseLimit = 2
     private func topBaseKey(scale: CGFloat) -> String {
-        "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-") \(dictationActive) \(barCanUndo) \(barCanRedo)"
+        "\(String(describing: windowDrag)) \(hidePressed) \(hoverButton?.rawValue ?? "-") \(accessorySymbol) \(barCanUndo) \(barCanRedo)"
             + "|\(theme.name)|\(fontScale)|\(bounds.size)|\(topView.bounds.size)|\(scale)"
     }
     private func drawTopBase() {
         drawHandles(unit)
         drawMicButton()
-        drawUndoButton()
+        if !expanded { drawUndoButton() }
     }
     /// 现在的状态和候选清空后的状态（切换语言、点键后不能撤销）各画一张底。
     private func prewarmTopBase(scale: CGFloat) -> Bool {
@@ -1119,6 +1128,7 @@ final class KeyboardView: NSView {
         globeLabelView.frame = globeHole.offsetBy(dx: -keysView.frame.minX, dy: -keysView.frame.minY)
         globeLabelView.isHidden = !usesGlobeHole
         tilesView.frame = bounds
+        choiceView.frame = bounds
         trailView.frame = bounds
         trailView.headWidth = trailWidth
         for (_, t) in tiles { t.view.removeFromSuperview() }
@@ -1142,6 +1152,7 @@ final class KeyboardView: NSView {
 
     /// 整块重画：三层全部。
     private func redrawAll() {
+        syncChoicePanel()
         drawnLook = nil
         drawnTop = nil
         topView.needsDisplay = true
@@ -1285,15 +1296,15 @@ final class KeyboardView: NSView {
     private var messageRow: CGRect { mainRow }
     /// 候选栏右端的语音输入按钮（占的宽度，键宽为单位）和它的范围。
     static let micUnits: CGFloat = 1.0
-    private var micRect: CGRect {
+    var micRect: CGRect {
         let w = unit * 0.8, h = unit * 0.64
-        return CGRect(x: bounds.width - pad - unit * 0.06 - w, y: mainRow.midY - h / 2, width: w, height: h)
+        let mid = mainRow.midY
+        return CGRect(x: bounds.width - pad - unit * 0.06 - w, y: mid - h / 2, width: w, height: h)
     }
 
-    /// 画语音输入按钮：平时只有图标（不加底色，免得看起来像被选中的候选），听写中是红色圆底、白色实心图标。
     /// 候选栏左端的撤销按钮（和右端的语音输入按钮对称）：滑动删词后可以点，变亮（和麦克风同色）；撤销后变成重做（再删一次），
     /// 重做后又变回撤销；平时是暗的。
-    private var undoRect: CGRect {
+    var undoRect: CGRect {
         let m = micRect
         return CGRect(x: bounds.width - m.maxX, y: m.minY, width: m.width, height: m.height)
     }
@@ -1313,6 +1324,7 @@ final class KeyboardView: NSView {
         if controller.canRedoDelete { controller.redoDelete() } else { controller.undoDelete() }
     }
 
+    /// 有中文候选时改为展开或收起，听写中的停止按钮始终优先。
     private func drawMicButton() {
         let r = micRect
         if dictationActive {
@@ -1323,7 +1335,7 @@ final class KeyboardView: NSView {
             drawHover(.mic, center: CGPoint(x: r.midX, y: r.midY), size: min(r.width, r.height))
         }
         let color = dictationActive ? NSColor.white : theme.candidateText
-        if let sym = symbol(dictationActive ? "mic.fill" : "mic", size: unit * 0.3 * fontScale, weight: .regular, color: color) {
+        if let sym = symbol(accessorySymbol, size: unit * 0.3 * fontScale, weight: .regular, color: color) {
             let s = sym.size
             sym.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
         }
@@ -1335,14 +1347,14 @@ final class KeyboardView: NSView {
     /// 点了候选栏右端的语音输入按钮（App 去触发听写工具）。
     var onDictation: (() -> Void)?
     /// 正在听写：语音输入按钮显示成红色。
-    var dictationActive = false { didSet { if dictationActive != oldValue { needsDisplay = true } } }
+    var dictationActive = false { didSet { if dictationActive != oldValue { expansion = nil; candidatesChanged = true; needsDisplay = true } } }
     /// 候选栏里短暂显示的提示（如“Handy 没在运行”），App 设置并负责清掉。
-    var notice: String? { didSet { needsDisplay = true } }
+    var notice: String? { didSet { if notice != nil { expansion = nil }; needsDisplay = true } }
 
     /// 系统输入法的候选（中文模式，由 App 读入）。非空时主候选行显示它们，我们的拼音候选挪到次候选行。
     var systemCandidates: [String] = [] {
         didSet {
-            if oldValue != systemCandidates { candidatesChanged = true }
+            if oldValue != systemCandidates { candidatesChanged = true; expansion = nil }
             needsDisplay = true
         }
     }
@@ -1944,18 +1956,18 @@ final class KeyboardView: NSView {
             drawCentered(text, attrs: [.font: font, .foregroundColor: quiet ? theme.subtext : NSColor.systemRed], in: messageRow)
             return
         }
-        if controller.usingDirectChinese && !topCleared {
-            if barPredictions.isEmpty { drawOwnCandidates(u, in: mainRow, small: false) }
-            else { drawPredictions(u) }
+        if expanded {
+            drawChoiceHeader()
+        } else if showsChineseSuggestions {
+            drawChineseSuggestions()
+        } else if controller.usingDirectChinese && !topCleared {
+            if showsDirectChoices { drawChineseSuggestions() }
             let spelling = controller.chineseSpelling
             let page = controller.chinesePage, count = controller.chinesePages
-            let caption = controller.chineseAtLimit ? "已到 8 笔，请选字或退格" : spelling.isEmpty ? (barPredictions.isEmpty ? "独立中文" : "接着输入") :
-                count == 0 ? spelling + " · 继续拼写或退格" : spelling + "  \(page + 1)/\(count)"
-            let font = NSFont.systemFont(ofSize: u * 0.24, weight: .medium)
-            drawFitted(caption, attrs: [.font: font, .foregroundColor: theme.subtext],
-                       in: count > 1 ? slot(1, in: subRow) : subRow)
-            if page > 0 { drawCentered("‹ 上一页", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(0, in: subRow)) }
-            if page + 1 < count { drawCentered("下一页 ›", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(2, in: subRow)) }
+            let caption = controller.chineseAtLimit ? "已到 8 笔，请选字或退格" : spelling.isEmpty ? "独立中文" :
+                count == 0 ? spelling + " · 继续拼写或退格" :
+                spelling + (controller.chinesePartial ? " · 先选前段" : "") + "  \(page + 1)/\(count)"
+            drawChineseFooter(caption, page: page, count: count, size: u)
         } else if showsSystem {
             drawSystemCandidates(u)
             drawOwnCandidates(u, in: subRow, small: true)
@@ -1964,6 +1976,13 @@ final class KeyboardView: NSView {
         } else {
             drawOwnCandidates(u, in: mainRow, small: false)
         }
+    }
+
+    // 系统字体回退到汉字时，字形中心比排版框中心稍低。只校正绘制，不移动点击范围。
+    private func chineseTextOffset(_ size: CGFloat) -> CGFloat { -size * 0.04 }
+
+    private var chineseFooter: CGRect {
+        subRow.divided(atDistance: 0.30 * unit, from: .maxYEdge).slice
     }
 
     /// 系统候选：从左到右排，带编号（和数字键对应），放不下的不画；放得下的一组整体居中。
@@ -1994,14 +2013,245 @@ final class KeyboardView: NSView {
         for it in items {
             // 点击范围包括右边的间隔一半和左边的一半，相邻的候选之间没有空隙。
             systemRects.append(CGRect(x: x - gap / 2, y: row.minY, width: it.w + gap, height: row.height))
-            let wh = it.word.size().height
-            it.num.draw(at: CGPoint(x: x, y: row.midY - wh / 2 + u * 0.04))
-            it.word.draw(at: CGPoint(x: x + it.num.size().width + u * 0.08, y: row.midY - wh / 2))
+            let top = row.midY - it.word.size().height / 2 + chineseTextOffset(font.pointSize)
+            it.num.draw(at: CGPoint(x: x, y: top + u * 0.04))
+            it.word.draw(at: CGPoint(x: x + it.num.size().width + u * 0.08, y: top))
             x += it.w + gap
         }
     }
 
-    /// 下一个词推荐：和候选一样三等分，都用普通的候选文字颜色（没有“选中”的）。
+    // 只有完全上屏后才补标点，不能挤掉待选的汉字或拼音。
+    private var showsChineseSuggestions: Bool {
+        !topCleared && !showsSystem && barCandidates.isEmpty && controller.hasConfirmedChinese
+    }
+    private var showsDirectChoices: Bool { controller.usingDirectChinese && !barCandidates.isEmpty }
+    private var canExpand: Bool {
+        !dictationActive && controller.language.kind == .pinyin && !controller.suppressOutput &&
+            (showsSystem || !barCandidates.isEmpty || (showsChineseSuggestions && !barPredictions.isEmpty))
+    }
+    private var expansion: (revision: Int, page: Int)?
+    var expanded: Bool { canExpand && expansion?.revision == controller.chineseRevision }
+    private var accessorySymbol: String {
+        if dictationActive { return "mic.fill" }
+        return canExpand ? (expanded ? "chevron.up" : "chevron.down") : "mic"
+    }
+
+    struct SuggestionRow {
+        let font: NSFont
+        let items: [(index: Int, word: String, rect: CGRect)]
+    }
+
+    // 按词宽排，绘制和命中共用。标点只占剩余位置，展开后另列在下方。
+    func suggestionRow() -> SuggestionRow {
+        let words = showsDirectChoices ? barCandidates : barPredictions + InputController.chinesePunctuation
+        let row = mainRow
+        let font = NSFont.systemFont(ofSize: unit * 0.38 * fontScale, weight: .medium)
+        var widths: [CGFloat] = []
+        var used: CGFloat = 0
+        for word in words.prefix(8) {
+            let text = (word as NSString).size(withAttributes: [.font: font]).width
+            let width = min(row.width, max(unit * 0.78, text + unit * 0.25))
+            if used + width > row.width { break }
+            widths.append(width)
+            used += width
+        }
+        let extra = min(unit * 0.65, (row.width - used) / CGFloat(max(1, widths.count)))
+        var x = row.minX
+        let items = widths.indices.map { i in
+            let rect = CGRect(x: x, y: row.minY, width: widths[i] + extra, height: row.height)
+            x = rect.maxX
+            return (i, words[i], rect)
+        }
+        return SuggestionRow(font: font, items: items)
+    }
+
+    private func drawChineseSuggestions() {
+        let layout = suggestionRow()
+        for (i, word, rect) in layout.items {
+            let first = i == 0 && (showsDirectChoices || !barPredictions.isEmpty)
+            if first {
+                let chip = rect.insetBy(dx: unit * 0.025, dy: unit * 0.045)
+                theme.candidateText.withAlphaComponent(0.15).setFill()
+                NSBezierPath(roundedRect: chip, xRadius: unit * 0.18, yRadius: unit * 0.18).fill()
+            }
+            drawFitted(word, attrs: [.font: layout.font, .foregroundColor: first ? theme.keyText : theme.candidateText],
+                       in: rect.offsetBy(dx: 0, dy: chineseTextOffset(layout.font.pointSize)))
+        }
+    }
+
+    // 展开时整片替换按键层，不动键盘的窗口、焦点和候选快照。
+    private lazy var choiceView: PaintView = {
+        let v = PaintView { [unowned self] _ in self.drawChoicePanel() }
+        v.name = "展开候选"
+        v.isHidden = true
+        return v
+    }()
+
+    private func syncChoicePanel() {
+        if !canExpand { expansion = nil }
+        let open = expanded
+        if choiceView.isHidden == open {
+            choiceView.isHidden = !open
+            keysView.isHidden = open
+            tilesView.isHidden = open
+            trailView.isHidden = open
+            if open {
+                hoverKey = nil
+                trailView.clear()
+                setBubble(nil)
+            } else {
+                choiceView.layer?.contents = nil
+            }
+        }
+        if open { choiceView.needsDisplay = true }
+    }
+
+    private var panelWords: [String] {
+        if showsSystem { return systemCandidates }
+        if showsDirectChoices { return controller.allChineseChoices }
+        if showsChineseSuggestions { return barPredictions }
+        return barCandidates
+    }
+
+    // 展开后按词长选择列数。独立中文的 36 个单字能同屏放下，长词保留更宽的格子。
+    struct ChoiceLayout {
+        let frame: CGRect
+        let columns: Int
+        let rows: Int
+        let page: Int
+        let count: Int
+        var capacity: Int { columns * rows }
+        var pages: Int { (count + capacity - 1) / capacity }
+        var indices: Range<Int> { (page * capacity)..<min(count, (page + 1) * capacity) }
+        func cell(_ index: Int) -> CGRect {
+            let slot = index % capacity
+            let w = frame.width / CGFloat(columns), h = frame.height / CGFloat(rows)
+            return CGRect(x: frame.minX + CGFloat(slot % columns) * w, y: frame.minY + CGFloat(slot / columns) * h, width: w, height: h)
+        }
+    }
+
+    var choiceLayout: ChoiceLayout {
+        let words = panelWords
+        let count = words.count
+        let longest = words.map(\.count).max() ?? 0
+        let columns: Int
+        if count <= 9 || longest >= 6 { columns = 3 }
+        else if count <= 20 || longest == 5 { columns = 4 }
+        else { columns = longest == 4 ? 5 : 6 }
+        let rows = max(3, min(showsChineseSuggestions ? 5 : 6, (count + columns - 1) / columns))
+        let bottom = showsChineseSuggestions ? punctuationCell(0).minY : bounds.height - pad
+        let frame = CGRect(x: pad, y: mainRow.maxY, width: bounds.width - 2 * pad, height: bottom - mainRow.maxY)
+        let page = min(expansion?.page ?? 0, max(0, (count - 1) / (columns * rows)))
+        return ChoiceLayout(frame: frame, columns: columns, rows: rows, page: page, count: count)
+    }
+
+    func punctuationCell(_ i: Int) -> CGRect {
+        let w = (bounds.width - 2 * pad) / CGFloat(InputController.chinesePunctuation.count)
+        return CGRect(x: pad + CGFloat(i) * w, y: bounds.height - pad - unit, width: w, height: unit)
+    }
+
+    func panelPager(_ delta: Int) -> CGRect {
+        let w = unit * 0.95
+        return CGRect(x: mainRow.maxX - (delta < 0 ? 3 : 1) * w, y: mainRow.minY, width: w, height: mainRow.height)
+    }
+
+    private func drawChoiceHeader() {
+        let grid = choiceLayout
+        let title = showsChineseSuggestions ? "联想" : showsDirectChoices ? controller.chineseSpelling :
+            showsSystem ? "系统拼音" : "拼音候选"
+        let font = NSFont.systemFont(ofSize: unit * 0.29, weight: .medium)
+        let titleArea = CGRect(x: pad + unit * 0.24, y: mainRow.minY,
+                               width: (grid.pages > 1 ? panelPager(-1).minX : mainRow.maxX) - pad - unit * 0.24, height: mainRow.height)
+        let text = Self.fit("", title, width: titleArea.width, font: font)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: theme.subtext]
+        let height = (text as NSString).size(withAttributes: attrs).height
+        (text as NSString).draw(at: CGPoint(x: titleArea.minX, y: titleArea.midY - height / 2), withAttributes: attrs)
+        if grid.pages > 1 {
+            for delta in [-1, 1] {
+                let active = (0..<grid.pages).contains(grid.page + delta)
+                drawCentered(delta < 0 ? "‹" : "›", attrs: [.font: NSFont.systemFont(ofSize: unit * 0.48),
+                             .foregroundColor: theme.candidateText.withAlphaComponent(active ? 1 : 0.25)], in: panelPager(delta))
+            }
+            drawCentered("\(grid.page + 1)/\(grid.pages)", attrs: attrs, in: panelPager(0).offsetBy(dx: -unit * 0.95, dy: 0))
+        }
+    }
+
+    private func drawChoicePanel() {
+        guard expanded else { return }
+        let grid = choiceLayout
+        let words = panelWords
+        let size = min(unit * 0.41 * fontScale, grid.cell(0).height * 0.54)
+        func rule(_ y: CGFloat) {
+            theme.separator.setFill()
+            CGRect(x: pad + unit * 0.14, y: y, width: grid.frame.width - unit * 0.28, height: max(0.5, unit * 0.009)).fill()
+        }
+        for i in grid.indices {
+            let rect = grid.cell(i)
+            if i % grid.columns == 0 { rule(rect.minY) }
+            let active = pressedChoice == .word(i)
+            if active || i == 0 {
+                theme.candidateText.withAlphaComponent(active ? 0.26 : 0.12).setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: unit * 0.09, dy: unit * 0.09),
+                             xRadius: unit * 0.17, yRadius: unit * 0.17).fill()
+            }
+            // 四字词在大字号下也优先给足整词宽度，避免恰好卡在字号取整的边缘。
+            let textSize = min(size, (rect.width - 0.34 * unit) / CGFloat(max(1, min(6, words[i].count))))
+            drawFitted(words[i], attrs: [.font: NSFont.systemFont(ofSize: textSize, weight: i == 0 ? .semibold : .regular),
+                                        .foregroundColor: theme.candidateText],
+                       in: rect.insetBy(dx: unit * 0.06, dy: 0).offsetBy(dx: 0, dy: chineseTextOffset(textSize)))
+        }
+        if showsChineseSuggestions {
+            rule(punctuationCell(0).minY)
+            for (i, mark) in InputController.chinesePunctuation.enumerated() {
+                drawCentered(mark, attrs: [.font: NSFont.systemFont(ofSize: unit * 0.4),
+                             .foregroundColor: pressedChoice == .mark(i) ? theme.accentText : theme.candidateText], in: punctuationCell(i))
+            }
+        }
+    }
+
+    private enum PanelAction: Equatable { case word(Int), mark(Int), page(Int), collapse, blank }
+    private var pressedChoice: PanelAction?
+
+    private func panelAction(at p: CGPoint) -> PanelAction {
+        if topButton(at: p) == .mic { return .collapse }
+        let grid = choiceLayout
+        if grid.pages > 1 {
+            for d in [-1, 1] where panelPager(d).contains(p) && (0..<grid.pages).contains(grid.page + d) { return .page(d) }
+        }
+        if let i = grid.indices.first(where: { grid.cell($0).contains(p) }) { return .word(i) }
+        if showsChineseSuggestions, let i = InputController.chinesePunctuation.indices.first(where: { punctuationCell($0).contains(p) }) {
+            return .mark(i)
+        }
+        return .blank
+    }
+
+    private func pickPanelAction(_ action: PanelAction) {
+        switch action {
+        case .blank: return
+        case .page(let d): expansion = (controller.chineseRevision, choiceLayout.page + d)
+        case .collapse: expansion = nil
+        case .mark(let i):
+            expansion = nil
+            controller.pickChinesePunctuation(i)
+        case .word(let i):
+            expansion = nil
+            if showsSystem { onPickSystem?(i) }
+            else if showsDirectChoices { controller.pickChineseChoice(i) }
+            else if showsChineseSuggestions { controller.pickPrediction(i) }
+            else { controller.pickCandidate(i); afterInput?() }
+        }
+    }
+
+    private func drawChineseFooter(_ caption: String, page: Int, count: Int, size u: CGFloat) {
+        let font = NSFont.systemFont(ofSize: min(u * 0.22, unit * 0.23), weight: .medium)
+        let footer = chineseFooter
+        drawFitted(caption, attrs: [.font: font, .foregroundColor: theme.subtext],
+                   in: count > 1 ? slot(1, in: footer) : footer)
+        if page > 0 { drawCentered("‹ 上一页", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(0, in: footer)) }
+        if page + 1 < count { drawCentered("下一页 ›", attrs: [.font: font, .foregroundColor: theme.accentText], in: slot(2, in: footer)) }
+    }
+
+    /// 英文下一个词推荐：和候选一样三等分，都用普通的候选文字颜色（没有“选中”的）。
     private func drawPredictions(_ u: CGFloat) {
         let preds = barPredictions
         for i in 0..<3 {
@@ -2221,7 +2471,9 @@ final class KeyboardView: NSView {
         downTime = liveClock.now()
         lastMoveAt = downTime
         swipeTimes = [0]
-        pressedKey = up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+        pressedChoice = expanded ? panelAction(at: p) : nil
+        pressedKey = !expanded && up.y >= KeyboardLayout.top ? KeyboardLayout.key(at: up, layer: controller.layer) : nil
+        if pressedKey != nil { expansion = nil }
         if let pressedKey, pressedKey.action != .space || spaceCandidate == nil { onStartInput?() }
         candidatesChanged = false
         pressedChineseRevision = controller.chineseRevision
@@ -2238,7 +2490,7 @@ final class KeyboardView: NSView {
     private func updateHover(at p: CGPoint?) {
         lastInput = prewarmClock.now()
         hoverPoint = p
-        let k = bigScreen.focusOn ? p.flatMap { hoverKeyAt($0) } : nil
+        let k = bigScreen.focusOn && !expanded ? p.flatMap { hoverKeyAt($0) } : nil
         if k != hoverKey { hoverKey = k; syncKeys() }
     }
 
@@ -2269,7 +2521,7 @@ final class KeyboardView: NSView {
 
     func move(to p: CGPoint) {
         lastInput = prewarmClock.now()
-        guard let start = downUnit else { return }
+        guard let start = downUnit, pressedChoice == nil else { return }
         let up = toUnit(p)
         swipeUnits.append(up)
         lastMoveAt = liveClock.now()
@@ -2319,6 +2571,7 @@ final class KeyboardView: NSView {
 
     /// 一笔结束（松手或收起时取消）：清掉按下的状态，这一笔的编号作废（迟到的实时首选不显示）。
     private func clearGesture() {
+        pressedChoice = nil
         downUnit = nil
         pressedKey = nil
         isSwiping = false
@@ -2358,6 +2611,13 @@ final class KeyboardView: NSView {
             }
         }
         guard downUnit != nil else { return }
+        if let action = pressedChoice {
+            refresh = false
+            guard expanded, !candidatesChanged, pressedChineseRevision == controller.chineseRevision,
+                  action == panelAction(at: p) else { return }
+            pickPanelAction(action)
+            return
+        }
         if isSwiping {
             controller.swipe(swipeUnits, times: swipeTimes)
             return
@@ -2380,17 +2640,33 @@ final class KeyboardView: NSView {
         }
         // 点击：候选栏或键。
         if p.y < keysOrigin.y + KeyboardLayout.top * unit {
-            // 语音输入按钮（按钮周围留一点余量，好点中）。
-            if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { onDictation?(); return }
-            if undoRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { pressUndoButton(); return }
             if candidatesChanged { refresh = false; return }
-            if controller.usingDirectChinese {
-                if notice != nil { return }
-                if subRow.contains(p) {
-                    if slot(0, in: subRow).contains(p) { controller.turnChinesePage(-1) }
-                    if slot(2, in: subRow).contains(p) { controller.turnChinesePage(1) }
+            if micRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) {
+                if canExpand {
+                    refresh = false
+                    if notice == nil {
+                        expansion = (controller.chineseRevision, 0)
+                        if showsDirectChoices {
+                            expansion = (controller.chineseRevision, controller.chinesePage * InputController.chinesePageSize / choiceLayout.capacity)
+                        }
+                    }
+                } else { onDictation?() }
+                return
+            }
+            if undoRect.insetBy(dx: -unit * 0.08, dy: -unit * 0.12).contains(p) { pressUndoButton(); return }
+            if notice != nil { refresh = false; return }
+            if showsDirectChoices || showsChineseSuggestions {
+                refresh = false
+                if showsDirectChoices && chineseFooter.contains(p) {
+                    if slot(0, in: chineseFooter).contains(p) { controller.turnChinesePage(-1) }
+                    if slot(2, in: chineseFooter).contains(p) { controller.turnChinesePage(1) }
                     return
                 }
+                guard let hit = suggestionRow().items.first(where: { $0.rect.contains(p) }) else { return }
+                if showsDirectChoices { controller.pickCandidate(hit.index) }
+                else if barPredictions.indices.contains(hit.index) { controller.pickPrediction(hit.index) }
+                else { controller.pickChinesePunctuation(hit.index - barPredictions.count) }
+                return
             }
             if showsSystem {
                 if let i = systemRects.firstIndex(where: { $0.contains(p) }) { refresh = false; onPickSystem?(i); return }
@@ -2437,7 +2713,17 @@ final class KeyboardView: NSView {
 
     /// 测速用：点主候选行的第 i 个候选。
     func tapCandidateForBench(_ i: Int) {
-        let p = CGPoint(x: slot(i, in: mainRow).midX, y: mainRow.midY)
+        let rect: CGRect
+        if expanded {
+            guard choiceLayout.indices.contains(i) else { return }
+            rect = choiceLayout.cell(i)
+        } else if showsChineseSuggestions || showsDirectChoices {
+            guard let item = suggestionRow().items.first(where: { $0.index == i }) else { return }
+            rect = item.rect
+        } else {
+            rect = slot(i, in: mainRow)
+        }
+        let p = CGPoint(x: rect.midX, y: rect.midY)
         begin(at: p)
         end(at: p)
     }
