@@ -218,14 +218,14 @@ struct SettingsView: View {
             Section {
                 Toggle(tr("独立中文", "Independent Chinese"), isOn: $model.directChinese)
             } footer: {
-                FooterText(tr("默认用系统拼音。打开后切到「中」，滑动或点拼音，点汉字或按空格确认。退格可改选。独立中文不学习、不记日常滑动。",
-                              "Off by default. Switch to 中, swipe or type Pinyin, then select Chinese text or press Space. Backspace reopens the choices. Learning and everyday recording pause in this mode."))
+                FooterText(tr("默认用系统拼音。打开后切到「中」，滑动或点拼音，点汉字或按空格确认。退格可改选。独立中文只记常打的句子，不学用词，不记日常滑动。",
+                              "Off by default. Switch to 中, swipe or type Pinyin, then select Chinese text or press Space. Backspace reopens the choices. This mode remembers frequent phrases but doesn't learn words or record everyday swipes."))
             }
             if model.trusted { permissionSection }
             Section {
                 Toggle(tr("自动学习用词", "Learn my words"), isOn: $model.wordLearning)
                 HStack {
-                    Text(tr("已学 \(model.learnedCount) 个词", "\(model.learnedCount) words learned"))
+                    Text(tr("已学 \(model.learnedCount) 个词和句子", "\(model.learnedCount) words and phrases learned"))
                     Spacer()
                     Button(tr("清除…", "Clear…")) { model.host?.clearLearnedWords(); model.refresh() }.disabled(model.learnedCount == 0)
                 }
@@ -240,9 +240,11 @@ struct SettingsView: View {
             } header: {
                 Text(tr("数据", "Data"))
             } footer: {
-                FooterText(tr("学到的词只存在本机：从你点的候选、改正、选的系统候选里学常用词（英文也会学词表里没有的词，如人名，见过两次才用），让它们排得更前。密码框里不学。"
+                FooterText(tr("学到的词只存在本机：从你点的候选、改正、选的系统候选里学常用词（英文也会学词表里没有的词，如人名，见过两次才用），让它们排得更前。"
+                              + "中文还会记住打过的整句，再打开头时补全剩下的部分，打过两次才写进文件，在菜单栏的“常打的句子”里可以单独关掉。密码框里不学。"
                               + "日常记录也只存在本机，用来改进识别：只记滑动的轨迹和推断的答案，不记点击的键、密码框里的输入、罕见词（人名等）、App、前后文字和时间。",
-                        "Learned words stay on this Mac: the keyboard learns words you use from the candidates you tap, your corrections and the system candidates you pick (in English also words missing from its list, such as names, once seen twice) and ranks them higher. Nothing is learned in password fields. "
+                        "Learned words stay on this Mac: the keyboard learns words you use from the candidates you tap, your corrections and the system candidates you pick (in English also words missing from its list, such as names, once seen twice) and ranks them higher. "
+                        + "It also remembers whole Chinese phrases and offers the rest when you start one again. A phrase is saved to disk once you have typed it twice, and Frequent Phrases in the menu bar menu turns this off. Nothing is learned in password fields. "
                         + "Everyday recording also stays on this Mac and is used to improve recognition. It keeps only swipe paths and the inferred words — never tapped keys, input in password fields, rare words (such as names), the app, surrounding text or the time."))
             }
         }

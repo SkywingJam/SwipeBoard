@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     private let systemCandidates = SystemCandidates()
     private lazy var systemPrediction = try? ChinesePrediction.load()
     private var pinyinNotice: LexiconStartupNotice?
+    /// 记住的常打句子，和个人词库放在同一个目录，单独一个文件。
+    private let chineseMemory = ChineseMemory()
+    private var chineseMemoryURL: URL?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let input: (languages: [Language], pinyinNotice: LexiconStartupNotice?)
@@ -135,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         }
         panel = KeyboardPanel(view: view)
         if UserDefaults.standard.bool(forKey: "directChinese") { directChineseEnabled = true }
+        loadChineseMemory()
         panel.onPlacementChange = { [weak self] in self?.settings.model.refresh() }
 
         // 中文模式：每次输入后读系统拼音的候选，显示在键盘上；点了就选中。
@@ -143,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, let model = self.systemPrediction else { return }
             self.controller.showSystemPredictions(text, using: model)
         }
+        systemCandidates.onLost = { [weak self] in self?.controller.loseSystemCommit() }
         systemCandidates.onSettled = { [weak view] in view?.finishSystemBarUpdate() }
         view.onStartInput = { [weak self, weak view] in
             view?.holdSystemBar()
@@ -1167,15 +1172,85 @@ extension AppDelegate: NSMenuDelegate {
         }
     }
 
+    // MARK: - 记住常打的句子
+
+    /// 读坏了就不再写回，留着原文件。
+    private func loadChineseMemory() {
+        controller.chineseMemory = chineseMemory
+        chineseMemory.paused = { [weak self] in self?.testBench?.isRunning == true }
+        guard let url = learnedWordsURL?.deletingLastPathComponent().appendingPathComponent("zh-phrases.json") else { return }
+        do {
+            try chineseMemory.load(from: url)
+            chineseMemoryURL = url
+        } catch { NSLog("SwipeBoard: 读不到记住的句子，本次不写回：\(error)") }
+    }
+
+    private func saveChineseMemory() {
+        guard let chineseMemoryURL else { return }
+        do { try chineseMemory.save(to: chineseMemoryURL) } catch { NSLog("SwipeBoard: 记住的句子保存失败：\(error)") }
+    }
+
+    @objc private func toggleChineseMemory() {
+        chineseMemory.enabled.toggle()
+        saveChineseMemory()
+        controller.refreshChinesePredictions()
+    }
+
+    @objc private func forgetChinesePhrase(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        chineseMemory.forget(text)
+        controller.discardChinesePhrase()
+        saveChineseMemory()
+        controller.refreshChinesePredictions()
+    }
+
+    @objc private func forgetAllChinesePhrases() {
+        chineseMemory.clear()
+        controller.discardChinesePhrase()
+        saveChineseMemory()
+        controller.refreshChinesePredictions()
+    }
+
+    /// 菜单里的“常打的句子”：开关，和记住了哪些。关掉“自动学习用词”时不记也不提示，这里只能看和删。
+    private func chineseMemoryItem() -> NSMenuItem {
+        let menu = NSMenu()
+        let toggle = NSMenuItem(title: tr("记住常打的句子", "Remember Frequent Phrases"), action: wordLearning ? #selector(toggleChineseMemory) : nil, keyEquivalent: "")
+        toggle.target = self
+        toggle.state = wordLearning && chineseMemory.enabled ? .on : .off
+        menu.addItem(toggle)
+        let phrases = chineseMemory.top(15)
+        if !phrases.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem(title: tr("已记住 \(chineseMemory.phrases.count) 句，点一句就忘掉它", "\(chineseMemory.phrases.count) remembered. Click one to forget it"), action: nil, keyEquivalent: ""))
+            for p in phrases {
+                let item = NSMenuItem(title: "\(p.text)　×\(p.count)", action: #selector(forgetChinesePhrase(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = p.text
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+            let all = NSMenuItem(title: tr("全部忘掉", "Forget All"), action: #selector(forgetAllChinesePhrases), keyEquivalent: "")
+            all.target = self
+            menu.addItem(all)
+        }
+        let item = NSMenuItem(title: tr("常打的句子", "Frequent Phrases"), action: nil, keyEquivalent: "")
+        item.submenu = menu
+        return item
+    }
+
     // MARK: - 学习用词
 
     /// 自动学习用词（设置里可关，默认开）：从点候选、重滑、手打改正、选系统候选里学用户常用的词，提高它们的排序。
-    /// 只存在本机（`~/Library/Application Support/SwipeBoard/learning/words.json`）。密码框里不学也不用。
+    /// 只存在本机（`~/Library/Application Support/SwipeBoard/learning/` 的 words.json 和 zh-phrases.json）。密码框里不学也不用。
     var wordLearning: Bool {
         get { UserDefaults.standard.object(forKey: "wordLearning") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "wordLearning"); controller.breakContext() }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "wordLearning")
+            controller.discardChinesePhrase()
+            controller.breakContext()
+        }
     }
-    var learnedWordCount: Int { controller.learnedWordCount }
+    var learnedWordCount: Int { controller.learnedWordCount + chineseMemory.phrases.count }
 
     private func setUpWordLearning() {
         configureFocusSecure()
@@ -1212,6 +1287,7 @@ extension AppDelegate: NSMenuDelegate {
     private func configureFocusSecure() {
         focusSecure.keyboardVisible = { [weak self] in self?.panel.isVisible ?? false }
         focusSecure.frontPID = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        focusSecure.onConfirmed = { [weak self] in self?.controller.refreshChinesePredictions() }
         focusSecure.onInvalidate = { [weak self] same in self?.controller.invalidateWordLearningContext(sameField: same) }
         focusSecure.query = { [learningQueue] pid, done in
             learningQueue.async {
@@ -1222,6 +1298,7 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     private func saveLearnedWords(wait: Bool = false) {
+        saveChineseMemory()
         guard !learnedWordsReadOnly, let url = learnedWordsURL else { return }
         let save = { [controller] in
             do { try controller?.saveLearnedWords(to: url) } catch { NSLog("SwipeBoard: 个人词库保存失败：\(error)") }
@@ -1231,14 +1308,15 @@ extension AppDelegate: NSMenuDelegate {
 
     @objc func clearLearnedWords() {
         let alert = NSAlert()
-        alert.messageText = tr("清除学到的词？", "Clear learned words?")
-        alert.informativeText = tr("键盘从你的输入里学到的 \(controller.learnedWordCount) 个词会被清除，排序回到默认。",
-                                   "The \(controller.learnedWordCount) words the keyboard learned from your typing will be cleared and suggestions go back to the defaults.")
+        alert.messageText = tr("清除学到的词和句子？", "Clear learned words and phrases?")
+        alert.informativeText = tr("键盘从你的输入里学到的 \(learnedWordCount) 个词和句子会被清除，排序回到默认。",
+                                   "The \(learnedWordCount) words and phrases the keyboard learned from your typing will be cleared and suggestions go back to the defaults.")
         alert.addButton(withTitle: tr("清除", "Clear"))
         alert.addButton(withTitle: tr("取消", "Cancel"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
             controller.clearLearnedWords()
+            chineseMemory.clear()
             saveLearnedWords()
         }
         settings.model.refresh()
@@ -1274,6 +1352,7 @@ extension AppDelegate: NSMenuDelegate {
         sizeMenu.addItem(resetItem)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
+        if controller.languages.contains(where: { $0.kind == .pinyin }) { menu.addItem(chineseMemoryItem()) }
 
         menu.addItem(.separator())
         if let pinyinNotice {

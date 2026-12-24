@@ -26,6 +26,8 @@ enum AppLogicChecks {
         print("App 逻辑检查")
         checkPinyinSpace()
         checkIndependentChinese()
+        checkChineseRanking()
+        checkChineseMemory()
         checkDeleteCancel()
         checkMoveCancel()
         checkVisibility()
