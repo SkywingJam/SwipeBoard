@@ -139,7 +139,7 @@ func checkSplitPinyin() throws {
     check(try counts().isEmpty, "采样模式不学习分笔拼音")
 
     // 用随包词表检查原先不进前三的整词。先点回 zong，再滑 yi。
-    let full = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+    let full = try Lexicon.loadDecoder(named: "pinyin-zh")
     let output = RecordingSink()
     let actual = InputController(sink: output, languages: [Language(label: "中", kind: .pinyin, recognizer: full)])
     actual.wordLearningIsSecure = { false }

@@ -113,6 +113,8 @@ if CommandLine.arguments.contains("--check-input-regressions") {
     try checkTypedSymbol()
     try checkResourceFallback()
     try checkPackagedResources()
+    try checkPackedChinese()
+    try checkStrictPacking()
     try checkInstallBigrams()
     checkLexiconStartupNotices()
     checkFling()
@@ -160,6 +162,13 @@ if CommandLine.arguments.contains("--perf") {
     try runPerf(jsonPath: json)
     exit(0)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--load-profile") {
+    let args = CommandLine.arguments
+    guard i + 1 < args.count else { print("用法：swipecheck --load-profile App资源目录 [--json 输出文件]"); exit(2) }
+    let json = args.firstIndex(of: "--json").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    try runLoadProfile(resources: URL(fileURLWithPath: args[i + 1]), jsonPath: json)
+    exit(0)
+}
 if let i = CommandLine.arguments.firstIndex(of: "--verify-app-resources") {
     let args = CommandLine.arguments
     guard i + 2 < args.count else { print("用法：swipecheck --verify-app-resources App路径 源文本目录"); exit(2) }
@@ -171,25 +180,20 @@ if let i = CommandLine.arguments.firstIndex(of: "--verify-app-resources") {
         exit(1)
     }
 }
-// --pack 输入.txt 输出.bin：生成 App 包里的紧凑格式（scripts/build-app.sh 调用），并检查读回来和文本一样。
-// 文件名以 bigrams 开头的按二元组打包，其他按词表。
+// --pack 输入.txt 输出.bin：把解码器的数组算好写成文件（格式见 FlatImage），放进 App 包（scripts/build-app.sh 调用），
+// 再映射回来和文本逐条核对。文件名以 bigrams 开头的按二元组打包，词的编号按同一目录里的 words-en.txt。
+// .json 按独立中文的表打包（格式见 ChineseTable）。
 if let i = CommandLine.arguments.firstIndex(of: "--pack") {
     let args = CommandLine.arguments
-    guard i + 2 < args.count else { print("用法：swipecheck --pack 输入.txt 输出.bin"); exit(2) }
+    guard i + 2 < args.count else { print("用法：swipecheck --pack 输入.txt|输入.json 输出.bin"); exit(2) }
     let src = URL(fileURLWithPath: args[i + 1]), dst = URL(fileURLWithPath: args[i + 2])
     do {
-        let text = try String(contentsOf: src, encoding: .utf8)
-        let data: Data
-        let mismatch: Int
-        if src.lastPathComponent.hasPrefix("bigrams") {
-            data = try PackedBigrams.pack(text: text)
-            mismatch = try bigramMismatch(PackedBigrams.unpack(data), Lexicon.loadBigrams(from: src))
-        } else {
-            data = try PackedLexicon.pack(text: text)
-            mismatch = try lexiconMismatch(PackedLexicon.unpack(data), Lexicon.loadEntries(from: src))
-        }
-        guard mismatch == 0 else { print("打包后读回来和文本不一样：\(mismatch) 处"); exit(1) }
-        try data.write(to: dst)
+        // 先写到旁边的临时文件，核对通过再替换：出错时原来的文件不动，正在映射它的进程也不受影响。
+        let staged = dst.deletingLastPathComponent().appendingPathComponent(".\(dst.lastPathComponent).\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let mismatch = try pack(src, to: staged)
+        guard mismatch == 0 else { throw PackMismatch(count: mismatch) }
+        guard rename(staged.path, dst.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     } catch {
         FileHandle.standardError.write(Data("打包失败：\(error)\n".utf8))
         exit(1)
@@ -307,6 +311,8 @@ if !evalOnly {
     try checkTypedSymbol()
     try checkResourceFallback()
     try checkPackagedResources()
+    try checkPackedChinese()
+    try checkStrictPacking()
     try checkInstallBigrams()
     checkLexiconStartupNotices()
     checkFling()

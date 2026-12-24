@@ -755,8 +755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             func key(_ a: KeyAction) -> Key { KeyboardLayout.keys(for: .letters).first { $0.action == a }! }
             let space = key(.space), period = KeyboardLayout.keys(for: .letters).first { $0.label == "." }!
             var rare = "?"
-            if let e = try? Lexicon.loadEntries(named: "words-en") {
-                rare = e.dropFirst(30000).first { $0.word.count >= 6 && $0.word.allSatisfy(\.isLetter) }?.word ?? "?"
+            if let d = try? Lexicon.loadDecoder(named: "words-en") {
+                rare = (0..<d.unitCount).dropFirst(30000).lazy.map { d.unit(at: $0).text }.first { $0.count >= 6 } ?? "?"
             }
             var log = ""
             var secureWindow: NSWindow?
@@ -827,7 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private static func loadInputLanguages() throws -> (languages: [Language], pinyinNotice: LexiconStartupNotice?) {
-        let en = PathDecoder(entries: try Lexicon.loadEntries(named: "words-en"), joiner: " ")
+        let en = try Lexicon.loadDecoder(named: "words-en")
         do { try Lexicon.installBigrams(named: "bigrams-en", into: en) }
         catch Lexicon.ResourceError.missing { }
         catch { NSLog("SwipeBoard: \(error)") }
@@ -835,7 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         var notice: LexiconStartupNotice?
         if InputSourceGuard.pinyinAvailable {
             do {
-                let zh = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                let zh = try Lexicon.loadDecoder(named: "pinyin-zh")
                 langs.append(Language(label: "中", kind: .pinyin, recognizer: zh))
             } catch {
                 NSLog("SwipeBoard: \(error)")
@@ -1152,7 +1152,7 @@ extension AppDelegate: NSMenuDelegate {
                 let engine = newValue ? try DirectChinese.load() : nil
                 var fallback: Language?
                 if newValue && !controller.languages.contains(where: { $0.kind == .pinyin }) {
-                    let decoder = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                    let decoder = try Lexicon.loadDecoder(named: "pinyin-zh")
                     fallback = Language(label: "中", kind: .pinyin, recognizer: decoder)
                 }
                 let updateSource = controller.language.kind == .pinyin && panel.isVisible
@@ -1460,6 +1460,8 @@ final class BenchClock: PrewarmClock {
     private var timers: [(at: CFTimeInterval, seq: Int, f: () -> Void)] = []
     private var seq = 0
     private var drawn = 0
+    /// 每次定时器实际花的时间（秒）：提前画图占的主线程。
+    private(set) var busy: [Double] = []
     let drawCost = 0.01
     override func now() -> CFTimeInterval { t }
     override func after(_ delay: Double, _ f: @escaping () -> Void) { seq += 1; timers.append((t + delay, seq, f)) }
@@ -1474,7 +1476,9 @@ final class BenchClock: PrewarmClock {
               timers[i].at <= end + 1e-9 {
             let e = timers.remove(at: i)
             t = max(t, e.at)
+            let t0 = CACurrentMediaTime()
             autoreleasepool { e.f() }
+            busy.append(CACurrentMediaTime() - t0)
         }
         t = max(t, end)
         return drawn - n0
@@ -1861,6 +1865,8 @@ enum DrawBench {
         var firstToggle: [Double] = []
         var firstHover: [Double] = []
         var topBaseMismatch = 0
+        // 收起再显示后空闲 4 秒，提前画图一共占主线程多久、最长一张多久、几张（大屏、高对比）。
+        var prewarmTotal: [Double] = [], prewarmLongest = 0.0, prewarmCount = 0
         let verbose = ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil
         func tapKey(_ k: CGPoint, _ name: String, _ out: inout [Double]) {
             out.append(targetStep("\(name)：移到键上") { view.hoverForBench(unit: k) })
@@ -1895,7 +1901,12 @@ enum DrawBench {
             guard mode != "普通" else { continue }
             view.reshowForBench()
             view.commitForBench()
+            let busy0 = clock.busy.count
             let pre = clock.idle(4)
+            let busy = clock.busy[busy0...]
+            prewarmTotal.append(busy.reduce(0, +) * 1000)
+            prewarmLongest = max(prewarmLongest, (busy.max() ?? 0) * 1000)
+            prewarmCount = max(prewarmCount, pre)
             let letters = KeyboardLayout.keys(for: .letters).filter { !$0.label.allSatisfy(\.isNumber) }
             for k in letters { firstHover.append(targetStep("第一次使用（\(mode)）：划过 \(k.label)") { view.hoverForBench(unit: k.center) }) }
             check("第一次使用（\(mode)）：鼠标划过每个键")
@@ -1916,7 +1927,8 @@ enum DrawBench {
 
         // 按键底图层去掉了顶栏区域（keysFrame）、挖掉了地球键那块（由 globeLabelView 按语言补上）：拼起来和整块键盘大小的图逐字节一样，
         // 两种语言的整张底图只在地球键那块不同。深色、浅色外观，普通、大屏（字号大）、高对比。
-        var marginInk = 0
+        // 浮起的键、放大字母拆成的两层叠起来和整张画的逐字节一样（三种字号）。
+        var marginInk = 0, liftDiff = 0, liftChecked = 0, liftLayered = 0
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             view.appearance = NSAppearance(named: appearance)
             for mode in ["普通", "大屏", "高对比"] {
@@ -1928,11 +1940,23 @@ enum DrawBench {
                 let n = autoreleasepool { view.keysTrimMismatchForBench(verbose: verbose) }
                 if n > 0 { print("按键底图裁掉顶栏、挖掉地球键后和整张图不一样（\(appearance.rawValue)、\(mode)）：\(n) 像素") }
                 marginInk += n
+                guard mode != "普通" else { continue }
+                for font in [1, 1.15, 1.3] {
+                    o.fontScale = font
+                    view.bigScreen = o
+                    let d = view.liftLayersMismatchForBench(checked: &liftChecked, layered: &liftLayered)
+                    if d > 0 { print("浮起的键、放大字母分两层和整张画的不一样（\(appearance.rawValue)、\(mode)、字号 \(font)）：\(d) 像素") }
+                    liftDiff += d
+                }
             }
         }
         view.appearance = nil
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
+        print("浮起的键、放大字母比较了 \(liftChecked) 张，其中分层的 \(liftLayered) 张")
+        // 大多数都该分层：不分层的话图没变小，也检查不到。
+        if liftLayered * 2 < liftChecked { liftDiff += 1 }
+        if liftDiff > 0 { stale = max(stale, liftDiff); staleAt = "浮起的键、放大字母分两层和整张画的不一样" }
         if marginInk > 0 { stale = max(stale, marginInk); staleAt = "按键底图裁掉顶栏、挖掉地球键后和整张图不一样" }
 
         // 预画调度和图片缓存的回归检查（缩放时停、收起时按着键、换像素倍数、打开放大字母），见 DrawRegressions。
@@ -1955,6 +1979,7 @@ enum DrawBench {
         if !reg.stale.isEmpty { stale = max(stale, reg.stale.count); staleAt = "绘制回归检查：\(reg.stale[0])" }
 
         print(String(format: "缓存的图最多 %.1f MB（%@）", Double(cacheMax) / 1_048_576, cacheMaxAt))
+        print(String(format: "显示后空闲 4 秒提前画 %d 张，共占主线程 %.1f ms，最长一张 %.2f ms", prewarmCount, prewarmTotal.max() ?? -1, prewarmLongest))
         print("要靠提前画好的图的 \(targetFrames) 帧里，\(prewarmMiss) 帧现画了大图；松手到出字 \(releaseSamples) 笔里 \(releaseIncomplete) 笔没完成")
 
         func q(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] }
@@ -1964,6 +1989,7 @@ enum DrawBench {
             "draw_full_ms": q(full, 0.5), "draw_cache_mb": cacheMax > 0 ? Double(cacheMax) / 1_048_576 : -1, "draw_stale_px": Double(stale), "draw_big_p95_ms": q(big, 0.95),
             "draw_lang_big_max_ms": langBig.max() ?? -1,
             "draw_first_toggle_max_ms": firstToggle.max() ?? -1, "draw_first_hover_max_ms": firstHover.max() ?? -1,
+            "draw_prewarm_total_ms": prewarmTotal.max() ?? -1, "draw_prewarm_longest_ms": prewarmLongest, "draw_prewarm_count": Double(prewarmCount),
             "release_en_p50_ms": q(releaseLatency["en"] ?? [-1], 0.5), "release_en_p95_ms": q(releaseLatency["en"] ?? [-1], 0.95),
             "release_zh_p50_ms": q(releaseLatency["zh"] ?? [-1], 0.5), "release_zh_p95_ms": q(releaseLatency["zh"] ?? [-1], 0.95),
             // 一帧都没检查到（或一笔都没测）算测量失败。

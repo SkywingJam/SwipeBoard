@@ -12,6 +12,7 @@ import SwipeCore
 /// - 少发跨进程辅助功能调用（FocusChecks.swift，2026-12-12）：焦点元素批量读、按需读光标，结果和以前的读法一样；
 ///   密码框判断键盘隐藏时不读，显示着的每一刻和以前每次都读的结果一样。
 /// - 实时首选限频（LivePreviewThrottle，2026-12-12）：停手补算、两次识别的间隔、松手后不再识别、出字不变、关掉实时首选不识别。
+/// - 实时首选的省算搜索（PathDecoder.recognizeTop，2026-12-24）：滑动途中每一处的首选和完整识别相同，CPU 至少省三成。
 enum AppLogicChecks {
     private static var failures = 0
 
@@ -32,6 +33,7 @@ enum AppLogicChecks {
         checkTrackpad()
         checkFocusReading()
         checkLivePreviewThrottle()
+        checkLivePreviewSearch()
         print(failures == 0 ? "全部通过" : "\(failures) 项失败")
         return failures == 0 ? 0 : 1
     }
@@ -335,5 +337,78 @@ enum AppLogicChecks {
         check((off.results + on.results).allSatisfy { $0.lateStarts == 0 }, "实时首选：松手后不再开始识别")
         check(!off.text.isEmpty && on.text == off.text && hidden.text == off.text, "实时首选限频、关掉实时首选：松手出的字不变（\(off.text)）")
         check(hidden.results.allSatisfy { $0.previews == 0 && $0.changes == 0 }, "关掉实时首选：滑动中不识别、不显示气泡")
+    }
+
+    // MARK: - 实时首选的省算搜索
+
+    /// 中英文的单词（带冲过头的拐角）和一笔两三个词的长轨迹，沿途隔几个点比一次。
+    private static func checkLivePreviewSearch() {
+        for lang in AppDelegate.loadLanguages() {
+            guard let decoder = lang.recognizer as? PathDecoder else { continue }
+            let english = lang.kind == .english, code = english ? "en" : "zh", name = english ? "英文" : "中文"
+            let common = Array(LivePreviewBench.words(code, count: .max).prefix(300))
+            guard common.count == 300 else { check(false, "实时首选省算搜索：读不到\(name)词单（要在仓库根目录运行）"); continue }
+            var rng = SeededRandom(seed: 1224)
+            func paths(_ words: [String], sloppy: Bool) -> [[CGPoint]] {
+                words.map { SwipeSynth.path(for: $0, noise: 0.2, sloppy: sloppy, rng: &rng) }
+            }
+            let single = paths((0..<4).map { common[$0 * 61 + 20] }, sloppy: true)
+            let multi = paths(LivePreviewBench.multiWords(code, count: 2), sloppy: false)
+
+            // 走 App 的路径（previewWork）比气泡的字和 CPU，两种搜索轮流先跑。
+            let controller = InputController(sink: Snapshot.RecordingTextSink(), languages: [lang])
+            var compared = 0, wrong: [String] = [], cpu = [0.0, 0.0]
+            for path in single + multi {
+                for k in stride(from: 4, to: path.count, by: 5) {
+                    var text: [String?] = [nil, nil]
+                    for m in compared.isMultiple(of: 2) ? [0, 1] : [1, 0] {
+                        controller.previewUsesFullSearch = m == 0
+                        let work = controller.previewWork(Array(path[...k]))
+                        let c = LivePreviewBench.threadCPU()
+                        text[m] = autoreleasepool { KeyboardView.bubbleText(for: work()) }
+                        cpu[m] += LivePreviewBench.threadCPU() - c
+                    }
+                    compared += 1
+                    if text[0] != text[1] { wrong.append("\(text[1] ?? "-") 应为 \(text[0] ?? "-")") }
+                }
+            }
+            check(compared > 50 && wrong.isEmpty,
+                  "实时首选省算搜索（\(name)）：滑动途中 \(compared) 处的字和完整识别相同（不同 \(wrong.count) 处 \(wrong.first ?? "")）")
+            check(cpu[1] < cpu[0] * 0.7, String(format: "实时首选省算搜索（%@）：CPU 是完整识别的 %.0f%%（上限 70%%）", name, cpu[1] / cpu[0] * 100))
+
+            // 个人词库的加分会让代价变小：加到上限，连同上下文，再比一遍（单元、提示、分数都要相同）。
+            let lexicon = UserLexicon()
+            for i in 0..<100 {
+                for _ in 0..<8 { lexicon.learn([common[i], common[i * 3]], in: lang.kind, after: common[i * 2]) }
+            }
+            compared = 0
+            var differ = 0
+            for (i, path) in (single + multi).enumerated() {
+                for k in stride(from: 4, to: path.count, by: 7) {
+                    let pre = Array(path[...k]), context = english ? common[i * 2] : nil
+                    compared += 1
+                    if decoder.recognizeTop(pre, context: context, userLexicon: lexicon)
+                        != decoder.recognize(pre, limit: 1, context: context, userLexicon: lexicon).first { differ += 1 }
+                }
+            }
+            // 学满的常见词对：后一个词的加分超过它自己的代价，快滑完时总代价会变小（剪枝没留余量时这里会错）。
+            if english {
+                let pairs = UserLexicon()
+                for p in [["united", "states"], ["want", "to"], ["going", "to"]] {
+                    for _ in 0..<8 { pairs.learn(p, in: .english, after: nil) }
+                }
+                for word in ["ofunitedstates", "thewantto", "yougoingto"] {
+                    for path in paths(Array(repeating: word, count: 4), sloppy: false) {
+                        for k in stride(from: path.count * 3 / 4, to: path.count, by: 2) {
+                            let pre = Array(path[...k])
+                            compared += 1
+                            if decoder.recognizeTop(pre, userLexicon: pairs)
+                                != decoder.recognize(pre, limit: 1, userLexicon: pairs).first { differ += 1 }
+                        }
+                    }
+                }
+            }
+            check(compared > 40 && differ == 0, "实时首选省算搜索（\(name)）：带个人词库时 \(compared) 处的首选和完整识别相同（不同 \(differ) 处）")
+        }
     }
 }

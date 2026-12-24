@@ -20,9 +20,7 @@ public enum Lexicon {
     }
 
     /// 带提示列的版本。拼音词表的提示是对应的常用汉字词，显示在候选栏里帮助辨认。
-    /// App 包里是打包时生成的紧凑格式（PackedLexicon，扩展名 .bin），结果一样。
     public static func loadEntries(from url: URL) throws -> [(word: String, count: Double, hint: String?)] {
-        if url.pathExtension == "bin" { return try PackedLexicon.unpack(Data(contentsOf: url)) }
         let text = try String(contentsOf: url, encoding: .utf8)
         var out: [(word: String, count: Double, hint: String?)] = []
         for line in text.split(separator: "\n") {
@@ -33,9 +31,8 @@ public enum Lexicon {
         return out
     }
 
-    /// 读“词1 词2<TAB>次数”格式的二元组表；App 包里是打包时生成的紧凑格式（PackedBigrams），结果一样。
+    /// 读“词1 词2<TAB>次数”格式的二元组表。
     public static func loadBigrams(from url: URL) throws -> [(String, String, Double)] {
-        if url.pathExtension == "bin" { return try PackedBigrams.unpack(Data(contentsOf: url)) }
         let text = try String(contentsOf: url, encoding: .utf8)
         var out: [(String, String, Double)] = []
         for line in text.split(separator: "\n") {
@@ -48,55 +45,77 @@ public enum Lexicon {
         return out
     }
 
-    /// 先读包内的 .bin，再试包内的 .txt。开发时直接运行可执行文件，也可以读源码仓库的 .txt。
-    public static func loadEntries(named name: String) throws -> [(word: String, count: Double, hint: String?)] {
-        try loadEntries(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
+    /// 打包用的严格读法：上面两个读文本时会跳过、或当成正常数读进来的行（列数不对、次数是 nan、inf、0、负数，
+    /// 重复的词对），在这里直接报错。打包后的核对用的是同一份读出来的数据，发现不了这些。
+    package static func strictEntries(_ text: String) throws -> [(word: String, count: Double, hint: String?)] {
+        let rows = try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\t")
+            guard (2...3).contains(parts.count), let count = strictCount(parts[1]) else { throw PackedFailure.badLine(String(line)) }
+            return (word: String(parts[0]), count: count, hint: parts.count > 2 ? String(parts[2]) : nil)
+        }
+        guard !rows.isEmpty, rows.reduce(0, { $0 + $1.count }).isFinite else { throw PackedFailure.badLine("没有词，或次数的总和太大") }
+        return rows
     }
 
-    package static func loadEntries(named name: String, resourceDirectory: URL?, sourceDirectory: URL?)
-        throws -> [(word: String, count: Double, hint: String?)] {
-        try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory, using: loadEntries(from:))
+    package static func strictBigrams(_ text: String) throws -> [(String, String, Double)] {
+        var seen = Set<[Substring]>()
+        return try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\t")
+            let words = parts.first?.split(separator: " ") ?? []
+            guard parts.count == 2, words.count == 2, let count = strictCount(parts[1]), seen.insert(words).inserted else {
+                throw PackedFailure.badLine(String(line))
+            }
+            return (String(words[0]), String(words[1]), count)
+        }
     }
 
-    public static func loadBigrams(named name: String) throws -> [(String, String, Double)] {
-        try loadBigrams(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
+    /// 只收大于 0 的有限十进制数。Double 还认 nan、inf 和十六进制。
+    private static func strictCount(_ s: Substring) -> Double? {
+        guard s.utf8.allSatisfy({ (48...57).contains($0) || ".eE+-".utf8.contains($0) }),
+              let count = Double(s), count > 0, count.isFinite else { return nil }
+        return count
     }
 
-    package static func loadBigrams(named name: String, resourceDirectory: URL?, sourceDirectory: URL?)
-        throws -> [(String, String, Double)] {
-        try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory, using: loadBigrams(from:))
+    /// 建解码器（不带二元组）。先映射包内的 .bin，坏了或没有时依次试包内和源码仓库的 .txt（开发时直接运行可执行文件）。
+    public static func loadDecoder(named name: String) throws -> PathDecoder {
+        try loadDecoder(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
     }
 
-    /// 把二元组装进解码器。紧凑格式（.bin）边读边装，不生成临时的元组数组；文本照旧读成数组再装。
-    /// 找来源、坏了换下一个、空文件算坏，都和 loadBigrams 一样。
+    package static func loadDecoder(named name: String, resourceDirectory: URL?, sourceDirectory: URL?) throws -> PathDecoder {
+        let joiner = name == "words-en" ? " " : ""
+        return try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) { url in
+            let d = url.pathExtension == "bin"
+                ? try PathDecoder(image: FlatImage(contentsOf: url, kind: .lexicon), joiner: joiner)
+                : PathDecoder(entries: try loadEntries(from: url), joiner: joiner)
+            return d.unitCount > 0 ? d : nil
+        }
+    }
+
+    /// 把二元组装进解码器。找来源、坏了换下一个、空文件算坏，都和 loadDecoder 一样；
+    /// .bin 只认打包时的那份词表，对不上算坏。
     public static func installBigrams(named name: String, into decoder: PathDecoder) throws {
         try installBigrams(named: name, into: decoder, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)
     }
 
     package static func installBigrams(named name: String, into decoder: PathDecoder, resourceDirectory: URL?, sourceDirectory: URL?) throws {
-        _ = try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) { url -> [Int] in
-            if url.pathExtension == "bin" {
-                let n = try decoder.setPackedBigrams(Data(contentsOf: url))
-                return n > 0 ? [n] : []
-            }
+        try loadResource(name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) { url -> Void? in
+            if url.pathExtension == "bin" { return try decoder.setBigrams(image: FlatImage(contentsOf: url, kind: .bigrams)) }
             let rows = try loadBigrams(from: url)
-            guard !rows.isEmpty else { return [] }
-            decoder.setBigrams(rows)
-            return [rows.count]
+            return rows.isEmpty ? nil : decoder.setBigrams(rows)
         }
     }
 
+    /// load 返回 nil 表示读到了但没有内容，和坏了一样换下一个。
     private static func loadResource<T>(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?,
-                                        using load: (URL) throws -> [T]) throws -> [T] {
+                                        using load: (URL) throws -> T?) throws -> T {
         let urls = [resourceDirectory?.appendingPathComponent("\(name).bin"),
                     resourceDirectory?.appendingPathComponent("\(name).txt"),
                     sourceDirectory?.appendingPathComponent("\(name).txt")].compactMap { $0 }
         var failure: Error?
         for url in urls where FileManager.default.fileExists(atPath: url.path) {
             do {
-                let rows = try load(url)
-                guard !rows.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-                return rows
+                guard let loaded = try load(url) else { throw CocoaError(.fileReadCorruptFile) }
+                return loaded
             } catch {
                 failure = error
             }

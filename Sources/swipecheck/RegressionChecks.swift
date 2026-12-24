@@ -2,58 +2,64 @@ import Foundation
 import SwipeCore
 
 func checkPackedData(_ only: String? = nil) {
-    let bigrams = Data("SBBG\u{2}".utf8)
-    // 三个词 a、b、c。每个词的前缀长度为 0，其余部分长 1 字节。
-    let vocabulary = bigrams + Data([3, 0, 1, 97, 0, 1, 98, 0, 1, 99])
-    let maxDelta = Data(Array(repeating: UInt8(0xff), count: 8) + [0x7f])
-    let almostMaxDelta = Data([0xfe]) + maxDelta.dropFirst()
-    func group(_ bytes: [UInt8], delta: Data = Data()) -> Data {
-        var data = vocabulary + Data(bytes) + delta
-        PackedChecksum.append(to: &data)
-        return data
+    // 词 a、b、ab：前缀树 4 个节点；二元组 a b、a ab。
+    let decoder = PathDecoder(entries: [("a", 4, "甲"), ("b", 2, nil), ("ab", 1, "乙")], joiner: " ")
+    decoder.setBigrams([("a", "b", 2), ("a", "ab", 1)])
+    let lexicon = decoder.lexiconImage.data, bigrams = decoder.bigramImage!.data
+    func load(_ kind: FlatImage.Kind, _ data: Data) throws {
+        let image = try FlatImage(data as NSData, kind: kind)
+        if kind == .lexicon { _ = try PathDecoder(image: image, joiner: " ") } else { try decoder.setBigrams(image: image) }
     }
-    let valid = group([1, 0, 1, 1, 1, 64])
-    var invalidWord = valid
-    invalidWord[vocabulary.count - 1] = 0xff // 最后一个词依然排在 b 后面。
-    let samples: [(String, Data)] = [
-        ("previous-max", group([1], delta: maxDelta)),
-        ("previous-sum", group([2, 1, 1, 0], delta: almostMaxDelta)),
-        ("next-max", group([1, 0, 1], delta: maxDelta)),
-        ("next-sum", group([1, 0, 2, 1], delta: almostMaxDelta)),
-        ("truncated", Data(valid.dropLast())),
-        ("bad-header", Data([0]) + valid.dropFirst()),
-        ("empty-group", group([1, 0, 0])),
-        ("invalid-utf8", invalidWord),
-    ]
     var exercised = false
-    func rejects(_ name: String, _ work: () throws -> Void) {
+    func rejects(_ name: String, _ kind: FlatImage.Kind, _ data: Data) {
         guard only == nil || only == name else { return }
         exercised = true
         do {
-            try work()
-            check(false, "紧凑格式应拒绝 \(name)")
+            try load(kind, data)
+            check(false, "打包格式应拒绝 \(name)")
         } catch is PackedFailure {
-            check(true, "紧凑格式拒绝 \(name)")
+            check(true, "打包格式拒绝 \(name)")
         } catch {
-            check(false, "紧凑格式拒绝 \(name)，但返回了意外错误 \(error)")
+            check(false, "打包格式拒绝 \(name)，但返回了意外错误 \(error)")
         }
     }
-    for (name, bytes) in samples {
-        rejects(name) { _ = try PackedBigrams.unpack(bytes) }
+    /// 改第 section 个数组的第 index 个 32 位数，再补上正确的 CRC：只能靠核对内容发现。
+    func patch(_ data: Data, _ section: Int, _ index: Int, _ value: Int32) -> Data {
+        var d = data
+        let at = Int(d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24 + section * 8, as: UInt32.self) }) + index * 4
+        withUnsafeBytes(of: value.littleEndian) { d.replaceSubrange(at..<(at + 4), with: $0) }
+        return resealed(d)
     }
-    rejects("duplicate-whitespace") {
-        _ = try PackedBigrams.pack(text: "a b\t1\na  b\t2\n")
+    if only == nil {
+        let intact = (try? load(.lexicon, patch(lexicon, 0, 0, 0b11))) != nil && (try? load(.bigrams, patch(bigrams, 1, 0, 1))) != nil
+        check(intact, "打包格式接受完好的数据（改写成原值、重算 CRC）")
     }
-    rejects("exponent-underflow") {
-        _ = try PackedLexicon.pack(text: "a\t1.1e\(Int.min)\n")
-    }
-    rejects("exponent-overflow") {
-        _ = try PackedLexicon.pack(text: "a\t10e\(Int.max)\n")
-    }
-    rejects("exponent-min") {
-        _ = try PackedLexicon.pack(text: "a\t1e\(Int.min)\n")
-    }
-    if !exercised { check(false, "没有这一项紧凑格式检查") }
+    rejects("truncated", .lexicon, Data(lexicon.dropLast()))
+    rejects("bad-header", .lexicon, Data([0]) + lexicon.dropFirst())
+    rejects("wrong-kind", .bigrams, lexicon)
+    rejects("mask-letter", .lexicon, patch(lexicon, 0, 0, 0b11 | 1 << 26))
+    rejects("child-base", .lexicon, patch(lexicon, 1, 1, 9))
+    rejects("child-range", .lexicon, patch(lexicon, 2, 0, 4))
+    rejects("child-root", .lexicon, patch(lexicon, 2, 0, 0))
+    rejects("unit-range", .lexicon, patch(lexicon, 3, 1, 3))
+    rejects("text-offset", .lexicon, patch(lexicon, 7, 1, 99))
+    rejects("text-end", .lexicon, patch(lexicon, 7, 3, 3))
+    rejects("hint-offset", .lexicon, patch(lexicon, 9, 1, -1))
+    rejects("section-range", .lexicon, { var d = lexicon; d[28 + 6 * 8 + 1] = 0xff; return resealed(d) }())
+    rejects("bigram-offset", .bigrams, patch(bigrams, 0, 1, 3))
+    rejects("bigram-target", .bigrams, patch(bigrams, 1, 1, 3))
+    rejects("follower-target", .bigrams, patch(bigrams, 4, 0, -1))
+    let other = PathDecoder(entries: [("a", 4, "甲"), ("b", 3, nil), ("ab", 1, "乙")], joiner: " ")
+    other.setBigrams([("a", "b", 2)])
+    rejects("other-lexicon", .bigrams, other.bigramImage!.data)
+    if !exercised { check(false, "没有这一项打包格式检查") }
+}
+
+private func resealed(_ data: Data) -> Data {
+    var d = data
+    let crc = d.withUnsafeBytes { PackedChecksum.checksum(UnsafeRawBufferPointer(rebasing: $0[12...])) }
+    withUnsafeBytes(of: crc.littleEndian) { d.replaceSubrange(8..<12, with: $0) }
+    return d
 }
 
 func checkPersonalFocus() throws {
@@ -192,28 +198,26 @@ func checkResourceFallback() throws {
     defer { try? FileManager.default.removeItem(at: folder) }
     let source = folder.appendingPathComponent("source", isDirectory: true)
     try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-    let text = source.appendingPathComponent("fixture.txt")
-    try Data("nihao\t10\t你好\n".utf8).write(to: text)
-    let fallback = try? Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
-    check(fallback?.count == 1 && fallback?.first?.word == "nihao" && fallback?.first?.hint == "你好",
+    func load() throws -> [(text: String, hint: String?, cost: Double)] {
+        let d = try Lexicon.loadDecoder(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
+        return (0..<d.unitCount).map(d.unit(at:))
+    }
+    try Data("nihao\t10\t你好\n".utf8).write(to: source.appendingPathComponent("fixture.txt"))
+    let fallback = try? load()
+    check(fallback?.count == 1 && fallback?.first?.text == "nihao" && fallback?.first?.hint == "你好",
           "损坏的 bin 回退到文本词表，保留拼音提示")
-    let bundledText = folder.appendingPathComponent("fixture.txt")
-    try Data("bundled\t10\n".utf8).write(to: bundledText)
-    let bundled = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
-    check(bundled.first?.word == "bundled", "包内 txt 优先于源码仓库的 txt")
-    let fixture = "ab\t5.99701e+06\nnihao\t174.415\t你好\n"
-    let valid = try PackedLexicon.pack(text: fixture)
+    try Data("bundled\t10\n".utf8).write(to: folder.appendingPathComponent("fixture.txt"))
+    check(try load().map(\.text) == ["bundled"], "包内 txt 优先于源码仓库的 txt")
+    let rows: [(word: String, count: Double, hint: String?)] = [("ab", 5.99701e+06, nil), ("nihao", 174.415, "你好")]
+    let valid = PathDecoder(entries: rows, joiner: "").lexiconImage.data
     try valid.write(to: bad)
-    let packed = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
-    check(packed.map(\.word) == ["ab", "nihao"], "完好的包内 bin 优先于 txt")
-    let fixtureURL = folder.appendingPathComponent("expected.txt")
-    try Data(fixture.utf8).write(to: fixtureURL)
-    check(try lexiconMismatch(packed, Lexicon.loadEntries(from: fixtureURL)) == 0, "完好的 bin 和文本逐条一致")
+    check(try load().map(\.text) == ["ab", "nihao"], "完好的包内 bin 优先于 txt")
+    check(try lexiconMismatch(Lexicon.loadDecoder(named: "fixture", resourceDirectory: folder, sourceDirectory: source), rows) == 0,
+          "完好的 bin 和文本逐条一致")
 
     func fallsBack(_ data: Data) throws -> Bool {
         try data.write(to: bad)
-        let rows = try Lexicon.loadEntries(named: "fixture", resourceDirectory: folder, sourceDirectory: source)
-        return lexiconMismatch(rows, bundled) == 0
+        return try load().map(\.text) == ["bundled"]
     }
     var missed: [Int] = []
     for i in valid.indices {
@@ -222,32 +226,40 @@ func checkResourceFallback() throws {
         if try !fallsBack(mutated) { missed.append(i) }
     }
     check(missed.isEmpty, "逐个字节改坏 bin 都回退到包内 txt，漏过的字节位置：\(missed)")
-    var invalidUTF8 = valid
-    if let word = valid.range(of: Data("ab".utf8)) {
-        invalidUTF8[word.lowerBound] = 0xff
-        check(try fallsBack(invalidUTF8), "bin 的词含非法 UTF-8 时回退到包内 txt")
-    } else {
-        check(false, "在 bin 测试数据里找不到 ab")
-    }
     check(try fallsBack(Data(valid.dropLast())), "截断的 bin 回退到包内 txt")
-    var oldVersion = Data(valid.dropLast(4))
-    oldVersion[4] = 1
+    var oldVersion = valid
+    oldVersion[4] = 2
     check(try fallsBack(oldVersion), "旧版 bin 回退到包内 txt")
+    check(try fallsBack(PathDecoder(entries: [], joiner: "").lexiconImage.data), "没有词的 bin 回退到包内 txt")
+
+    // 更新 App 时整包替换：正在用的映射跟着旧文件走，新内容、删除都不影响已加载的解码器。
+    let words: [(String, Double, String?)] = (0..<4000).map { i in
+        let letters: [UInt8] = [i / 676, i / 26 % 26, i % 26].map { UInt8(97 + $0) }
+        return (String(decoding: letters, as: UTF8.self), 1, nil)
+    }
+    try PathDecoder(entries: words, joiner: "").lexiconImage.data.write(to: bad)
+    let running = try Lexicon.loadDecoder(named: "fixture", resourceDirectory: folder, sourceDirectory: nil)
+    let staged = folder.appendingPathComponent("staged.bin")
+    try Data(repeating: 0, count: 100).write(to: staged)
+    try FileManager.default.removeItem(at: bad)
+    try FileManager.default.moveItem(at: staged, to: bad)
+    check((0..<running.unitCount).allSatisfy { running.unit(at: $0).text == words[$0].0 }, "bin 被整个替换后，已加载的解码器照常可用")
 }
 
 func checkPackagedResources() throws {
     let bin = try temporaryFixture("words-en", "", extension: "bin")
     let folder = bin.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let words = try PackedLexicon.pack(text: "ab\t10\nhello\t5\n")
-    let pinyin = try PackedLexicon.pack(text: "nihao\t10\t你好\n")
-    let bigrams = try PackedBigrams.pack(text: "ab hello\t10\n")
-    for (name, valid) in [("words-en", words), ("pinyin-zh", pinyin), ("bigrams-en", bigrams)] {
+    let en = PathDecoder(entries: [("ab", 10, nil), ("hello", 5, nil)], joiner: " ")
+    en.setBigrams([("ab", "hello", 10)])
+    let zh = PathDecoder(entries: [("nihao", 10, "你好")], joiner: "")
+    for (name, valid) in [("words-en", en.lexiconImage.data), ("pinyin-zh", zh.lexiconImage.data), ("bigrams-en", en.bigramImage!.data)] {
         func readCount() throws -> Int {
             if name == "bigrams-en" {
-                return try Lexicon.loadBigrams(named: name, resourceDirectory: folder, sourceDirectory: nil).count
+                try Lexicon.installBigrams(named: name, into: en, resourceDirectory: folder, sourceDirectory: nil)
+                return en.bigramCount
             }
-            return try Lexicon.loadEntries(named: name, resourceDirectory: folder, sourceDirectory: nil).count
+            return try Lexicon.loadDecoder(named: name, resourceDirectory: folder, sourceDirectory: nil).unitCount
         }
         let file = folder.appendingPathComponent("\(name).bin")
         try valid.write(to: file)
@@ -255,9 +267,8 @@ func checkPackagedResources() throws {
 
         var badCRC = valid
         badCRC[badCRC.count - 1] ^= 0xff
-        var oldVersion = Data(valid.dropLast(4))
-        oldVersion[4] = 1
-        PackedChecksum.append(to: &oldVersion)
+        var oldVersion = valid
+        oldVersion[4] = 2
         for (reason, bytes) in [("CRC 不匹配", badCRC), ("截断", Data(valid.prefix(valid.count / 2))),
                                 ("空文件", Data()), ("旧版", oldVersion)] {
             try bytes.write(to: file)
@@ -273,7 +284,7 @@ func checkPackagedResources() throws {
         }
     }
     do {
-        _ = try Lexicon.loadEntries(named: "absent", resourceDirectory: folder, sourceDirectory: nil)
+        _ = try Lexicon.loadDecoder(named: "absent", resourceDirectory: folder, sourceDirectory: nil)
         check(false, "缺失的资源应报告缺失")
     } catch Lexicon.ResourceError.missing(let name) {
         check(name == "absent", "缺失的资源报告缺失")
@@ -296,7 +307,7 @@ func checkLexiconStartupNotices() {
     }
 }
 
-/// App 启动用的 Lexicon.installBigrams：紧凑格式边读边装进解码器，坏了换包内文本，只有坏文件时报错且不动已装的二元组。
+/// App 启动用的 Lexicon.installBigrams：映射包内 bin，坏了换包内文本，只有坏文件时报错且不动已装的二元组。
 func checkInstallBigrams() throws {
     let bin = try temporaryFixture("bigrams-en", "", extension: "bin")
     let folder = bin.deletingLastPathComponent()
@@ -304,9 +315,12 @@ func checkInstallBigrams() throws {
     func decoder() -> PathDecoder {
         PathDecoder(entries: [("ab", 100, nil), ("hello", 50, nil), ("world", 40, nil)], joiner: " ")
     }
-    let valid = try PackedBigrams.pack(text: "ab hello\t10\n")
-    try valid.write(to: bin)
     let d = decoder()
+    d.setBigrams([("ab", "hello", 10)])
+    let valid = d.bigramImage!.data
+    d.setBigrams([])
+    check(d.nextWords(after: "ab").isEmpty, "清空二元组后没有推荐")
+    try valid.write(to: bin)
     try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil)
     check(d.nextWords(after: "ab") == ["hello"], "installBigrams 读包内 bin")
 
@@ -333,4 +347,94 @@ private func temporaryFixture(_ name: String, _ text: String, extension ext: Str
     let url = folder.appendingPathComponent(name).appendingPathExtension(ext)
     try Data(text.utf8).write(to: url)
     return url
+}
+
+/// 打包时不合法的源文本要报错，不能照样打出一份“核对通过”的包，也不能动原来的文件。
+func checkStrictPacking() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func rejects(_ file: String, _ text: String) throws -> Bool {
+        let src = folder.appendingPathComponent(file)
+        try Data(text.utf8).write(to: src)
+        do { _ = try pack(src, to: folder.appendingPathComponent("out.bin")); return false } catch is PackedFailure { return true }
+    }
+    for (name, row) in [("nan", "world\tnan"), ("inf", "world\tinf"), ("负数", "world\t-1"), ("0", "world\t0"), ("十六进制", "world\t0x10"),
+                        ("不是数", "world\toops"), ("多一列", "world\t4\thint\textra"), ("少一列", "world"),
+                        ("指数下溢", "world\t1.1e\(Int.min)"), ("指数上溢", "world\t10e\(Int.max)")] {
+        check(try rejects("words-en.txt", "hello\t5\n\(row)\n"), "打包词表拒绝次数或列数不对的行：\(name)")
+    }
+    check(try rejects("words-en.txt", "a\t1e308\nb\t1e308\n"), "打包词表拒绝总和溢出的次数")
+    check(try !rejects("words-en.txt", "ab\t5.99701e+06\nhello\t174.415\n"), "打包词表接受正常的行")
+    for (name, text) in [("重复的词对", "ab hello\t1\nab  hello\t2\n"), ("次数是 nan", "ab hello\tnan\n"), ("三个词", "ab hello ab\t1\n"), ("多一列", "ab hello\t1\tx\n")] {
+        check(try rejects("bigrams-en.txt", text), "打包二元组拒绝：\(name)")
+    }
+    check(try !rejects("bigrams-en.txt", "ab hello\t1\nhello ab\t2\n"), "打包二元组接受正常的行")
+
+    // 整条 --pack 命令：失败时原来的文件不变，也不留临时文件；成功时替换。
+    let src = folder.appendingPathComponent("words-en.txt"), dst = folder.appendingPathComponent("words-en.bin")
+    func run(_ text: String) throws -> Int32 {
+        try Data(text.utf8).write(to: src)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        p.arguments = ["--pack", src.path, dst.path]
+        p.standardError = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+    let original = Data("原来的文件".utf8)
+    try original.write(to: dst)
+    check(try run("hello\t5\nworld\toops\n") != 0 && Data(contentsOf: dst) == original, "--pack 失败时不动原来的文件")
+    check(try run("hello\t5\nworld\t4\n") == 0 && Data(contentsOf: dst) != original, "--pack 成功时替换原来的文件")
+    check(try FileManager.default.contentsOfDirectory(atPath: folder.path).allSatisfy { !$0.hasPrefix(".") }, "--pack 不留临时文件")
+}
+
+/// 独立中文的表：打包后和 JSON 一样，缺哪份、坏哪份就只停用对应的功能。
+func checkPackedChinese() throws {
+    let source = Lexicon.sourceDirectory.appendingPathComponent("Chinese")
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var packed: [String: Data] = [:]
+    for name in PackedChinese.names {
+        let json = source.appendingPathComponent("\(name).json")
+        let data = try PackedChinese.pack(json: json)
+        check(try PackedChinese.mismatch(data, json: json) == 0, "中文表 \(name) 打包后和 JSON 一样")
+        packed[name] = data
+        try data.write(to: folder.appendingPathComponent("\(name).bin"))
+    }
+    // 可选的本地统计：借 t2ranking 的内容代替，不依赖仓库外的文件。
+    packed["qbqtc"] = packed["t2ranking"]
+    func works() -> (direct: Bool, system: Bool, qq: Bool) {
+        let direct = try? DirectChinese(directory: folder)
+        let system = try? ChinesePrediction.load(directory: folder)
+        return (direct != nil, system?.predict("周末").first == "综艺", direct?.hasQQ == true)
+    }
+    check(works() == (true, true, false), "只有 .bin、没有 QQ 表时独立中文和联想可用")
+    try packed["qbqtc"]!.write(to: folder.appendingPathComponent("qbqtc.bin"))
+    check(works() == (true, true, true), "有 QQ 表时一并读入")
+    for (name, valid) in packed.sorted(by: { $0.key < $1.key }) {
+        let file = folder.appendingPathComponent("\(name).bin")
+        let expected = name == "qbqtc" ? (true, true, false) : (false, !["phrases", "t2ranking"].contains(name), false)
+        var badCRC = valid
+        badCRC[valid.count / 2] ^= 0xff
+        var oldVersion = Data(valid.dropLast(4))
+        oldVersion[4] = 0
+        PackedChecksum.append(to: &oldVersion)
+        // CRC 正确，但条数比内容多。
+        var badCount = Data(valid.prefix(5)) + Data(repeating: 0xff, count: 8) + Data([0x7f]) + valid.dropFirst(5).dropLast(4)
+        PackedChecksum.append(to: &badCount)
+        var cut = Data(valid.prefix(valid.count / 2))
+        PackedChecksum.append(to: &cut)
+        for (reason, bytes) in [("CRC 不匹配", badCRC), ("截断", Data(valid.prefix(valid.count / 2))), ("空文件", Data()),
+                                ("版本不对", oldVersion), ("条数过大", badCount), ("内容不全", cut), ("缺失", nil)] as [(String, Data?)] {
+            if let bytes { try bytes.write(to: file) } else { try FileManager.default.removeItem(at: file) }
+            var now = works()
+            if name != "qbqtc" { now.qq = false }
+            check(now == expected, "中文表 \(name) \(reason) 时只停用依赖它的功能")
+        }
+        try valid.write(to: file)
+    }
 }

@@ -14,28 +14,45 @@ func verifyAppResources(app: URL, source: URL) throws -> Bool {
         print("App 资源目录应包含三份 .bin，不能包含 .txt：\(resources.path)")
         return false
     }
-    for name in names {
-        let text = source.appendingPathComponent("\(name).txt")
-        let mismatch: Int
-        let count: Int
-        if name == "bigrams-en" {
-            let packed = try Lexicon.loadBigrams(named: name, resourceDirectory: resources, sourceDirectory: nil)
-            mismatch = try bigramMismatch(packed, Lexicon.loadBigrams(from: text))
-            count = packed.count
-        } else {
-            let packed = try Lexicon.loadEntries(named: name, resourceDirectory: resources, sourceDirectory: nil)
-            mismatch = try lexiconMismatch(packed, Lexicon.loadEntries(from: text))
-            count = packed.count
-        }
-        guard mismatch == 0 else {
-            print("\(name).bin 和源文本不一致：\(mismatch) 处")
+    // 从 App 的资源目录按启动时的路径加载，和用源文本现建的比：逐条核对内容，再比整份数据的字节。
+    func load(_ name: String, _ resources: URL?, _ source: URL?) throws -> PathDecoder {
+        try Lexicon.loadDecoder(named: name, resourceDirectory: resources, sourceDirectory: source)
+    }
+    let words = try Lexicon.loadEntries(from: source.appendingPathComponent("words-en.txt"))
+    for name in ["words-en", "pinyin-zh"] {
+        let packed = try load(name, resources, nil), built = try load(name, nil, source)
+        let rows = name == "words-en" ? words : try Lexicon.loadEntries(from: source.appendingPathComponent("\(name).txt"))
+        guard lexiconMismatch(packed, rows) == 0, packed.lexiconImage.data == built.lexiconImage.data else {
+            print("\(name).bin 和源文本不一致")
             return false
         }
-        print("\(name).bin：\(count) 条与源文本一致")
+        print("\(name).bin：\(rows.count) 条与源文本一致")
+        guard name == "words-en" else { continue }
+        let bigrams = try Lexicon.loadBigrams(from: source.appendingPathComponent("bigrams-en.txt"))
+        try Lexicon.installBigrams(named: "bigrams-en", into: packed, resourceDirectory: resources, sourceDirectory: nil)
+        built.setBigrams(bigrams)
+        guard bigramMismatch(packed, bigrams, words) == 0, packed.bigramImage?.data == built.bigramImage?.data else {
+            print("bigrams-en.bin 和源文本不一致")
+            return false
+        }
+        print("bigrams-en.bin：\(bigrams.count) 条与源文本一致")
     }
     let dir = resources.appendingPathComponent("Chinese")
+    guard try !FileManager.default.contentsOfDirectory(atPath: dir.path).contains(where: { $0.hasSuffix(".json") }) else {
+        print("App 的独立中文资源应为 .bin，不能包含 .json：\(dir.path)")
+        return false
+    }
+    for name in PackedChinese.names {
+        let mismatch = try PackedChinese.mismatch(Data(contentsOf: dir.appendingPathComponent("\(name).bin")),
+                                                  json: source.appendingPathComponent("Chinese/\(name).json"))
+        guard mismatch == 0 else {
+            print("Chinese/\(name).bin 和源文件不一致：\(mismatch) 处")
+            return false
+        }
+    }
+    print("独立中文五份表与源文件一致")
     let chinese = try DirectChinese(directory: dir)
-    let hasQQ = FileManager.default.fileExists(atPath: dir.appendingPathComponent("qbqtc.json").path)
+    let hasQQ = FileManager.default.fileExists(atPath: dir.appendingPathComponent("qbqtc.bin").path)
     guard chinese.hasQQ == hasQQ, chinese.prediction.predict("周末").contains("综艺"),
           chinese.prediction.predict("周末综艺").contains("推荐") else {
         print("独立中文资源不可用")

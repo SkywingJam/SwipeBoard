@@ -3,8 +3,6 @@ import Foundation
 /// Only created when independent Chinese is enabled. PathDecoder still recognizes the strokes.
 package final class DirectChinese {
     private let dictionary: ChineseTable
-    // 只给末尾未拼完的音节和双字简拼补全。完整拼音仍走原词表。
-    private var completions: ChineseTable = [:]
     private let extras: [String: [String]]
     private var topics: [String: Int] = [:]
     private var links = Set<String>()
@@ -12,17 +10,17 @@ package final class DirectChinese {
     package let hasQQ: Bool
 
     package init(directory: URL, includeQQ: Bool = true) throws {
-        func read<T: Decodable>(_ file: String) throws -> T {
-            let url = directory.appendingPathComponent(file + ".json")
-            return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+        dictionary = try ChineseTable.load("rime", from: directory)
+        var extras: [String: [String]] = [:]
+        for row in try ChineseLists.load("extras", from: directory) {
+            guard let py = row.first else { throw PackedFailure.corrupt }
+            extras[py] = Array(row.dropFirst())
         }
-        dictionary = try read("rime")
-        extras = try read("extras")
-        let search: [[String]] = try read("search")
+        self.extras = extras
+        let search = try ChineseLists.load("search", from: directory)
         guard !dictionary.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         prediction = try ChinesePrediction.load(directory: directory, includeQQ: includeQQ)
         hasQQ = prediction.hasQQ
-        indexShortForms()
         for query in search {
             for word in query { topics[word, default: 0] += 1 }
             for (a, b) in zip(query, query.dropFirst()) { links.insert(a + " " + b) }
@@ -39,41 +37,6 @@ package final class DirectChinese {
         return root.appendingPathComponent("Chinese")
     }
 
-    private func indexShortForms() {
-        var syllables = Set<String>()
-        for (py, entries) in dictionary {
-            let single = entries.filter { $0.word.count == 1 }
-            guard !single.isEmpty else { continue }
-            syllables.insert(py)
-            for length in 1..<py.count {
-                completions[String(py.prefix(length)), default: []] += single.prefix(8)
-            }
-        }
-        // 从词的实际读音分音节，不把所有声母的候选逐一做笛卡尔积。
-        for (py, entries) in dictionary where py.count >= 3 {
-            guard entries.contains(where: { $0.word.count == 2 }) else { continue }
-            for split in 1...min(6, py.count - 1) {
-                let a = String(py.prefix(split)), b = String(py.dropFirst(split))
-                guard syllables.contains(a), syllables.contains(b),
-                      let left = dictionary[a], let right = dictionary[b] else { continue }
-                let key = String(a.prefix(1)) + String(b.prefix(1))
-                for entry in entries where entry.word.count == 2 {
-                    if left.contains(where: { $0.word == entry.word.prefix(1) }) &&
-                       right.contains(where: { $0.word == entry.word.suffix(1) }) {
-                        completions[key, default: []].append(entry)
-                    }
-                }
-            }
-        }
-        for key in completions.keys {
-            var seen = Set<String>()
-            let sorted = completions[key]!.sorted { a, b in
-                a.count == b.count ? a.word < b.word : a.count > b.count
-            }
-            completions[key] = Array(sorted.filter { seen.insert($0.word).inserted }.prefix(24))
-        }
-    }
-
     private struct Choice {
         let text: String
         let tail: String
@@ -81,14 +44,14 @@ package final class DirectChinese {
     }
 
     private func choices(_ py: String, hint: String? = nil) -> [Choice] {
-        let entries = dictionary[py] ?? []
+        let entries = dictionary.entries(py, limit: 36) ?? []
         let peak = Double(entries.first?.count ?? 0)
         var result: [Choice] = []
         func append(_ word: String, _ prior: Double) {
             let bonus = min(2.7, log1p(Double(topics[word] ?? 0)) * 1.08)
             result.append(Choice(text: word, tail: word, cost: prior - 0.88 * bonus))
         }
-        for (i, entry) in entries.prefix(36).enumerated() {
+        for (i, entry) in entries.enumerated() {
             append(entry.word, log((peak + 40) / (Double(entry.count) + 40)) * 0.32 + 0.24 * Double(i))
         }
         for word in (hint?.split(separator: "/").map(String.init) ?? []) + (extras[py] ?? []) {
@@ -131,7 +94,7 @@ package final class DirectChinese {
                 let part = String(letters[start..<end])
                 var words = choices(part)
                 let short = part == "m" || part == "n"
-                if end == letters.count, words.isEmpty || short, let matches = completions[part] {
+                if end == letters.count, words.isEmpty || short, let matches = dictionary.completions(part) {
                     let peak = Double(matches.first?.count ?? 0)
                     let partial = matches.enumerated().map { i, item in
                         let particle = (start > 0 || afterWord) && part.count == 1 &&
@@ -162,7 +125,7 @@ package final class DirectChinese {
             } else {
                 for (rank, path) in stroke.paths.enumerated() {
                     var group = choices(path.text, hint: path.hint)
-                    if path.units.count > 1 && dictionary[path.text] == nil {
+                    if path.units.count > 1 && !dictionary.contains(path.text) {
                         var parts = [Choice(text: "", tail: "", cost: 0)]
                         for unit in path.units { parts = best(join(parts, Array(choices(unit).prefix(4)))) }
                         group += parts
