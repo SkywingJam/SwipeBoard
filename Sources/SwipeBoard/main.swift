@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, let model = self.systemPrediction else { return }
             self.controller.showSystemPredictions(text, using: model)
         }
+        systemCandidates.onLost = { [weak self] in self?.controller.loseSystemCommit() }
         systemCandidates.onSettled = { [weak view] in view?.finishSystemBarUpdate() }
         view.onStartInput = { [weak self, weak view] in
             view?.holdSystemBar()
@@ -1198,12 +1199,14 @@ extension AppDelegate: NSMenuDelegate {
     @objc private func forgetChinesePhrase(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
         chineseMemory.forget(text)
+        controller.discardChinesePhrase()
         saveChineseMemory()
         controller.refreshChinesePredictions()
     }
 
     @objc private func forgetAllChinesePhrases() {
         chineseMemory.clear()
+        controller.discardChinesePhrase()
         saveChineseMemory()
         controller.refreshChinesePredictions()
     }
@@ -1241,7 +1244,11 @@ extension AppDelegate: NSMenuDelegate {
     /// 只存在本机（`~/Library/Application Support/SwipeBoard/learning/` 的 words.json 和 zh-phrases.json）。密码框里不学也不用。
     var wordLearning: Bool {
         get { UserDefaults.standard.object(forKey: "wordLearning") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "wordLearning"); controller.breakContext() }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "wordLearning")
+            controller.discardChinesePhrase()
+            controller.breakContext()
+        }
     }
     var learnedWordCount: Int { controller.learnedWordCount + chineseMemory.phrases.count }
 
@@ -1280,6 +1287,7 @@ extension AppDelegate: NSMenuDelegate {
     private func configureFocusSecure() {
         focusSecure.keyboardVisible = { [weak self] in self?.panel.isVisible ?? false }
         focusSecure.frontPID = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        focusSecure.onConfirmed = { [weak self] in self?.controller.refreshChinesePredictions() }
         focusSecure.onInvalidate = { [weak self] same in self?.controller.invalidateWordLearningContext(sameField: same) }
         focusSecure.query = { [learningQueue] pid, done in
             learningQueue.async {

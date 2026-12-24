@@ -28,6 +28,8 @@ final class FocusSecureTracker {
     var query: (pid_t, @escaping (Bool) -> Void) -> Void = { _, _ in }
     /// 每次作废都调用（撤下个人候选、作废在途的个人识别）。
     var onInvalidate: (_ sameField: Bool) -> Void = { _ in }
+    /// 刚确认不是密码框时调用（放回作废时撤下的句子联想）。
+    var onConfirmed: () -> Void = {}
     /// 什么时候要读。检查里换成“总是读”，当作以前的做法对照。
     var shouldRead: (Trigger, Bool) -> Bool = FocusSecureTracker.shouldRead(_:keyboardVisible:)
 
@@ -47,7 +49,7 @@ final class FocusSecureTracker {
         query(pid) { [weak self] secure in
             guard let self, mine == self.seq else { return }
             self.value = secure
-            if sameField && secure { self.onInvalidate(false) }
+            if !secure { self.onConfirmed() } else if sameField { self.onInvalidate(false) }
         }
     }
 }

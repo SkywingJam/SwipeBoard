@@ -480,6 +480,93 @@ extension AppLogicChecks {
             c.chineseMemory = nil; start(); system("dianying", "电影"); system("piaofang", "票房")
             check(count("电影票房") == 2, "关闭后不再记")
 
+            // 焦点重新判定期间撤下记住的句子，确认是普通输入框后放回，变成密码框就全撤。
+            c.chineseMemory = memory
+            memory.clear()
+            for _ in 0..<2 { memory.learn(["周末", "秘密", "测试"]) }
+            let focus = FocusSecureTracker()
+            focus.keyboardVisible = { true }
+            focus.frontPID = { 42 }
+            focus.selfPID = 1
+            focus.onInvalidate = { c.invalidateWordLearningContext(sameField: $0) }
+            focus.onConfirmed = { c.refreshChinesePredictions() }
+            var unsure = false
+            c.wordLearningIsSecure = { unsure ? nil : focus.value }
+            var answer: ((Bool) -> Void)?
+            focus.query = { _, done in answer = done }
+            for direct in [false, true] {
+                c.setDirectChinese(direct ? engine : nil)
+                start(); focus.refresh(.focusChange); answer?(false)
+                if direct { word("zhoumo", "周末") } else { system("zhoumo", "周末") }
+                check(c.predictions.first == "秘密测试", "普通输入框里提示记住的句子，独立中文 \(direct)")
+                let typed = sink.text
+                focus.refresh(.focusChange, sameField: true)
+                check(!c.predictions.contains("秘密测试") && c.predictions.first == "综艺", "焦点状态不明时撤下记住的句子，留着普通联想，独立中文 \(direct)")
+                answer?(false)
+                check(c.predictions.first == "秘密测试", "确认还是普通输入框后放回，独立中文 \(direct)")
+                unsure = true
+                c.pickPrediction(0)
+                check(sink.text == typed && c.predictions.first == "综艺", "点的那一刻状态不明，不上屏记住的句子，独立中文 \(direct)")
+                unsure = false
+                focus.refresh(.focusChange, sameField: true); answer?(true)
+                check(c.predictions.isEmpty, "变成密码框就全部撤下，独立中文 \(direct)")
+            }
+            secure = false
+            c.wordLearningIsSecure = { secure }
+            c.setDirectChinese(nil)
+            memory.clear()
+
+            for on in [true, false] {
+                memory.enabled = on
+                start(); system("zhoumo", "周末"); system("dianying", "电影"); sink.reset(); sink.insert("周末电影")
+                key(.backspace)
+                check(sink.text == "周末电", "系统拼音连选两个词后，退格只删一个字，记句子 \(on)")
+                start(); system("zhoumo", "周末"); sink.reset(); sink.insert("周末")
+                c.pickPrediction(c.predictions.firstIndex(of: "电影") ?? 99)
+                key(.backspace)
+                check(sink.text == "周末", "系统选字后点的联想，退格整个撤回，记句子 \(on)")
+                key(.backspace)
+                check(sink.text == "周", "再退格又是一个字，记句子 \(on)")
+            }
+            memory.enabled = true
+            memory.clear()
+
+            start(); system("zhoumo", "周末"); system("dianying", "电影"); c.discardChinesePhrase(); key(.enter)
+            check(memory.phrases.isEmpty, "忘掉句子后，打到一半的这句不会又被记住")
+            start(); system("zhoumo", "周末"); swipe("dianying"); c.discardChinesePhrase(); c.showSystemPredictions("电影", using: model); key(.enter)
+            check(memory.phrases.isEmpty, "忘掉时下一段还没选完，也不会记住")
+            c.setDirectChinese(engine)
+            word("zhoumo", "周末"); word("dianying", "电影"); c.setDirectChinese(nil)
+            check(memory.phrases.isEmpty, "切换中文模式时，没打完的半句不记")
+
+            start(); system("zhoumo", "周末"); swipe("zongyi"); c.loseSystemCommit(); system("tuijian", "推荐"); key(.enter)
+            check(memory.phrases.isEmpty, "中间一段没确认就接着打，前后不接成一句")
+            start(); swipe("zongyi"); c.loseSystemCommit(); system("tuijian", "推荐"); system("dianying", "电影"); key(.enter)
+            check(memory.phrases.isEmpty, "开头一段没确认，后面的不当成整句")
+            system("zhoumo", "周末"); system("dianying", "电影"); key(.enter)
+            check(count("周末电影") == 1, "回车以后重新开始记")
+            memory.clear()
+            for blind in [KeyAction.space, .char("2")] {
+                start(); swipe("zongyi")
+                key(blind)
+                system("tuijian", "推荐"); system("dianying", "电影"); key(.enter)
+                check(memory.phrases.isEmpty, "系统自己选字后，后面的不当成整句 \(blind)")
+            }
+            start(); system("zhoumo", "周末"); key(.space); system("tuijian", "推荐"); system("dianying", "电影"); key(.enter)
+            check(count("推荐电影") == 1 && memory.phrases.count == 1, "选完字后的空格当作分隔，后面重新开始记")
+            memory.clear()
+            let reader = SystemCandidates()
+            var lost = 0
+            reader.onLost = { lost += 1 }
+            reader.awaitForCheck(); reader.invalidateButtons(); reader.invalidateButtons()
+            check(lost == 1, "点选还没确认就被打断，只报一次")
+
+            start()
+            for _ in 0..<13 { system("wo", "我") }
+            system("zhoumo", "周末"); system("dianying", "电影"); key(.enter)
+            check(memory.phrases.isEmpty, "超过上限的长句，不把后半句当成整句")
+            for _ in 0..<2 { memory.learn(["电影", "票房"]) }
+
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("zh-memory-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: url) }
             memory.learn(["只打", "一次"])
@@ -491,8 +578,11 @@ extension AppLogicChecks {
             check(again.phrases.count == 1 && again.merge("电影", into: ["推荐"]) == ["票房", "推荐"], "重开后还记得")
             again.clear(); try again.save(to: url)
             check(!FileManager.default.fileExists(atPath: url.path), "全部忘掉后删除文件")
-            try Data("坏".utf8).write(to: url)
-            check((try? again.load(from: url)) == nil, "文件损坏时报错，不当成空的")
+            for bad in ["坏", #"{"version":1,"enabled":true,"phrases":[{"words":["电影","票房"],"count":2,"order":9223372036854775807}]}"#,
+                        #"{"version":1,"enabled":true,"phrases":[{"words":["abc","def"],"count":2,"order":1}]}"#] {
+                try Data(bad.utf8).write(to: url)
+                check((try? again.load(from: url)) == nil, "文件损坏时报错，不当成空的")
+            }
         } catch { check(false, "记住句子的检查失败 \(error)") }
     }
 }

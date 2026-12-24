@@ -34,12 +34,15 @@ package final class ChineseMemory {
 
     package init() {}
 
+    private static func valid(_ text: String) -> Bool {
+        (3...maxLength).contains(text.count) && text.unicodeScalars.allSatisfy { (0x4E00...0x9FFF).contains($0.value) }
+    }
+
     package func learn(_ words: [String]) {
         let text = words.joined()
         // 整句连划后一次选完只算一段，也要记。单段太短的多半只是一个词。
         guard enabled, words.count > 1 || text.count >= 4 else { return }
-        guard (3...Self.maxLength).contains(text.count),
-              text.unicodeScalars.allSatisfy({ (0x4E00...0x9FFF).contains($0.value) }) else { return }
+        guard Self.valid(text) else { return }
         clock += 1
         var p = phrases[text] ?? Phrase(words: words, count: 0, order: 0)
         // 一次点出的整段不该把以前分好的词并掉。
@@ -99,7 +102,7 @@ package final class ChineseMemory {
         guard data.count <= Self.maxBytes else { throw CocoaError(.fileReadCorruptFile) }
         let c = try JSONDecoder().decode(Contents.self, from: data)
         guard c.version == 1, c.phrases.count <= Self.maxPhrases,
-              c.phrases.allSatisfy({ (3...Self.maxLength).contains($0.text.count) && (1...Self.maxCount).contains($0.count) }) else {
+              c.phrases.allSatisfy({ Self.valid($0.text) && (2...Self.maxCount).contains($0.count) && (0..<Int.max / 2).contains($0.order) }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         enabled = c.enabled

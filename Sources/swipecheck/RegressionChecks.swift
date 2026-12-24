@@ -405,6 +405,14 @@ func checkPackedChinese() throws {
         packed[name] = data
         try data.write(to: folder.appendingPathComponent("\(name).bin"))
     }
+    let context = try JSONSerialization.jsonObject(with: Data(contentsOf: source.appendingPathComponent("context.json"))) as? [String: [[Any]]]
+    check(context?.isEmpty == false && context!.values.allSatisfy { row in
+        guard row.count > 1, row[0][0] as? String == "*", let total = row[0][1] as? Int else { return false }
+        let counts = row.dropFirst().compactMap { $0[1] as? Int }
+        return counts.count == row.count - 1 && counts.allSatisfy { $0 > 0 } && counts.reduce(0, +) <= total
+    }, "搭配表每行先是总次数，不小于各项之和")
+    let words = try JSONSerialization.jsonObject(with: Data(contentsOf: source.appendingPathComponent("words.json"))) as? [String: [Any]]
+    check(words?.isEmpty == false && words!.values.allSatisfy(\.isEmpty), "边界词表只有词")
     // 可选的本地统计：借 t2ranking 的内容代替，不依赖仓库外的文件。
     packed["qbqtc"] = packed["t2ranking"]
     func works() -> (direct: Bool, system: Bool, qq: Bool, context: Bool) {

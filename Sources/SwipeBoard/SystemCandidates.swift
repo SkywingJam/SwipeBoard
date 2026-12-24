@@ -22,6 +22,9 @@ final class SystemCandidates {
     // 只有经 AXPress 确认的标题才能进入联想。分段选词期间保留已选部分。
     private var selected: (focus: AXUIElement, text: String)?
     var onCommitted: ((String) -> Void)?
+    /// 点选了一段，还没确认上屏的是什么就被打断（接着打了下一段、换了输入框、没读到）。
+    var onLost: (() -> Void)?
+    private var awaiting = false
 
     private let queue = DispatchQueue(label: "SwipeBoard.SystemCandidates")
     private var generation = 0
@@ -55,9 +58,13 @@ final class SystemCandidates {
         onSettled?()
     }
 
+    /// 检查用：当作刚点选了一段。
+    func awaitForCheck() { awaiting = true }
+
     func invalidateButtons() {
         generation += 1
         selected = nil
+        if awaiting { awaiting = false; onLost?() }
         if current != nil {
             current = nil
             onChange?([])
@@ -72,7 +79,9 @@ final class SystemCandidates {
     func pick(_ index: Int, completion: @escaping (String) -> Void) {
         guard let snap = current, snap.buttons.indices.contains(index) else { return }
         let prefix = selected?.focus == snap.focus ? selected?.text ?? "" : ""
+        if !prefix.isEmpty { awaiting = false }   // 接着选同一次输入剩下的拼音
         invalidateButtons()
+        awaiting = true
         let gen = generation
         queue.async { [self] in
             let fresh = Self.read(pid: snap.pid)
@@ -106,6 +115,7 @@ final class SystemCandidates {
                     if let found {
                         guard found.focus == selected.focus else { self.clear(); return }
                     } else if final {
+                        if confirmed { self.awaiting = false }
                         self.invalidateButtons()
                         if confirmed { self.onCommitted?(selected.text) }
                         self.onSettled?()
