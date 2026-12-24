@@ -74,12 +74,10 @@ struct PackReader {
 }
 
 public enum PackedFailure: Error, CustomStringConvertible {
-    case badLine(String), badCount(String), duplicate(String), corrupt
+    case badLine(String), corrupt
     public var description: String {
         switch self {
         case .badLine(let l): return "行格式不对：\(l)"
-        case .badCount(let c): return "次数不是能精确还原的十进制数：\(c)"
-        case .duplicate(let p): return "重复：\(p)"
         case .corrupt: return "紧凑格式的文件损坏或版本不对"
         }
     }
