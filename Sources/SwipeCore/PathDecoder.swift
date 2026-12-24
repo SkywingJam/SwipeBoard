@@ -746,15 +746,25 @@ public final class PathDecoder: StrokeRecognizer {
         let childBase: UnsafePointer<Int32>
         let children: UnsafePointer<Int32>
         let unitAt: UnsafePointer<Int32>
+        fileprivate let extended: UnsafeBufferPointer<UInt64>
+
+        /// 个人词库在这个节点上加了子边或词尾，或整个节点就是个人词库加的。绝大多数节点不是，不用去查字典。
+        @inline(__always)
+        func isExtended(_ node: Int) -> Bool {
+            if node >= nodeCount { return true }
+            return extended.count > 0 && extended[node >> 6] & (1 << UInt64(node & 63)) != 0
+        }
     }
 
-    private func withTrie<R>(_ body: (Trie) -> R) -> R {
+    private func withTrie<R>(learned: LearnedUnits?, _ body: (Trie) -> R) -> R {
         childMasks.withUnsafeBufferPointer { masks in
             childBase.withUnsafeBufferPointer { base in
                 packedChildren.withUnsafeBufferPointer { children in
                     unitAt.withUnsafeBufferPointer { units in
-                        body(Trie(nodeCount: masks.count, masks: masks.baseAddress!, childBase: base.baseAddress!,
-                                  children: children.baseAddress!, unitAt: units.baseAddress!))
+                        (learned?.extendedNodes ?? []).withUnsafeBufferPointer { extended in
+                            body(Trie(nodeCount: masks.count, masks: masks.baseAddress!, childBase: base.baseAddress!,
+                                      children: children.baseAddress!, unitAt: units.baseAddress!, extended: extended))
+                        }
                     }
                 }
             }
@@ -903,7 +913,7 @@ public final class PathDecoder: StrokeRecognizer {
             let known = node < trie.nodeCount
             let baseMask = known ? trie.masks[node] : 0
             var mask = baseMask
-            if let learned { mask |= learned.childMasks[node] ?? 0 }
+            if trie.isExtended(node) { mask |= learned!.childMasks[node] ?? 0 }
             var child = known ? Int(trie.childBase[node]) : 0
             let lastKey = Int(s.lastKey), firstFinite = Int(s.firstFinite), start = firstFinite &+ 1
             while mask != 0 {
@@ -1030,7 +1040,7 @@ public final class PathDecoder: StrokeRecognizer {
         /// 总代价小于它的结果都是准的。
         var exactBelow = Double.infinity
         let average = kind == .pinyin && p.averagePinyinBonus
-        withTrie { trie in
+        withTrie(learned: learned) { trie in
             var search = Expansion(trie: trie, learned: learned,
                                    costs: PathCosts(pts, centers: keyCenters, params: p),
                                    rows: Rows(width: n + 4), next: Buffer(capacity: p.beamWidth * 4),
@@ -1063,7 +1073,7 @@ public final class PathDecoder: StrokeRecognizer {
                     s.skipCells(from: search.bestFinished + farMargin, count: n)
                     let node = Int(s.node)
                     var u = node < trie.nodeCount ? Int(trie.unitAt[node]) : -1
-                    if u < 0, let learned { u = learned.terminal[node] ?? -1 }
+                    if u < 0, trie.isExtended(node) { u = learned!.terminal[node] ?? -1 }
                     if u >= 0, s.units.isEmpty || canJoin(u) {
                         let bonus = learned.map { s.units.bonusDelta(u, bonuses: $0.bonus, average: average) } ?? 0
                         let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
@@ -1205,6 +1215,14 @@ public final class PathDecoder: StrokeRecognizer {
         var terminal: [Int: Int] = [:]
         var index: [String: Int] = [:]
         var words: [String] = []
+        /// 按位标出词表原有的节点里哪些多了子边或词尾。没有这样的节点时是空的。
+        var extendedNodes: [UInt64] = []
+
+        private mutating func markExtended(_ node: Int, nodeCount: Int) {
+            guard node < nodeCount else { return }
+            if extendedNodes.isEmpty { extendedNodes = [UInt64](repeating: 0, count: (nodeCount + 63) / 64) }
+            extendedNodes[node >> 6] |= 1 << UInt64(node & 63)
+        }
 
         init(_ counts: [String: Int], base: PathDecoder, kind: Language.Kind) {
             var nextNode = base.unitAt.count
@@ -1230,11 +1248,13 @@ public final class PathDecoder: StrokeRecognizer {
                         } else {
                             children[edge] = nextNode
                             childMasks[node, default: 0] |= 1 << key
+                            markExtended(node, nodeCount: base.unitAt.count)
                             node = nextNode
                             nextNode += 1
                         }
                     }
                     terminal[node] = u
+                    markExtended(node, nodeCount: base.unitAt.count)
                 }
                 bonus[u] = weight * log1p(Double(count))
                 maxBonus = max(maxBonus, bonus[u]!)
