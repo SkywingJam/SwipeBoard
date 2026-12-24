@@ -4,8 +4,8 @@
 
 | 目录 | 内容 |
 |---|---|
-| `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder` 新解码器，`SwipeRecognizer` 旧的简化 SHARK2，只留着对比）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`）、个人词库（`UserLexicon`） |
-| `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`，滑动轨迹 `TrailView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`）、调试探针（`IMEProbe`） |
+| `Sources/SwipeCore` | 不依赖界面的部分：键盘几何（`KeyboardLayout`）、识别（`PathDecoder`）、输入逻辑（`InputController`）、词表读取和合成轨迹（`Lexicon`）、个人词库（`UserLexicon`） |
+| `Sources/SwipeBoard` | 菜单栏 App：键盘面板和绘制（`KeyboardView`，滑动轨迹 `TrailView`）、模拟按键 / 快捷键 / 输入法切换 / 面板位置（`System`）、读系统候选（`SystemCandidates`）、测试平台（`TestBench`）、贴边小图标（`DockIcon`）、四指轻点（`TrackpadGestures`）、全屏检测（`FullscreenWatcher`） |
 | `Sources/swipecheck` | 命令行检查和评测工具 |
 | `Resources` | 英文词表、英文二元组、拼音词表 |
 | `scripts` | 打包脚本、词表生成脚本、FUTO 数据转换脚本 |
@@ -25,14 +25,14 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 每次打包的 `CFBundleVersion` 带时间戳。
 - 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把解码器要用的数组（前缀树、代价、文字、二元组、后继）算好写成文件，App 启动时只读映射，不解包也不建树：加载约 3.5 ms，映射的页不算内存占用，系统紧张时直接丢掉，识别前再一次读回。代价是三份文件共 12.2 MB（文本 8.3 MB）。打包时把映射回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/FlatImage.swift`，加载时核对 CRC-32 和各数组的下标范围。`bigrams-en.bin` 里存的是词的编号，只认同一次打包的 `words-en.bin`。读文本时在内存里现建同样的字节，后面走同一条路径；`perf-check` 的 `packed_mismatch` 再比两种来源的识别结果。改了解码器的数组布局，要把 `FlatImage` 的版本号加 1。
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
-- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`qbqtc`、`context`、`words` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`qbqtc` 当作没有，`context`、`words` 任一缺了就退回旧的联想排序。
-- 联想排序在 `Sources/SwipeCore/ChineseRanking.swift`，只查 `phrases`、`context`、`words`。`t2ranking` 和 `qbqtc` 只给退回时的旧排序用，正常情况下不影响联想。
+- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`context`、`words` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`context`、`words` 任一缺了就退回旧的联想排序。
+- 联想排序在 `Sources/SwipeCore/ChineseRanking.swift`，只查 `phrases`、`context`、`words`。`t2ranking` 只给退回时的旧排序用，正常情况下不影响联想。
 - 记住常打的句子在 `Sources/SwipeCore/ChineseMemory.swift`，打过两次以上的写进 `~/Library/Application Support/SwipeBoard/learning/zh-phrases.json`。关掉“自动学习用词”时不记也不提示，菜单栏的“常打的句子”可以单独关、逐句忘掉。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
 ## 独立中文验收
 
-先退出正在运行的 SwipeBoard，再打开 `build/zh-acceptance/SwipeBoard.app`。验收包和日用版使用相同的应用标识、设置和快捷键。用完退出验收包，重新打开应用程序里的版本即可。
+先退出正在运行的 SwipeBoard，再打开 `build/SwipeBoard.app`。它和日用版使用相同的应用标识、设置和快捷键。用完退出，重新打开应用程序里的版本即可。
 
 1. 默认用系统拼音。滑 `zhoumo`，在 SwipeBoard 点“周末”或点屏幕空格选首项，接着点“综艺”“推荐”。点按 `zhoumozongyi` 后先只选“周末”，应保留剩余的系统候选，等选完“综艺”再显示联想。只根据成功点选的系统候选标题联想，数字键、实体键盘或输入法自己的候选窗都不猜选了哪个字。
 2. 打开“独立中文”。滑 `wancheng` 后先别选，点 `l` 应首选“完成了”。点退格应恢复“完成”。也试 `zhidao` 加 `l`、`jintian` 加 `tq`、`keyi` 加 `m`。简拼补全用于点按的末尾，不改变滑动识别器。
@@ -41,11 +41,11 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 5. 系统拼音和独立中文在确认后共用一行，先排最多八个词，再用「，。？！、……」补空位。试“墨尔本”，点同一行的问号，应该直接得到“墨尔本？”。展开后可点全部六个标点和最多 24 个联想。没有候选时，右侧恢复麦克风。系统选字时展开只显示输入法实际提供的选项。选项较多时用面板顶上的左右箭头翻页。点右上角收起保留拼音，点一个候选则正常选字，恢复键盘。
 6. 用系统拼音逐键点 `zhoumo`，再点“周末”。按键之间和等联想时，主行应直接换词，不能短暂变空、显示麦克风或把次行拼音移上来。再试空格选字、联想接滑和展开选字。等待期间点旧词应无效，换输入框应立即撤下旧词。
 
-离屏检查可用 `SNAP_ZH_CONTEXT=墨尔本 build/zh-acceptance/SwipeBoard.app/Contents/MacOS/SwipeBoard --snapshot /tmp/swipeboard-zh.png zhoumo --zh`。加 `SNAP_ZH_MORE=1` 先点展开。改用 `SNAP_ZH_DIRECT=1` 和 `shi --zh` 可看独立中文，`nihao --zh --fake-system` 可看模拟的系统候选。输入框和已确认的文字由测试提供，联想用包内实际词表。
+离屏检查可用 `SNAP_ZH_CONTEXT=墨尔本 build/SwipeBoard.app/Contents/MacOS/SwipeBoard --snapshot /tmp/swipeboard-zh.png zhoumo --zh`。加 `SNAP_ZH_MORE=1` 先点展开。改用 `SNAP_ZH_DIRECT=1` 和 `shi --zh` 可看独立中文，`nihao --zh --fake-system` 可看模拟的系统候选。输入框和已确认的文字由测试提供，联想用包内实际词表。
 
-`SWIPEBOARD_VERSION=0.2.10-local.zh6 scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，转成 `Chinese/qbqtc.bin` 放进上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
+各份词表的来源和许可见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
 
-独立中文按需加载。识别仍走拼音解码器，最多合选八笔，联想用本次输入中最近确认的汉字。候选排好前不写入目标应用。可对两种包分别跑 `Contents/MacOS/SwipeBoard --check-logic`，用离屏键盘和假输入框检查。
+独立中文按需加载。识别仍走拼音解码器，最多合选八笔，联想用本次输入中最近确认的汉字。候选排好前不写入目标应用。在包里跑 `Contents/MacOS/SwipeBoard --check-logic`，用离屏键盘和假输入框检查。
 
 ## 发布
 
@@ -53,8 +53,14 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 没有 Apple 开发者账号，没做公证：别人第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”（macOS 15 起右键打开不再管用），README 的“下载”一节写了步骤。
 - 现在只打 Apple 芯片（arm64）。Intel 版要 `swift build --arch arm64 --arch x86_64`，没有 Intel 机器测试，先不发。
 - 发版：先跑 `perf-check`，再用 `gh release create v版本 dist/*.zip dist/*.sha256 --prerelease` 上传。
-- 更新本机和 Mini 上装着的 App（v0.2.4、v0.2.5 都这样装）：先把 `/Applications/SwipeBoard.app` 打包备份到 `~/Library/Application Support/SwipeBoard/Backups/` 并解开核对；新包核对签名的 designated requirement 和旧版相同；用 JXA 的 `NSRunningApplication.terminate` 正常退出旧版（让它把词库写盘）；换掉 App；再用一次性 launchd 任务启动：plist 只有 `Label`、`ProgramArguments = ["/usr/bin/open", "-g", "/Applications/SwipeBoard.app"]`、`RunAtLoad`，`launchctl bootstrap gui/$(id -u)` 后等 `last exit code = 0`，再 `launchctl bootout`。最后核对：父进程是 1，`launchctl print gui/$(id -u)/application.com.skywingjam.swipeboard.*` 里没有 `CLAUDE` / `T3CODE_` / `CODEX_` 开头的环境变量（`ps eww` 在本机看不到环境变量，不能用来查），可执行文件的 SHA-256 和发布包一致。原因：代理会话直接启动的 App 会在 T3 关闭会话时被杀掉（pingdotgg/t3code#41178）；2026-12-12 Mini 上这样启动的 0.2.4 在会话结束后连续跑了 5 个半小时。
 - 打包标识 `com.skywingjam.swipeboard`（v0.2.0 起；之前是开发时的 `local.swipeboard`）。改标识会让辅助功能授权失效（要重新授权一次）；设置（UserDefaults 按标识存）由 `SettingsMigration` 在启动时从旧标识搬过来。以后不要再改。
+
+## 更新本机和 Mini 的日用版
+
+1. 日用版和公开版用同一种包：`SWIPEBOARD_VERSION=版本号 scripts/build-app.sh`。两台一起更新时使用同一份签名包。
+2. 将各机的 `/Applications/SwipeBoard.app` 备份到 `~/Library/Application Support/SwipeBoard/Backups/`，解压比对内容并确认新旧包签名的 designated requirement 相同。用 JXA 的 `NSRunningApplication.terminate` 正常退出旧版，让词库写盘后再替换。
+3. 用一次性 launchd 任务启动，避免代理会话结束时应用跟着退出。plist 只含 `Label`、`ProgramArguments = ["/usr/bin/open", "-g", "/Applications/SwipeBoard.app"]` 和 `RunAtLoad`。用 `launchctl bootstrap gui/$(id -u)` 加载，等 `last exit code = 0` 后用 `launchctl bootout` 卸载启动任务。
+4. 逐台核对版本、签名，以及 App 里每个文件都和安装包一致。确认应用父进程是 1，且 `launchctl print gui/$(id -u)/application.com.skywingjam.swipeboard.*` 中没有 `CLAUDE`、`T3CODE_` 或 `CODEX_` 开头的环境变量。
 
 ## App 图标
 
@@ -68,10 +74,9 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 
 ```sh
 swift build -c release
-.build/release/swipecheck                       # 输入逻辑检查（60 项）+ 旧识别器在合成轨迹上的准确率
-.build/release/swipecheck --decoder             # 新解码器在合成轨迹上的评测（英文）
-.build/release/swipecheck --decoder --lexicon pinyin-zh   # 拼音
-.build/release/swipecheck --replay              # 用测试平台的真实记录评测新旧识别器
+.build/release/swipecheck                       # 输入逻辑检查
+.build/release/swipecheck --decoder-check "$D"  # 识别结果和存档逐笔比，附准确率（D 是评测数据文件夹）
+.build/release/swipecheck --replay              # 用测试平台的真实记录评测
 .build/release/swipecheck --report out.html     # 同上，另外生成 HTML 报告（在键盘图上画出每一笔）
 ```
 
@@ -79,9 +84,6 @@ swift build -c release
 
 | 选项 | 作用 |
 |---|---|
-| `--decoder --sloppy` | 合成轨迹加上冲过头、起笔小钩和手抖 |
-| `--decoder --tune` | 只用合成轨迹调参（坐标下降） |
-| `--replay --tune [路径…]` | 用真实记录 + 合成轨迹调参；路径里文件名带 `futo` 的算作 FUTO 数据 |
 | `--replay --context` | 用记录里的上一个词作为上下文（FUTO 数据有） |
 | `--no-bigrams` | 关掉英文二元组，做对比 |
 | `--all-misses` | 列出所有认错的笔（默认只看前 200 笔） |
@@ -93,9 +95,8 @@ swift build -c release
 真实轨迹不进代码仓库（仓库以后公开），放在私有仓库 [SkywingJam/SwipeBoard-data](https://github.com/SkywingJam/SwipeBoard-data)，本机克隆在 `~/Working Bench/SwipeBoard-data`；放在别处时设环境变量 `SWIPEBOARD_EVAL_DIR`。内容和加新记录的步骤见那个仓库的 README。
 
 - `user/train`、`futo/futo-dev-1000.jsonl`：调参用。`user/test`、`futo/futo-test-3000.jsonl`：只用来评分（门禁里的真实数据指标），不要拿来调参。
-- 调参：`.build/release/swipecheck --replay --tune "$D/user/train" "$D/futo/futo-dev-1000.jsonl"`（`D` 是评测数据文件夹）。
-- 爬坡实验：`.build/release/swipecheck --climb [--context] [--set 名=值]... [--synthetic] [--dump 文件] <文件或目录>...`。4 线程并行回放、不跑旧识别器，FUTO 1 万笔约 12 秒。`--set` 改解码器参数（名字见 `PathDecoder.Params.set`，前缀 `en.` / `zh.` 只改一种语言，`backoff` 改二元组回退值）；`--synthetic` 加上门禁的中英文合成集；`--dump` 把每笔前 10 个候选连同语言模型那部分代价（`lm`，轨迹代价 = −score − lm）写成 JSON Lines，给误差分析用。`swipecheck --perf` 认环境变量 `SWIPECHECK_SET="名=值,en.名=值"`，看参数对合成集和耗时的影响。
-- 评分：`.build/release/swipecheck --replay "$D/user/test"`；FUTO 加 `--context`。`--json 文件` 把首选、前 3 准确率写成 JSON（这时不跑旧识别器）。
+- 爬坡实验：`.build/release/swipecheck --climb [--context] [--set 名=值]... [--synthetic] [--dump 文件] <文件或目录>...`。4 线程并行回放，FUTO 1 万笔约 12 秒。调参也用它，路径给 `user/train` 和 `futo-dev-1000.jsonl`。`--set` 改解码器参数（名字见 `PathDecoder.Params.set`，前缀 `en.` / `zh.` 只改一种语言，`backoff` 改二元组回退值）；`--synthetic` 加上门禁的中英文合成集；`--dump` 把每笔前 10 个候选连同语言模型那部分代价（`lm`，轨迹代价 = −score − lm）写成 JSON Lines，给误差分析用。`swipecheck --perf` 认环境变量 `SWIPECHECK_SET="名=值,en.名=值"`，看参数对合成集和耗时的影响。
+- 评分：`.build/release/swipecheck --replay "$D/user/test"`；FUTO 加 `--context`。
 - 新录的采样记录用 `python3 scripts/split-sessions.py` 分进 train / test（按笔画哈希固定划分），评测集变了要同时更新 `perf/thresholds.json` 里 `real_*` 的基线。
 - 2026-11-28 之前的参数是用全部 105 笔真实记录调的，所以现在的 `user/test` 对它们不完全是“没见过”的数据；之后的调参只用 train。
 
@@ -149,23 +150,26 @@ nice -n 10 .build/release/swipecheck --learn-replay --pairs --context "$D/futo/f
 - `accepted` 只说明用户没改，认错了没发现的也算进来，而且只有认对的才会被接受，用来评测会把准确率估高。日常数据主要用来调参和找难例（`reswiped`、`typed`、`picked`），评分仍以测试平台的采样为准，暂不进门禁。
 - 进数据仓库：`python3 scripts/collect-daily.py` 先列清单（每个词几次）给用户过目，不想收的词用 `--drop 词1,词2` 去掉，确认后加 `--apply` 按轨迹哈希分进 `daily/train`、`daily/test`，并删掉本机记录。
 
-调试用的环境变量（只在评测工具里生效）：`SWIPE_SAMPLES_PER_KEY`、`SWIPE_BACK_WEIGHT`、`SWIPE_PAUSE_WEIGHT` 覆盖对应参数；`SWIPE_SHRINK=0.75` 让合成轨迹整体缩小。
+调试用的环境变量：`SWIPE_SHRINK=0.75` 让合成轨迹整体缩小（只在评测工具里生效）。
 
 ## 性能检测（新功能推送前跑）
 
 ```sh
 python3 scripts/perf-check.py            # 检测，超标且没有有效放行时退出码为 1
 python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/history.jsonl（和功能一起提交）
+python3 scripts/perf-check.py --full     # 识别没变也重新比对
 ```
 
-- 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；离屏测每个操作的主线程耗时（2380 px 宽；滑动每步、点键、切换大小写 / 符号层 / 语言、大屏模式下切换语言、第一次使用时的切换和划过、松手出候选、整块重画，上限按 120 帧的 8.3 ms，大屏切换语言是 2 ms，第一次使用是 1.5 ms）、松手到出字的总耗时、App 包里紧凑格式的词表和文本是否完全一样（`packed_mismatch`，必须为 0）及读入耗时，以及有没有漏画（每个操作后把各层图层里的图拼起来，和按现在的状态整块现画的逐像素比较；再把键盘切到每种样子，比较缓存的按键底图）；真实数据首选准确率（用户评测集英文、中文，FUTO test 3000 笔，需要评测数据，找不到时标成“未测”）。约 2 分钟（FUTO 占 1 分多钟），不需要权限，也不启动键盘界面。
-- 与旧版解码器逐笔对比（`--decoder-equivalence`，冻结的参考实现是 `Sources/swipecheck/ReferencePathDecoder.swift`）在关闭新版评分规则（`PathDecoder.Params.disambiguationOff()`：首尾键权重、Huber 键距、拐角重排、拼音个人加分平均）的参数下做，必须 0 差异，确认这几项以外的解码没变。默认参数的识别结果由准确率指标把关，其中 `futo_dev_top1_pct`（FUTO dev 1000 笔）是加这几项时新开的。不要为了迎合新结果去改冻结的参考实现。
+- 检测内容：输入逻辑检查全部通过；加载耗时、内存；中英文各 300 笔固定合成轨迹（固定种子，每次一样）的识别耗时（中位数、95% 分位、最长）和首选准确率；离屏测每个操作的主线程耗时（2380 px 宽；滑动每步、点键、切换大小写 / 符号层 / 语言、大屏模式下切换语言、第一次使用时的切换和划过、松手出候选、整块重画，上限按 120 帧的 8.3 ms，大屏切换语言是 2 ms，第一次使用是 1.5 ms）、松手到出字的总耗时、App 包里紧凑格式的词表和文本是否完全一样（`packed_mismatch`，必须为 0）及读入耗时，以及有没有漏画（每个操作后把各层图层里的图拼起来，和按现在的状态整块现画的逐像素比较；再把键盘切到每种样子，比较缓存的按键底图）；真实数据首选准确率（用户评测集英文、中文，FUTO test 3000 笔，需要评测数据，找不到时标成“未测”）。约一分多钟，识别没变时约 45 秒，不需要权限，也不启动键盘界面。编译用几个核由 `SWIPEBOARD_JOBS` 定，默认 4。
+- 识别结果和存档逐笔比（`--decoder-check`，存档是 `perf/decoder-golden.json`）：约 4,750 笔真实和合成轨迹，每笔按有无个人词库、有无上文识别 4 次，全部候选的文字、拆分、提示和分数（按位）合成一个摘要，必须 0 差异。用的是默认参数，同一趟算出四项真实轨迹准确率。有意改了识别时，先看准确率，再用 `swipecheck --decoder-check "$D" --update` 重写存档，和改动一起提交并写明理由。不要为了让检查通过而重写。换了编译器或 macOS 后全部不同时，先在没改过的提交上跑一遍，那里也不同就是数学函数的末位变了，重写存档即可。
+- 识别代码、词表、评测数据、编译器和系统版本都和上次通过时相同，就沿用上次的结果（`~/Library/Caches/SwipeBoard-perf-check`，各个 worktree 共用，可以随时删）。`SwipeCore` 里只有 `perf-check.py` 的 `UNRELATED` 列出的文件不算识别代码，新文件默认算。
+- 这项比对最多用 2 个线程，不要拆成几个进程同时跑，风扇会很响。
 - 用户评测集很小（英文 37 笔、中文 20 笔），只能发现明显退步；2026-11-28 把词频权重调坏做反向验证时，FUTO 和合成集都报了超标，用户评测集各少对 1 笔、刚好没超。中文没有 FUTO 那样的大数据集，多录中文最有用。
 - 阈值在 `perf/thresholds.json`：耗时类约为基线的 1.5 倍（重画类上限 8.3 ms），准确率比基线低 2 个百分点。最长耗时受机器负载影响大（同一台机器连跑 50–109 ms），只设宽上限。改阈值要在提交说明里写理由。
 - 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
 - 合成集抽样用的词单固定在 `perf/synthetic-words-en.txt`、`perf/synthetic-words-zh.txt`（文件不在时 `--perf` 从当前词表前 5000 个重新生成）。英文词单 2026-11-28 换开放数据时重做过：取新旧两份词表前 5000 个都有的词（3928 个），只从某一份词表取会偏向那一份（旧网页词表的词单上，新表 69.7%、旧表 75.0%；中性词单上 67.3% 对 67.0%）。换词表时照这个办法做，用中性词单对比新旧两份。以前每次从当前词表抽，改词表就换了一批样本（清理缩写时 75.0% → 69.3%，其实是样本变了）。词单里的词后来从词表删掉了会算错，这是删词的真实代价。要换词单就删掉文件重跑，并同时更新 `perf/thresholds.json` 的基线。
-- 加载内存单独看：`swipecheck --load-profile App资源目录 [--json 文件]` 按 App 启动的顺序加载，报每一步的内存、耗时、各数组字节数、第一笔和稳定后的识别耗时，以及映射的页被系统丢掉后的识别耗时。每次用新进程。`footprint` 会漏算被释放又重新用上的 malloc 页，前后对比看“脏页”。
+- 加载内存单独看：`swipecheck --load-profile App资源目录` 按 App 启动的顺序加载，报多出的脏页、占用和耗时。每次用新进程。`footprint` 会漏算被释放又重新用上的 malloc 页，前后对比看“脏页”。
 - 结果会和 `perf/history.jsonl` 的上一条比较。以后可以接到 CI。
 - 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度，`BENCH_VERBOSE=1` 打印每次切换的耗时，`BENCH_DUMP=文件夹` 把第一次漏画的两张图存成 `shown.png`、`fresh.png`；`SWIPEBOARD_SLOWDRAW=0.1` 把每层超过 0.1 ms 的重画写到标准错误，和 `BENCH_VERBOSE` 的输出按时间交错，能看出某个操作那一帧现画了哪几层；`BENCH_SCALE=2` 按 2 倍像素测，配 `BENCH_DRAW_WIDTH=530` 就是真实窗口里大屏模式键盘的像素，门禁用默认的 1 倍）。
 - 测速没有 run loop，autorelease 的对象不会自己放掉：每一步、每次定时器、每次生成位图（`PaintView.draw`）都包在 `autoreleasepool` 里。2026-11-29 前没包，`NSGraphicsContext` 攥着画过的每张位图，进程跑到后面占 6 GB 以上，整块重画越跑越慢（门禁 `draw_full_ms` 测到 6–9 ms）。新加的测速代码同样要包。
@@ -206,7 +210,6 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 | `--test-bench` | 启动时打开测试平台 |
 | `--snapshot out.png 词 [--zh] [--fake-system]` | 离屏画一张键盘截图（模拟滑动一次），不需要权限 |
 | `--bench-selftest` | 用合成轨迹走一遍测试平台（英文采样、英文打字；有系统拼音时加中文采样和中文练习第 1 题），记录挪到 `sessions/selftest/` |
-| `--probe-ime 文件` | 在前台 App 里打出 `nihao`，读系统候选、选中第 1 个，结果写到文件 |
 | `--probe-gesture 文件` | 启动 3 秒后写出触控板设备数和收到的触点帧数（一行）。`PROBE_GESTURE_WATCH=秒`：接着每秒追加一行（启动成功的设备数、系统登记的 `AppleMultitouchDevice` 数、每块设备这一秒的帧数，内建 / 外接靠私有函数 `MTDeviceIsBuiltIn` 区分，停掉的旧设备还送来的帧记作 `stale`），每次重取设备再追加一行（原因 start / notify / wake / retry、列表里几个、启动了几个、要不要重试），记满这么多秒为止。用来看蓝牙重连、唤醒后能不能恢复。帧只在摸触控板时才有 |
 | `--probe-delete-preview` | 启动 2 秒后模拟按住退格往左滑 1.3 个键宽（环境变量 `PROBE_DELETE_KEYS` 改距离），停 4 秒再松手，用来截图检查删除预览。松手时会真的删掉选中的文字，只在测试用的文档里跑；键盘要显示着（配 `--show`）。`PROBE_MOVE_END=格数` 先把光标右移到末尾；`PROBE_UNDO_REDO=1` 配 `PROBE_MARK=路径`：松手后依次按撤销、重做按钮，每步之后写 `路径.1`（删完）、`.2`（撤销完）、`.3`（重做完），脚本在标记出现后读 TextEdit 的文字比对 |
 | `--probe-native-drag 文件` | 发真实的鼠标事件拖动键盘，检查慢拖（照常移动、保存位置）、从中间快甩且松手时还在动（收起）、快甩后停 0.6 秒才松手（不收起）、快速挪一段中途停住（不收起）、强制按三指拖移判断的减速停住（不收起）和突然停（收起）、拖出边缘（收起）、沿对角线拖右上角缩放（宽度、右上角跟着鼠标、左下角不动、快照移除、位置保存）、左上角隐藏按钮（按下移开不隐藏、点一下隐藏）共十项。除标明三指拖移的两项，都强制按“没开三指拖移”判断，不受本机设置影响，结果写到文件。会移动真实光标；结束后恢复键盘位置。配合环境变量 `SWIPEBOARD_DRAGLOG=文件`（`open --env`）追加记下每次拖动收到的事件、三指拖移设置、甩的判断（最后一段速度、峰值、推算位置）、收起原因 |

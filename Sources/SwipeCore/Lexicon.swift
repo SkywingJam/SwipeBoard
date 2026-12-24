@@ -168,7 +168,7 @@ public enum SwipeSynth {
     /// - Parameter sloppy: 模拟真人习惯：拐弯处冲过头再折回、起笔带小钩、手抖更明显。
     public static func path(for word: String, noise: Double, sloppy: Bool = false,
                             rng: inout SeededRandom) -> [CGPoint] {
-        let keys = SwipeRecognizer.keyPath(for: word)
+        let keys = KeyboardLayout.keyPath(for: word)
         guard !keys.isEmpty else { return [] }
         var waypoints = keys.map {
             CGPoint(x: $0.x + noise * rng.gaussian(), y: $0.y + noise * rng.gaussian())

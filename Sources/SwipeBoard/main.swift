@@ -485,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                     view.eventPoint(forUnit: KeyboardLayout.keys(for: layer).first { $0.action == a }!.center)!
                 }
                 func char(_ c: String) -> CGPoint { view.eventPoint(forUnit: KeyboardLayout.keys(for: .letters).first { $0.label == c }!.center)! }
-                func path(_ w: String) -> [CGPoint] { SwipeRecognizer.keyPath(for: w).map { view.eventPoint(forUnit: $0)! } }
+                func path(_ w: String) -> [CGPoint] { KeyboardLayout.keyPath(for: w).map { view.eventPoint(forUnit: $0)! } }
                 let (space, shift, globe) = (center(.space), center(.shift), center(.globe))
                 let (toSymbols, toLetters) = (center(.toggleLayer), center(.toggleLayer, .symbols))
                 let period = char(".")
@@ -766,9 +766,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             var log = ""
             var secureWindow: NSWindow?
             let steps: [(Double, () -> Void)] = [
-                (1.5, { c.swipe(SwipeRecognizer.keyPath(for: "hello")) }),
+                (1.5, { c.swipe(KeyboardLayout.keyPath(for: "hello")) }),
                 (0.6, { c.tap(space) }),
-                (0.3, { c.swipe(SwipeRecognizer.keyPath(for: "hello")) }),
+                (0.3, { c.swipe(KeyboardLayout.keyPath(for: "hello")) }),
                 (0.6, { c.pickCandidate(1); log += "点的候选：\(c.candidates.count > 1 ? c.candidates[1] : "-")\n"; c.tap(period) }),
                 (0.3, {
                     let w = NSWindow(contentRect: CGRect(x: 200, y: 200, width: 300, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
@@ -780,10 +780,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
                     w.makeFirstResponder(field)
                     secureWindow = w
                 }),
-                (0.8, { log += "密码框时安全输入：\(IsSecureEventInputEnabled())\n"; c.swipe(SwipeRecognizer.keyPath(for: "world")) }),
+                (0.8, { log += "密码框时安全输入：\(IsSecureEventInputEnabled())\n"; c.swipe(KeyboardLayout.keyPath(for: "world")) }),
                 (0.6, { c.tap(space) }),
                 (0.3, { secureWindow?.close(); secureWindow = nil }),
-                (0.8, { log += "罕见词（排名 3 万以后）：\(rare)\n"; c.swipe(SwipeRecognizer.keyPath(for: rare)); c.whenIdle { log += "  认成：\(c.candidates.first ?? "-")\n" } }),
+                (0.8, { log += "罕见词（排名 3 万以后）：\(rare)\n"; c.swipe(KeyboardLayout.keyPath(for: rare)); c.whenIdle { log += "  认成：\(c.candidates.first ?? "-")\n" } }),
                 (0.6, { c.tap(space) }),
                 (0.3, { [self] in
                     daily.flush(wait: true)
@@ -804,9 +804,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             ]
             var t = 0.0
             for (delay, act) in steps { t += delay; DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: act) }
-        }
-        if let i = CommandLine.arguments.firstIndex(of: "--probe-ime"), i + 1 < CommandLine.arguments.count {
-            IMEProbe.run(output: CommandLine.arguments[i + 1], inputSource: inputSource, sink: EventTextSink())
         }
         if CommandLine.arguments.contains("--bench-selftest") {
             openTestBench()
@@ -1431,7 +1428,7 @@ enum Snapshot {
         view.freezeTrailClockForSnapshot()
         if chinese, env["SNAP_ZH_DIRECT"] != nil, let engine = try? DirectChinese.load() {
             controller.setDirectChinese(engine)
-            view.simulateSwipe(units: SwipeRecognizer.keyPath(for: word))
+            view.simulateSwipe(units: KeyboardLayout.keyPath(for: word))
         } else if chinese, let context = env["SNAP_ZH_CONTEXT"], let model = try? ChinesePrediction.load() {
             controller.showSystemPredictions(context, using: model)
             print("联想", controller.predictions, "首屏", view.suggestionRow().items.count)

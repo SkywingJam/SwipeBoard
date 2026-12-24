@@ -3,11 +3,11 @@ import Foundation
 /// Read-only, bounded to the current input context. Never learns from typed text.
 package struct ChinesePrediction {
     let phrases: ChinesePhrases
-    private let tables: [ChineseTable]
+    /// 只给没有搭配表时的旧排序用。
+    private let table: ChineseTable?
     /// 语料搭配和词的边界。缺了或坏了就退回 votes。
     private let context: (table: ChineseTable, lexicon: ChineseTable)?
 
-    var hasQQ: Bool { tables.count == 2 }
     /// 搭配表可用，没有退回旧排序。
     package var usesContext: Bool { context != nil }
 
@@ -15,25 +15,24 @@ package struct ChinesePrediction {
         try load(directory: DirectChinese.resourceDirectory())
     }
 
-    package static func load(directory: URL, includeQQ: Bool = true) throws -> ChinesePrediction {
+    package static func load(directory: URL) throws -> ChinesePrediction {
         let phrases = try ChineseLists.load("phrases", from: directory)
-        var tables = [try ChineseTable.load("t2ranking", from: directory)]
-        if includeQQ, let qq = try? ChineseTable.load("qbqtc", from: directory), !qq.isEmpty { tables.append(qq) }
+        let table = try ChineseTable.load("t2ranking", from: directory)
         guard !phrases.isEmpty, phrases.allSatisfy({ !$0.isEmpty }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         var context: (ChineseTable, ChineseTable)?
         if let table = try? ChineseTable.load("context", from: directory), !table.isEmpty,
            let lexicon = try? ChineseTable.load("words", from: directory), !lexicon.isEmpty { context = (table, lexicon) }
-        return ChinesePrediction(documents: phrases, tables: tables, context: context)
+        return ChinesePrediction(documents: phrases, table: table, context: context)
     }
 
     /// 只有几条短语、没有语料的小模型，给检查用。
-    package init(phrases: [[String]]) { self.init(documents: phrases, tables: []) }
+    package init(phrases: [[String]]) { self.init(documents: phrases, table: nil) }
 
-    init(documents: [[String]], tables: [ChineseTable], context: (ChineseTable, ChineseTable)? = nil) {
+    init(documents: [[String]], table: ChineseTable?, context: (ChineseTable, ChineseTable)? = nil) {
         phrases = ChinesePhrases(documents)
-        self.tables = tables
+        self.table = table
         self.context = context
     }
 
@@ -118,9 +117,9 @@ package struct ChinesePrediction {
         var votes: [String: Double] = [:]
         for (i, word) in order.enumerated() { votes[word] = 1 / (1 + 0.59 * Double(i)) }
 
-        // Each corpus votes at its longest matching suffix. Never displace an existing first choice.
+        // The corpus votes at its longest matching suffix. Never displace an existing first choice.
         var evidence: [String: Double] = [:]
-        for table in tables {
+        if let table {
             for n in stride(from: min(text.count, 7), through: 1, by: -1) {
                 guard let matches = table.entries(String(text.suffix(n))) else { continue }
                 let weight = n == 1 ? 0.32 : min(2, Double(n) / 2)

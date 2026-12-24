@@ -48,7 +48,6 @@ public final class PathDecoder: StrokeRecognizer {
         public var minSamples: Int = 32
         public var maxSamples: Int = 96
         // 下面几项用来区分轨迹相近的词（2026-12-13，见 docs/experiments.md“相近轨迹混淆”）。
-        // 用 `disambiguationOff()` 全部关掉时，结果和加这几项之前逐位一样。
         /// 第一个字母（对齐轨迹起点）的键距代价乘这个倍数。
         public var startKeyWeight: Double = 1.5
         /// 最后一个字母（对齐轨迹终点）的键距代价乘这个倍数：松手时常冲过最后一个键。英文解码器默认 0.85（见 init）。
@@ -67,19 +66,7 @@ public final class PathDecoder: StrokeRecognizer {
         public var cornerWindow: Int = 3
         /// 拐角重排看前几个不同的候选。
         public var rerankCount: Int = 30
-        fileprivate var averagePinyinBonus = true
         public init() {}
-
-        /// 关闭首尾键权重、Huber 键距、拐角重排和拼音个人加分平均。冻结的旧版解码器对比用它。
-        public func disambiguationOff() -> Params {
-            var q = self
-            q.startKeyWeight = 1
-            q.endKeyWeight = 1
-            q.keyHuber = 0
-            q.cornerWeight = 0
-            q.averagePinyinBonus = false
-            return q
-        }
 
         /// 按名字改一个数值参数（评测和调参用）。名字不认识时返回 false。
         public mutating func set(_ name: String, _ value: Double) -> Bool {
@@ -150,21 +137,6 @@ public final class PathDecoder: StrokeRecognizer {
     private var cachedLearned: LearnedCacheEntry?
 
     public var unitCount: Int { unitCosts.count }
-
-    /// 各数组的项数和字节数，给 `swipecheck --load-profile` 用。
-    package var storageReport: [(name: String, count: Int, bytes: Int)] {
-        func row<T>(_ name: String, _ a: UnsafeBufferPointer<T>) -> (name: String, count: Int, bytes: Int) {
-            (name, a.count, a.count * MemoryLayout<T>.stride)
-        }
-        let l = lexicon
-        return [row("childMasks", l.childMasks), row("childBase", l.childBase), row("packedChildren", l.packedChildren),
-                row("unitAt", l.unitAt), row("unitCosts", l.unitCosts), row("unitCounts", l.unitCounts),
-                row("textBytes", l.textBytes), row("textOffsets", l.textOffsets), row("hintBytes", l.hintBytes),
-                row("hintOffsets", l.hintOffsets)] + (bigrams.map { b in
-                    [row("bigramOffsets", b.offsets), row("bigramTargets", b.targets), row("bigramCosts", b.costs),
-                     row("followerOffsets", b.followerOffsets), row("followerIds", b.followerIds)]
-                } ?? [])
-    }
 
     /// 词表里第 id 个词，和文本里的顺序一样。
     package func unit(at id: Int) -> (text: String, hint: String?, cost: Double) { (unitText(id), unitHint(id), unitCosts[id]) }
@@ -1087,7 +1059,7 @@ public final class PathDecoder: StrokeRecognizer {
         var finished: [(units: InlineUnits, score: Double)] = []
         /// 总代价小于它的结果都是准的。
         var exactBelow = Double.infinity
-        let average = kind == .pinyin && p.averagePinyinBonus
+        let average = kind == .pinyin
         withTrie(learned: learned) { trie in
             var search = Expansion(trie: trie, learned: learned,
                                    costs: PathCosts(pts, centers: keyCenters, params: p),
@@ -1434,13 +1406,6 @@ extension Geometry {
         if len2 > 0 { t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) }
         let qx = a.x + t * dx - p.x, qy = a.y + t * dy - p.y
         return qx * qx + qy * qy
-    }
-}
-
-extension SwipeRecognizer: StrokeRecognizer {
-    public func recognize(_ points: [CGPoint], limit: Int, context: String?, times: [Double]?) -> [SwipeCandidate] {
-        let found: [Candidate] = recognize(points, limit: limit)
-        return found.map { SwipeCandidate(text: $0.word, units: [$0.word], hint: nil, score: $0.score) }
     }
 }
 

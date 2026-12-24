@@ -101,7 +101,7 @@ package enum PackedChinese {
     }
 }
 
-/// 中文词表（rime、t2ranking、qbqtc、context、words）：键（拼音或上文）到按词频排好的词。
+/// 中文词表（rime、t2ranking、context、words）：键（拼音或上文）到按词频排好的词。
 /// context 每行第一项是 "*" 和总次数，words 只有键，用来判断词的边界。
 ///
 /// 数据留在一整块字节里，查到哪一行才读哪一行，常驻内存只有每行的位置。App 包里是打包时生成的 .bin，

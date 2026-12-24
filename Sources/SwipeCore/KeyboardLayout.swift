@@ -48,7 +48,7 @@ public enum KeyboardLayout {
         }
     }
 
-    /// a–z 的键心，供识别器生成单词模板。
+    /// a–z 的键心。
     public static let letterCenters: [Character: CGPoint] = {
         var map: [Character: CGPoint] = [:]
         for key in lettersLayer {
@@ -56,6 +56,17 @@ public enum KeyboardLayout {
         }
         return map
     }()
+
+    /// 词在键盘上的理想轨迹：字母键心连线，连续重复字母只算一次。
+    public static func keyPath(for word: String) -> [CGPoint] {
+        var pts: [CGPoint] = []
+        var last: Character?
+        for c in word where c != last {
+            last = c
+            if let p = letterCenters[c] { pts.append(p) }
+        }
+        return pts
+    }
 
     public static func key(at p: CGPoint, layer: Layer) -> Key? {
         let all = keys(for: layer)

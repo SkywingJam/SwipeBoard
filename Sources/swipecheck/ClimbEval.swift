@@ -3,7 +3,7 @@ import CoreGraphics
 import SwipeCore
 
 /// `swipecheck --climb [--context] [--workers N] [--set 名=值]... [--dump 输出.jsonl] <文件或目录>...`
-/// 爬坡实验用：并行回放真实轨迹，按语言报告首选、前 3 命中数。不跑旧识别器。
+/// 爬坡实验用：并行回放真实轨迹，按语言报告首选、前 3 命中数。
 /// `--set` 改解码器参数（中英文都改；名字前加 `en.` 或 `zh.` 只改一种语言）。
 /// `--dump` 把每笔的答案、上一词和前 10 个候选（含语言模型代价）写成 JSON Lines，给误差分析用。
 func runClimb(arguments: [String]) throws {

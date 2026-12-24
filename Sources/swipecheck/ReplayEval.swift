@@ -172,239 +172,73 @@ let fixedReplayDatasets: [(name: String, english: Int, chinese: Int, stationary:
     ("futo/futo-dev-1000.jsonl", 1000, 0, 7), ("futo/futo-test-3000.jsonl", 3000, 0, 22),
 ]
 
-/// 准确率和解码对比共用的固定评测集。换数据时同时检查笔数和门禁的准确率基线。
-func checkFixedReplayData(root: String, updateDigests: Bool) throws -> Bool {
-    let manifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../../perf/replay-digests.json").standardizedFileURL
-    let expected = updateDigests ? [:] : try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
-    var actual: [String: String] = [:]
+private let replayDigests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../perf/replay-digests.json").standardizedFileURL
+
+/// 固定评测集，读的时候核对笔数和内容摘要，不对返回 nil。updateDigests 时改成重写摘要。
+func loadFixedReplayData(root: String, updateDigests: Bool = false) throws -> [(name: String, strokes: [RecordedStroke])]? {
+    let expected = updateDigests ? [:] : try JSONDecoder().decode([String: String].self, from: Data(contentsOf: replayDigests))
+    var actual: [String: String] = [:], out: [(name: String, strokes: [RecordedStroke])] = []
     var valid = true
-    var changed = false
     for (name, en, zh, stationary) in fixedReplayDatasets {
         let path = (root as NSString).appendingPathComponent(name)
         let sessions = loadSessions([path], fixedDataset: true)
         valid = checkReplayCoverage(path, sessions: sessions, english: en, chinese: zh, stationary: stationary) && valid
         actual[name] = sessions.digest
         if !updateDigests, actual[name] != expected[name] {
-            print("\(name)：评测数据变了（SHA-256 摘要不一致）")
-            changed = true
+            print("\(name)：评测数据变了（SHA-256 摘要不一致）。确认后用 swipecheck --update-replay-digests 评测数据目录 更新摘要。")
+            valid = false
         }
-    }
-    if changed {
-        print("确认后用 `nice -n 10 .build/release/swipecheck --update-replay-digests \"评测数据目录\"` 更新摘要。")
-        return false
+        out.append((name, sessions.strokes))
     }
     if valid, updateDigests {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        var data = try encoder.encode(actual)
-        data.append(0x0a)
-        try data.write(to: manifest, options: .atomic)
+        try (encoder.encode(actual) + [0x0a]).write(to: replayDigests, options: .atomic)
         print("已更新 perf/replay-digests.json")
     }
-    return valid
+    return valid ? out : nil
 }
 
-/// 识别器：每种语言新旧各一个。
-struct Recognizers {
-    let decoder: [String: PathDecoder]
-    let old: [String: SwipeRecognizer]
-    var vocab: [String: Set<String>] = [:]
-
-    static func load(includeOld: Bool = true) throws -> Recognizers {
-        var d: [String: PathDecoder] = [:], o: [String: SwipeRecognizer] = [:], v: [String: Set<String>] = [:]
-        for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
-            guard let url = Lexicon.url(named: name) else { continue }
-            d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
-            // 调试：SWIPE_PAUSE_WEIGHT=0 关掉停顿判断，或试别的权重。
-            if let w = ProcessInfo.processInfo.environment["SWIPE_PAUSE_WEIGHT"].flatMap(Double.init) { d[lang]?.params.pauseWeight = w }
-            if let v = ProcessInfo.processInfo.environment["SWIPE_SAMPLES_PER_KEY"].flatMap(Double.init) { d[lang]?.params.samplesPerKey = v }
-            if let v = ProcessInfo.processInfo.environment["SWIPE_BACK_WEIGHT"].flatMap(Double.init) { d[lang]?.params.backWeight = v }
-            if includeOld {
-                let e = try Lexicon.loadEntries(from: url)
-                o[lang] = SwipeRecognizer(lexicon: e.map { ($0.word, $0.count) })
-                v[lang] = Set(e.map(\.word))
-            }
-        }
-        return Recognizers(decoder: d, old: o, vocab: v)
-    }
-}
-
-/// `swipecheck --replay --tune`：用真实采样 + 带大幅冲过头的合成轨迹调解码器参数（坐标下降）。
-/// 真实数据少（几十笔），只用它容易过拟合：分数 = 真实 50% + 冲过头合成 25% + 规整合成 25%。
-/// 同时给了 FUTO 数据（文件名带 futo）时：用户 35% + FUTO 35% + 两种合成各 15%。调参请用 FUTO 的 dev 集，评测用 test 集。
-func tuneOnReal(strokes: [RecordedStroke]) throws {
-    let labeled = strokes.filter { $0.label != nil }
-    var decoders: [String: PathDecoder] = [:]
-    var synth: [String: [(String, [CGPoint])]] = [:]
-    var cleanSynth: [String: [(String, [CGPoint])]] = [:]
-    var rng = SeededRandom(seed: 21)
+/// 每种语言一个解码器。
+func loadDecoders() throws -> [String: PathDecoder] {
+    var d: [String: PathDecoder] = [:]
     for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
-        guard let url = Lexicon.url(named: name) else { continue }
-        let e = try Lexicon.loadEntries(from: url)
-        let joiner = name == "words-en" ? " " : ""
-        decoders[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
-        let words = e.prefix(2000).map(\.word).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
-        var cases: [(String, [CGPoint])] = []
-        for _ in 0..<60 {
-            let w = words[Int.random(in: 0..<words.count, using: &rng)]
-            cases.append((w, SwipeSynth.path(for: w, noise: 0.2, sloppy: true, rng: &rng)))
-        }
-        for _ in 0..<30 {
-            let a = words[Int.random(in: 0..<300, using: &rng)], b = words[Int.random(in: 0..<300, using: &rng)]
-            cases.append((a + joiner + b, SwipeSynth.path(for: a + b, noise: 0.2, sloppy: true, rng: &rng)))
-        }
-        synth[lang] = cases
-        // 规整的合成轨迹：防止只顾冲过头的情况、把干净轨迹调坏。
-        var clean: [(String, [CGPoint])] = []
-        for _ in 0..<50 {
-            let w = words[Int.random(in: 0..<words.count, using: &rng)]
-            clean.append((w, SwipeSynth.path(for: w, noise: 0.25, rng: &rng)))
-        }
-        for _ in 0..<50 {
-            let a = words[Int.random(in: 0..<300, using: &rng)], b = words[Int.random(in: 0..<300, using: &rng)]
-            clean.append((a + joiner + b, SwipeSynth.path(for: a + b, noise: 0.25, rng: &rng)))
-        }
-        cleanSynth[lang] = clean
+        d[lang] = try PathDecoder.load(name, withBigrams: !CommandLine.arguments.contains("--no-bigrams"))
     }
-    func score(_ p: PathDecoder.Params) -> (Double, String) {
-        for d in decoders.values { d.params = p }
-        // 真人记录分两组：文件名带 futo 的是 FUTO 数据集（手机手指），其余是用户在触控板上录的。
-        var real = 0, realN = 0, fu = 0, fuN = 0, syn = 0, synN = 0
-        for s in labeled {
-            guard let d = decoders[s.language] else { continue }
-            let ok = d.recognize(s.points, limit: 1, context: s.context, times: s.times).first?.text == s.label
-            if s.file.contains("futo") {
-                fuN += 1; if ok { fu += 1 }
-            } else {
-                realN += 1; if ok { real += 1 }
-            }
-        }
-        for (lang, cases) in synth {
-            for (want, pts) in cases {
-                synN += 1
-                if decoders[lang]?.recognize(pts, limit: 1).first?.text == want { syn += 1 }
-            }
-        }
-        var cl = 0, clN = 0
-        for (lang, cases) in cleanSynth {
-            for (want, pts) in cases {
-                clN += 1
-                if decoders[lang]?.recognize(pts, limit: 1).first?.text == want { cl += 1 }
-            }
-        }
-        let r = Double(real) / Double(max(realN, 1)), sy = Double(syn) / Double(max(synN, 1))
-        let c = Double(cl) / Double(max(clN, 1)), f = Double(fu) / Double(max(fuN, 1))
-        // 有 FUTO 数据时：用户 35% + FUTO 35% + 两种合成各 15%；没有时：用户 50% + 两种合成各 25%。
-        let total = fuN > 0 ? 0.35 * r + 0.35 * f + 0.15 * sy + 0.15 * c : 0.5 * r + 0.25 * sy + 0.25 * c
-        return (total, String(format: "%.3f（用户 %d/%d，FUTO %d/%d，冲过头合成 %d/%d，规整合成 %d/%d）",
-                              total, real, realN, fu, fuN, syn, synN, cl, clN))
-    }
-    var p = PathDecoder.Params()
-    p.beamWidth = 300
-    let names = ["keyWeight", "lineWeight", "backWeight", "freqWeight", "wordPenalty"]
-    func get(_ q: PathDecoder.Params, _ i: Int) -> Double {
-        [q.keyWeight, q.lineWeight, q.backWeight, q.freqWeight, q.wordPenalty][i]
-    }
-    func set(_ q: inout PathDecoder.Params, _ i: Int, _ v: Double) {
-        switch i {
-        case 0: q.keyWeight = v
-        case 1: q.lineWeight = v
-        case 2: q.backWeight = v
-        case 3: q.freqWeight = v
-        default: q.wordPenalty = v
-        }
-    }
-    var best = score(p)
-    print("起点 \(best.1)")
-    for round in 1...3 {
-        var improved = false
-        for i in 0..<names.count {
-            for m in [0.25, 0.5, 2.0, 4.0] {
-                var q = p
-                set(&q, i, get(p, i) * m)
-                let r = score(q)
-                if r.0 > best.0 + 0.001 {
-                    p = q; best = r; improved = true
-                    print("第 \(round) 轮 \(names[i]) = \(get(p, i))  \(r.1)")
-                }
-            }
-        }
-        if !improved { break }
-    }
-    print("结果：" + names.indices.map { "\(names[$0]) \(get(p, $0))" }.joined(separator: ", "))
+    return d
 }
 
-/// `swipecheck --replay <文件或目录>...`：用真实轨迹对比新旧算法。
+/// `swipecheck --replay <文件或目录>...`：用真实轨迹评测。
 /// `swipecheck --report out.html <文件或目录>...`：另外生成一页 HTML 报告。
-func runReplay(paths: [String], reportPath: String?, jsonPath: String? = nil) throws {
+func runReplay(paths: [String], reportPath: String?) throws {
     let sessions = loadSessions(paths)
     let (strokes, submits, files) = (sessions.strokes, sessions.submits, sessions.files)
     print("读取 \(files.count) 个记录文件：\(strokes.count) 笔滑动，其中有正确答案的 \(strokes.filter { $0.label != nil }.count) 笔；\(submits.count) 条打字测试")
     guard !files.isEmpty else { return }
-    if CommandLine.arguments.contains("--tune") { try tuneOnReal(strokes: strokes); return }
-    let recs = try Recognizers.load()
-
-    var rows: [(stroke: RecordedStroke, new: [String], old: [String])] = []
-    var decodeMs: [String: [Double]] = [:]
-    for s in strokes {
-        // --context：把记录里的上一个词作为上下文（FUTO 数据有，测试平台的采样没有）。
-        let ctx = CommandLine.arguments.contains("--context") ? s.context : nil
-        let t0 = Date()
-        let new = recs.decoder[s.language]?.recognize(s.points, limit: 3, context: ctx, times: s.times).map(\.text) ?? []
-        decodeMs[s.language, default: []].append(Date().timeIntervalSince(t0) * 1000)
-        let oldR: [String] = jsonPath != nil ? [] : recs.old[s.language].map { r in
-            let c: [SwipeCandidate] = r.recognize(s.points, limit: 3)
-            return c.map(\.text)
-        } ?? []
-        rows.append((s, new, oldR))
+    let decoders = try loadDecoders()
+    // --context：把记录里的上一个词作为上下文（FUTO 数据有，测试平台的采样没有）。
+    let useContext = CommandLine.arguments.contains("--context")
+    let rows = strokes.map { s in
+        (stroke: s, found: decoders[s.language]?.recognize(s.points, limit: 3, context: useContext ? s.context : nil, times: s.times).map(\.text) ?? [])
     }
-
-    for (lang, ms) in decodeMs.sorted(by: { $0.key < $1.key }) where !ms.isEmpty {
-        let s = ms.sorted()
-        func q(_ p: Double) -> Double { s[min(s.count - 1, Int(Double(s.count) * p))] }
-        print(String(format: "[%@] 新解码器每笔耗时：中位数 %.0f ms，90%% %.0f ms，99%% %.0f ms，最长 %.0f ms（%d 笔）",
-                     lang, q(0.5), q(0.9), q(0.99), s.last!, s.count))
-    }
-    var metrics: [String: Double] = [:]
     for lang in ["EN", "中"] {
         let labeled = rows.filter { $0.stroke.language == lang && $0.stroke.label != nil }
-        guard !labeled.isEmpty else { continue }
-        let n1 = labeled.filter { $0.new.first == $0.stroke.label }.count
-        let n3 = labeled.filter { $0.new.contains($0.stroke.label!) }.count
-        let key = lang == "EN" ? "en" : "zh"
-        metrics["\(key)_top1_pct"] = Double(n1) * 100 / Double(labeled.count)
-        metrics["\(key)_top3_pct"] = Double(n3) * 100 / Double(labeled.count)
-        metrics["\(key)_strokes"] = Double(labeled.count)
-        let o1 = labeled.filter { $0.old.first == $0.stroke.label }.count
-        let o3 = labeled.filter { $0.old.contains($0.stroke.label!) }.count
-        print("\n[\(lang)] 共 \(labeled.count) 笔有答案")
-        print("  新解码器：首选 \(n1)，前 3 \(n3)")
-        if jsonPath == nil { print("  旧识别器：首选 \(o1)，前 3 \(o3)（旧识别器不能一笔多词）") }
-        // 答案里有词表外的词时，另算“词表内”的准确率（词表外的词不可能认对）。
-        if let vocab = recs.vocab[lang] {
-            // 英文答案按空格分词；拼音答案是连写的（womende），能切成词表里的单元就算词表内。
-            let inv = labeled.filter { r in
-                lang == "中" ? segmentable(r.stroke.label!, vocab)
-                    : r.stroke.label!.split(separator: " ").allSatisfy { vocab.contains(String($0)) }
-            }
-            if inv.count < labeled.count {
-                let i1 = inv.filter { $0.new.first == $0.stroke.label }.count
-                let i3 = inv.filter { $0.new.contains($0.stroke.label!) }.count
-                let q1 = inv.filter { $0.old.first == $0.stroke.label }.count
-                func pc(_ a: Int, _ b: Int) -> String { String(format: "%.1f%%", Double(a) * 100 / Double(max(b, 1))) }
-                print("  其中词表内 \(inv.count) 笔（词表外 \(labeled.count - inv.count) 笔）：新解码器首选 \(pc(i1, inv.count))、前 3 \(pc(i3, inv.count))；旧识别器首选 \(pc(q1, inv.count))")
-            }
+        guard let decoder = decoders[lang], !labeled.isEmpty else { continue }
+        func count(_ rows: [(stroke: RecordedStroke, found: [String])]) -> String {
+            let first = rows.filter { $0.found.first == $0.stroke.label }.count, three = rows.filter { $0.found.contains($0.stroke.label!) }.count
+            return "首选 \(first)，前 3 \(three)"
         }
-        // 先筛出认错的，再取前 200 条。
-        for r in labeled.filter({ $0.new.first != $0.stroke.label }).prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) {
-            print("  ✗ \(r.stroke.label!) → 新 \(r.new)  旧 \(r.old)")
+        print("\n[\(lang)] 共 \(labeled.count) 笔有答案：\(count(labeled))")
+        // 词表外的词不可能认对，另算“词表内”的。拼音答案是连写的（womende），能切成词表里的单元就算。
+        let vocab = Set((0..<decoder.unitCount).map { decoder.unit(at: $0).text })
+        let known = labeled.filter { r in
+            lang == "中" ? segmentable(r.stroke.label!, vocab) : r.stroke.label!.split(separator: " ").allSatisfy { vocab.contains(String($0)) }
         }
-    }
-
-    if let jsonPath {
-        let data = try JSONSerialization.data(withJSONObject: metrics, options: [.sortedKeys, .prettyPrinted])
-        try data.write(to: URL(fileURLWithPath: jsonPath))
+        if known.count < labeled.count { print("  其中词表内 \(known.count) 笔：\(count(known))") }
+        for r in labeled.filter({ $0.found.first != $0.stroke.label }).prefix(CommandLine.arguments.contains("--all-misses") ? .max : 200) {
+            print("  ✗ \(r.stroke.label!) → \(r.found)")
+        }
     }
 
     if !submits.isEmpty {
@@ -447,7 +281,7 @@ private func strokeSVG(_ s: RecordedStroke) -> String {
         }
     }
     if let label = s.label {
-        let ideal = SwipeRecognizer.keyPath(for: label.replacingOccurrences(of: " ", with: ""))
+        let ideal = KeyboardLayout.keyPath(for: label.replacingOccurrences(of: " ", with: ""))
         if ideal.count > 1 {
             svg += "<polyline class=\"ideal\" points=\"" + ideal.map { "\($0.x * u),\($0.y * u)" }.joined(separator: " ") + "\"/>"
         }
@@ -460,7 +294,7 @@ private func strokeSVG(_ s: RecordedStroke) -> String {
     return svg + "</svg>"
 }
 
-private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [String])],
+private func writeReport(rows: [(stroke: RecordedStroke, found: [String])],
                          submits: [RecordedSubmit], files: [String], to out: String) throws {
     var html = """
     <!doctype html><html lang="zh"><meta charset="utf-8"><title>SwipeBoard 测试报告</title>
@@ -479,7 +313,7 @@ private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [St
     </style>
     <h1>SwipeBoard 测试报告</h1>
     <p class="dim">来源：\(files.map { esc(($0 as NSString).lastPathComponent) }.joined(separator: "，"))<br>
-    蓝线：你的轨迹（圆点是起点）；橙色虚线：正确答案经过各键心的理想路线。“新”“旧”是用现在的算法重新识别的结果，“当时”是记录时显示的候选。</p>
+    蓝线：你的轨迹（圆点是起点）；橙色虚线：正确答案经过各键心的理想路线。“现在”是用现在的算法重新识别的结果，“当时”是记录时显示的候选。</p>
     """
     if !submits.isEmpty {
         html += "<h2>打字测试</h2><table><tr><th>题目</th><th>打出</th><th>用时</th><th>错</th></tr>"
@@ -493,7 +327,7 @@ private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [St
         guard !rs.isEmpty else { continue }
         html += "<h2>\(lang == "EN" ? "英文" : "中文")滑动（\(rs.count) 笔）</h2><div class=\"grid\">"
         for r in rs {
-            let ok = r.stroke.label.map { r.new.first == $0 }
+            let ok = r.stroke.label.map { r.found.first == $0 }
             let dur = r.stroke.times.last.map { String(format: "%.0f ms", $0) } ?? ""
             html += "<div class=\"card\(ok == false ? " bad" : "")\">"
             if let l = r.stroke.label {
@@ -502,8 +336,7 @@ private func writeReport(rows: [(stroke: RecordedStroke, new: [String], old: [St
                 html += "<div class=\"dim\">打字测试中的一笔 · \(dur)</div>"
             }
             html += strokeSVG(r.stroke)
-            html += "<div>新：\(esc(r.new.joined(separator: " / ")))</div>"
-            html += "<div class=\"dim\">旧：\(esc(r.old.joined(separator: " / ")))</div>"
+            html += "<div>现在：\(esc(r.found.joined(separator: " / ")))</div>"
             html += "<div class=\"dim\">当时：\(esc(r.stroke.recorded.joined(separator: " / ")))</div></div>"
         }
         html += "</div>"

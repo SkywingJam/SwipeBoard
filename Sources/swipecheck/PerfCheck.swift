@@ -19,7 +19,7 @@ func runPerf(jsonPath: String?) throws {
     m["load_ms"] = Date().timeIntervalSince(t0) * 1000
     m["footprint_mb"] = physFootprintMB()
 
-    // App 包里的 *.bin 是打包时算好的数组（FlatImage）：比较读文本和从文件加载的耗时（各 3 遍取最快的一遍），
+    // App 包里的 *.bin 是打包时算好的数组（FlatImage）：量从文件加载的耗时（3 遍取最快的一遍），
     // 下面每笔都和用文本建的比，结果（文字、单元、提示、分数）必须一模一样。
     let urls = ["words-en", "pinyin-zh", "bigrams-en"].map { Lexicon.url(named: $0)! }
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -29,35 +29,31 @@ func runPerf(jsonPath: String?) throws {
     try zh.lexiconImage.data.write(to: folder.appendingPathComponent("pinyin-zh.bin"))
     try en.bigramImage!.data.write(to: folder.appendingPathComponent("bigrams-en.bin"))
     // App 实际走的加载路径占多少内存：另起进程量，这个进程里已经有从文本建的解码器了。
-    let profile = Process(), profileJSON = folder.appendingPathComponent("profile.json")
+    let profile = Process(), output = Pipe()
     profile.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-    profile.arguments = ["--load-profile", folder.path, "--json", profileJSON.path]
-    profile.standardOutput = FileHandle.nullDevice
+    profile.arguments = ["--load-profile", folder.path]
+    profile.standardOutput = output
     try profile.run()
+    let line = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     profile.waitUntilExit()
-    guard profile.terminationStatus == 0,
-          let loaded = try JSONSerialization.jsonObject(with: Data(contentsOf: profileJSON)) as? [String: Double],
-          let dirty = loaded["loaded_dirty_mb"] else { throw CocoaError(.fileReadCorruptFile) }
+    guard profile.terminationStatus == 0, line.hasPrefix("脏页 "), let dirty = Double(line.dropFirst(3).prefix { $0 != " " }) else { throw CocoaError(.fileReadCorruptFile) }
     m["app_load_dirty_mb"] = dirty
     func loadPacked(_ name: String) throws -> PathDecoder {
         let d = try Lexicon.loadDecoder(named: name, resourceDirectory: folder, sourceDirectory: nil)
         if name == "words-en" { try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil) }
         return d
     }
-    var txtMs = Double.infinity, packedMs = Double.infinity
-    var mismatch = 0
-    for round in 0..<3 {
-        var s = Date()
-        let te = try Lexicon.loadEntries(from: urls[0]), tz = try Lexicon.loadEntries(from: urls[1]), tb = try Lexicon.loadBigrams(from: urls[2])
-        txtMs = min(txtMs, Date().timeIntervalSince(s) * 1000)
-        s = Date()
-        let pe = try loadPacked("words-en"), pz = try loadPacked("pinyin-zh")
+    var packedMs = Double.infinity
+    for _ in 0..<3 {
+        let s = Date()
+        _ = (try loadPacked("words-en"), try loadPacked("pinyin-zh"))
         packedMs = min(packedMs, Date().timeIntervalSince(s) * 1000)
-        if round == 0 { mismatch = lexiconMismatch(pe, te) + lexiconMismatch(pz, tz) + bigramMismatch(pe, tb, te) }
     }
-    m["resources_txt_ms"] = txtMs
     m["resources_packed_ms"] = packedMs
     let enPacked = try loadPacked("words-en"), zhPacked = try loadPacked("pinyin-zh")
+    let entries = try Lexicon.loadEntries(from: urls[0])
+    var mismatch = lexiconMismatch(enPacked, entries) + lexiconMismatch(zhPacked, try Lexicon.loadEntries(from: urls[1]))
+        + bigramMismatch(enPacked, try Lexicon.loadBigrams(from: urls[2]), entries)
     applyParamOverrides(enPacked, lang: "EN")
     applyParamOverrides(zhPacked, lang: "中")
     for id in 0..<en.unitCount {
@@ -160,7 +156,7 @@ func bigramMismatch(_ d: PathDecoder, _ rows: [(String, String, Double)], _ word
     }.count
 }
 
-/// 性能门禁和旧新版解码对比用同一批固定轨迹。
+/// 门禁的测速和识别结果比对（DecoderCheck）用同一批固定轨迹。
 func makePerfStrokes(lang: String, name: String, joiner: String) throws -> [(String, [CGPoint], [Double])] {
     // 合成集抽样用的词单固定在 perf/synthetic-words-*.txt（第一次运行时从当时词表的前 5000 个生成）：
     // 以前每次从当前词表抽，改词表就换了一批样本，前后数字不能比（2026-11-28 清理缩写时 75.0% → 69.3% 就是这样）。
@@ -172,7 +168,7 @@ func makePerfStrokes(lang: String, name: String, joiner: String) throws -> [(Str
         words = text.split(separator: "\n").map(String.init)
     } else {
         let entries = try Lexicon.load(from: Lexicon.url(named: name)!)
-        words = entries.prefix(5000).map(\.0).filter { SwipeRecognizer.keyPath(for: $0).count >= 2 }
+        words = entries.prefix(5000).map(\.0).filter { KeyboardLayout.keyPath(for: $0).count >= 2 }
         try words.joined(separator: "\n").write(to: frozen, atomically: true, encoding: .utf8)
     }
     let common = Array(words.prefix(300))

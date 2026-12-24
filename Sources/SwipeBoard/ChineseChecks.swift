@@ -17,7 +17,7 @@ extension AppLogicChecks {
             func tap(_ action: KeyAction) { c.tap(key(action)) }
             func type(_ s: String) { for ch in s { tap(.char(ch)) } }
             func reset() { c.breakContext(); sink.reset() }
-            func swipe(_ py: String) { v.simulateSwipe(units: SwipeRecognizer.keyPath(for: py)) }
+            func swipe(_ py: String) { v.simulateSwipe(units: KeyboardLayout.keyPath(for: py)) }
 
             swipe("zhoumo")
             check(!c.usingDirectChinese && sink.text == "zhoumo", "默认仍把滑出的拼音发送给系统")
@@ -376,7 +376,7 @@ extension AppLogicChecks {
             c.setDirectChinese(engine)
             let v = KeyboardView(controller: c)
             v.frame = CGRect(x: 0, y: 0, width: 780, height: KeyboardView.height(forWidth: 780).rounded())
-            func swipe(_ py: String) { v.simulateSwipe(units: SwipeRecognizer.keyPath(for: py)) }
+            func swipe(_ py: String) { v.simulateSwipe(units: KeyboardLayout.keyPath(for: py)) }
             func pick(_ word: String) { c.pickChineseChoice(c.allChineseChoices.firstIndex(of: word) ?? 99) }
             swipe("shipin"); pick("食品")
             check(c.predictions.first == "安全", "食品首推安全")
@@ -418,7 +418,7 @@ extension AppLogicChecks {
             c.wordLearningIsSecure = { secure }
             c.chineseMemory = memory
             func key(_ a: KeyAction) { c.tap(KeyboardLayout.keys(for: .letters).first { $0.action == a }!) }
-            func swipe(_ py: String) { c.swipe(SwipeRecognizer.keyPath(for: py)) }
+            func swipe(_ py: String) { c.swipe(KeyboardLayout.keyPath(for: py)) }
             func word(_ py: String, _ text: String) { swipe(py); c.pickChineseChoice(c.allChineseChoices.firstIndex(of: text) ?? 999) }
             func count(_ t: String) -> Int { memory.phrases[t]?.count ?? 0 }
             func start() { c.breakContext(); sink.reset() }
