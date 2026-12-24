@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import simd
 
 /// 一条识别结果。
 public struct SwipeCandidate: Equatable {
@@ -560,82 +561,372 @@ public final class PathDecoder: StrokeRecognizer {
         }
     }
 
-    private final class Rows {
+    /// 识别过程里反复用的可增长缓冲区。用完要调用 free()；元素都是不带引用的简单类型。
+    /// 不用 Array：每笔要追加几万次，省掉每次的唯一性和独占访问检查。
+    private struct Buffer<Element> {
+        private(set) var base: UnsafeMutablePointer<Element>
+        private(set) var count = 0
+        private var capacity: Int
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+            base = .allocate(capacity: self.capacity)
+        }
+
+        func free() { base.deallocate() }
+
+        @inline(__always)
+        mutating func append(_ element: Element) {
+            if count == capacity { grow() }
+            (base + count).initialize(to: element)
+            count &+= 1
+        }
+
+        @inline(never)
+        private mutating func grow() {
+            let bigger = UnsafeMutablePointer<Element>.allocate(capacity: capacity * 2)
+            bigger.moveInitialize(from: base, count: count)
+            base.deallocate()
+            base = bigger
+            capacity *= 2
+        }
+
+        @inline(__always) mutating func removeAll() { count = 0 }
+    }
+
+    /// 等宽的行，分块分配，地址在 reset 之前不变。用完要调用 free()。
+    private struct Rows {
         private let width: Int
-        private let rowsPerBlock = 128
-        private var blocks: [UnsafeMutablePointer<Double>] = []
+        private var blocks = Buffer<UnsafeMutablePointer<Double>>(capacity: 32)
         private var used = 0
 
         init(width: Int) { self.width = width }
 
-        deinit {
-            for block in blocks { block.deallocate() }
+        func free() {
+            for i in 0..<blocks.count { blocks.base[i].deallocate() }
+            blocks.free()
         }
 
         @inline(__always)
-        func append() -> UnsafeMutablePointer<Double> {
+        mutating func append() -> UnsafeMutablePointer<Double> {
             let block = used >> 7
-            if block == blocks.count {
-                let storage = UnsafeMutablePointer<Double>.allocate(capacity: rowsPerBlock * width)
-                blocks.append(storage)
-            }
-            let offset = (used & 127) * width
-            used += 1
-            return blocks[block] + offset
+            if block == blocks.count { blocks.append(.allocate(capacity: 128 * width)) }
+            let row = blocks.base[block] + (used & 127) &* width
+            used &+= 1
+            return row
         }
 
-        @inline(__always) func removeLast() { used -= 1 }
-        @inline(__always) func reset() { used = 0 }
+        @inline(__always) mutating func removeLast() { used &-= 1 }
+        @inline(__always) mutating func reset() { used = 0 }
     }
 
-    /// 维护当前层前 beamWidth 小的 rank 的最大堆，提供精确剪枝阈值。
+    /// 维护当前层前 capacity 小的 rank 的最大堆，提供精确剪枝阈值。用完要调用 free()。
     private struct TopKThreshold {
-        private var heap: [Double] = []
+        private let heap: UnsafeMutablePointer<Double>
+        private var count = 0
         private let capacity: Int
-        var threshold: Double = .infinity
+        private(set) var threshold: Double = .infinity
 
         init(capacity: Int) {
-            self.capacity = capacity
-            if capacity > 0 { heap.reserveCapacity(capacity) }
+            self.capacity = max(0, capacity)
+            heap = .allocate(capacity: self.capacity + 1)
         }
+
+        func free() { heap.deallocate() }
 
         @inline(__always)
         mutating func reset() {
-            heap.removeAll(keepingCapacity: true)
+            count = 0
             threshold = .infinity
         }
 
         @inline(__always)
         mutating func insert(_ value: Double) {
-            guard capacity > 0 else { return }
-            if heap.count < capacity {
-                heap.append(value)
-                var i = heap.count - 1
-                while i > 0 {
-                    let parent = (i - 1) >> 1
-                    if heap[parent] < value {
-                        heap[i] = heap[parent]
-                        i = parent
-                    } else { break }
+            if count < capacity {
+                // 没满之前阈值是无穷大，用不到堆序，满的那一刻再一次建好。
+                heap[count] = value
+                count &+= 1
+                if count == capacity {
+                    var i = count >> 1
+                    while i > 0 {
+                        i &-= 1
+                        sink(heap[i], at: i)
+                    }
+                    threshold = heap[0]
                 }
-                heap[i] = value
-                if heap.count == capacity { threshold = heap[0] }
-            } else if value < heap[0] {
-                var i = 0
-                let count = heap.count
-                while true {
-                    let left = (i << 1) + 1
-                    if left >= count { break }
-                    let right = left + 1
-                    let largest = (right < count && heap[right] > heap[left]) ? right : left
-                    if heap[largest] > value {
-                        heap[i] = heap[largest]
-                        i = largest
-                    } else { break }
-                }
-                heap[i] = value
+            } else if value < threshold {
+                sink(value, at: 0)
                 threshold = heap[0]
             }
+        }
+
+        /// 把 value 放进以 hole 为根的子堆。
+        @inline(__always)
+        private func sink(_ value: Double, at hole: Int) {
+            var i = hole
+            while true {
+                var child = (i << 1) &+ 1
+                if child >= count { break }
+                if child &+ 1 < count, heap[child &+ 1] > heap[child] { child &+= 1 }
+                if heap[child] <= value { break }
+                heap[i] = heap[child]
+                i = child
+            }
+            heap[i] = value
+        }
+    }
+
+    /// 从 next 里按顺序取出 rank < cutoff 的状态写进 beam。超过 width 个时只留 rank 最小的 width 个，
+    /// 按 rank 从小到大排，相等的保持原来的先后（这个先后会影响同分候选的次序）。
+    /// threshold 是 next 里第 width 小的 rank，不到 width 个时是无穷大。
+    private static func select(_ next: Buffer<State>, below cutoff: Double, threshold: Double, width: Int,
+                               order: inout [(rank: Double, index: Int32)], into beam: inout Buffer<State>) {
+        beam.removeAll()
+        var kept = 0
+        for i in 0..<next.count where next.base[i].rank < cutoff { kept += 1 }
+        if kept <= width {
+            for i in 0..<next.count where next.base[i].rank < cutoff { beam.append(next.base[i]) }
+            return
+        }
+        guard width > 0 else { return }
+        // 桶排序：先按 rank 的大小分到约等于元素个数的桶里（稳定），再用插入排序理顺桶内。
+        var low = Double.infinity, count = 0
+        for i in 0..<next.count where next.base[i].rank <= threshold {
+            low = min(low, next.base[i].rank)
+            count += 1
+        }
+        let buckets = 1024
+        let scale = threshold > low ? Double(buckets - 1) / (threshold - low) : 0
+        if order.count < count { order = Array(repeating: (0, 0), count: count * 2) }
+        order.withUnsafeMutableBufferPointer { order in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: buckets + 1) { start in
+                start.initialize(repeating: 0)
+                @inline(__always) func bucket(_ rank: Double) -> Int { min(buckets - 1, Int((rank - low) * scale)) }
+                for i in 0..<next.count where next.base[i].rank <= threshold { start[bucket(next.base[i].rank) + 1] += 1 }
+                for b in 1...buckets { start[b] += start[b - 1] }
+                for i in 0..<next.count where next.base[i].rank <= threshold {
+                    let b = bucket(next.base[i].rank)
+                    order[Int(start[b])] = (next.base[i].rank, Int32(i))
+                    start[b] += 1
+                }
+            }
+            for i in 1..<max(1, count) {
+                let item = order[i]
+                var j = i
+                while j > 0, order[j - 1].rank > item.rank {
+                    order[j] = order[j - 1]
+                    j -= 1
+                }
+                if j != i { order[j] = item }
+            }
+            for i in 0..<width { beam.append(next.base[Int(order[i].index)]) }
+        }
+    }
+
+    /// 前缀树各数组的指针，只在 withTrie 里有效。
+    private struct Trie {
+        let nodeCount: Int
+        let masks: UnsafePointer<UInt32>
+        let childBase: UnsafePointer<Int32>
+        let children: UnsafePointer<Int32>
+        let unitAt: UnsafePointer<Int32>
+    }
+
+    private func withTrie<R>(_ body: (Trie) -> R) -> R {
+        childMasks.withUnsafeBufferPointer { masks in
+            childBase.withUnsafeBufferPointer { base in
+                packedChildren.withUnsafeBufferPointer { children in
+                    unitAt.withUnsafeBufferPointer { units in
+                        body(Trie(nodeCount: masks.count, masks: masks.baseAddress!, childBase: base.baseAddress!,
+                                  children: children.baseAddress!, unitAt: units.baseAddress!))
+                    }
+                }
+            }
+        }
+    }
+
+    /// 一笔轨迹对各个键、各条键间连线的代价。用完要调用 free()。
+    private struct PathCosts {
+        let n: Int
+        /// DP 行按 4 个一组推进，最后一组可能越过第 n 个点：每行多留 4 格，对应的键距代价是无穷大，不影响结果。
+        let stride: Int
+        private let points: [CGPoint]
+        private let centers: [CGPoint]
+        private let lineScale: Double
+        private let backWeight: Double
+        /// 第 k 个键从 k * stride 起：每个点离键心的代价。
+        let key: UnsafeMutablePointer<Double>
+        /// 同样的排列：从这个点到终点的最小键距代价。
+        let suffixMin: UnsafeMutablePointer<Double>
+        private var slab: Rows
+        private let table: UnsafeMutablePointer<UnsafePointer<Double>?>
+
+        init(_ points: [CGPoint], centers: [CGPoint], params p: Params) {
+            n = points.count
+            stride = n + 4
+            self.points = points
+            self.centers = centers
+            lineScale = p.lineWeight / Double(n)
+            backWeight = p.backWeight
+            key = .allocate(capacity: 26 * stride)
+            key.initialize(repeating: .infinity, count: 26 * stride)
+            suffixMin = .allocate(capacity: 26 * stride)
+            suffixMin.initialize(repeating: .infinity, count: 26 * stride)
+            slab = Rows(width: 2 * stride + 1)
+            table = .allocate(capacity: 676)
+            table.initialize(repeating: nil, count: 676)
+            for k in 0..<26 {
+                let c = centers[k], cost = key + k * stride, suffix = suffixMin + k * stride
+                for i in 0..<n {
+                    let dx = Double(points[i].x - c.x), dy = Double(points[i].y - c.y)
+                    let d2 = dx * dx + dy * dy
+                    cost[i] = p.keyWeight * d2
+                    if p.keyHuber > 0, d2 > p.keyHuber * p.keyHuber {
+                        cost[i] = p.keyWeight * p.keyHuber * (2 * d2.squareRoot() - p.keyHuber)
+                    }
+                }
+                // 只有第一个字母能对齐第 0 个点、只有最后一个字母能对齐最后一个点，所以这里改的就是首尾字母的代价。
+                if p.startKeyWeight != 1 { cost[0] *= p.startKeyWeight }
+                if p.endKeyWeight != 1 { cost[n - 1] *= p.endKeyWeight }
+                var m = Double.infinity
+                for i in Swift.stride(from: n - 1, through: 0, by: -1) {
+                    m = min(m, cost[i])
+                    suffix[i] = m
+                }
+            }
+        }
+
+        func free() {
+            key.deallocate()
+            suffixMin.deallocate()
+            slab.free()
+            table.deallocate()
+        }
+
+        /// 从键 a 到键 b 的连线：前 n + 1 个是到第 i 个点之前的累计偏离代价，从 stride + 1 起是累计往回走的代价。用到时才算。
+        @inline(__always)
+        mutating func line(from a: Int, to b: Int) -> UnsafePointer<Double> {
+            if let known = table[a &* 26 &+ b] { return known }
+            return makeLine(from: a, to: b)
+        }
+
+        @inline(never)
+        private mutating func makeLine(from a: Int, to b: Int) -> UnsafePointer<Double> {
+            let pre = slab.append(), back = pre + (stride + 1)
+            pre.initialize(repeating: 0, count: 2 * stride + 1)
+            let s = centers[a], e = centers[b]
+            let len = max(s.distance(to: e), 0.001)
+            let ux = Double((e.x - s.x) / len), uy = Double((e.y - s.y) / len)
+            var preAcc = 0.0, backAcc = 0.0
+            for i in 0..<n {
+                preAcc += Double(Geometry.distanceSquared(points[i], segment: s, e))
+                pre[i + 1] = lineScale * preAcc
+                if i > 0 {
+                    let along = Double(points[i].x - points[i - 1].x) * ux + Double(points[i].y - points[i - 1].y) * uy
+                    backAcc += max(0, -along)
+                    back[i] = backWeight * backAcc
+                }
+            }
+            table[a * 26 + b] = UnsafePointer(pre)
+            return UnsafePointer(pre)
+        }
+
+        /// 上一个字母 a 的 DP 行推进到字母 b，写进 out，返回这一行的最小值。
+        /// 对每个 i：out[i] = min(row[j] - pre[j+1] - back[j], j < i) + pre[i+1] + back[i] + key[i]。
+        /// 加减法的顺序和逐点算一样，只有取最小值换了结合顺序，所以结果逐位相同。
+        @inline(__always)
+        mutating func advance(_ row: UnsafePointer<Double>, firstFinite: Int, from a: Int, to b: Int,
+                              into out: UnsafeMutablePointer<Double>) -> Double {
+            let entry = line(from: a, to: b)
+            let pre = UnsafeRawPointer(entry), back = UnsafeRawPointer(entry + (stride &+ 1))
+            let cost = UnsafeRawPointer(key + b &* stride)
+            let from = UnsafeRawPointer(row), to = UnsafeMutableRawPointer(out)
+            var carry = SIMD2<Double>(repeating: .infinity), best = carry
+            var at = (firstFinite &+ 1) &* 8
+            let end = n &* 8
+            @inline(__always) func load(_ p: UnsafeRawPointer, _ offset: Int) -> SIMD2<Double> {
+                p.loadUnaligned(fromByteOffset: offset, as: SIMD2<Double>.self)
+            }
+            while at < end {
+                let c0 = (load(from, at &- 8) - load(pre, at)) - load(back, at &- 8)
+                let c1 = (load(from, at &+ 8) - load(pre, at &+ 16)) - load(back, at &+ 8)
+                // 组内的前缀最小值，再和前面各组的最小值比。
+                let m0 = simd_min(c0, SIMD2(.infinity, c0.x))
+                let m1 = simd_min(simd_min(c1, SIMD2(.infinity, c1.x)), SIMD2(repeating: m0.y))
+                let v0 = ((simd_min(m0, carry) + load(pre, at &+ 8)) + load(back, at)) + load(cost, at)
+                let v1 = ((simd_min(m1, carry) + load(pre, at &+ 24)) + load(back, at &+ 16)) + load(cost, at &+ 16)
+                carry = simd_min(carry, SIMD2(repeating: m1.y))
+                to.storeBytes(of: v0, toByteOffset: at, as: SIMD2<Double>.self)
+                to.storeBytes(of: v1, toByteOffset: at &+ 16, as: SIMD2<Double>.self)
+                best = simd_min(best, simd_min(v0, v1))
+                at &+= 32
+            }
+            return min(best.x, best.y)
+        }
+    }
+
+    /// 束搜索里正在生成的下一层。放在结构体里而不是一组嵌套函数捕获的变量，编译器才不会给每次访问加运行时检查。
+    private struct Expansion {
+        static let eps = 1e-9
+        let trie: Trie
+        let learned: LearnedUnits?
+        let margin: Double
+        var costs: PathCosts
+        var rows: Rows
+        var next: Buffer<State>
+        var topK: TopKThreshold
+        var bestFinished = Double.infinity
+
+        /// 把一条路径接上前缀树里 node 的每个子字母。
+        @inline(__always)
+        mutating func expand(_ node: Int, from s: State, units: InlineUnits, lm: Double) {
+            let cutoff = bestFinished + margin, thresholdAtEntry = topK.threshold
+            let baseLB = s.best + lm - Self.eps
+            if baseLB >= cutoff || baseLB > thresholdAtEntry { return }
+
+            let known = node < trie.nodeCount
+            let baseMask = known ? trie.masks[node] : 0
+            var mask = baseMask
+            if let learned { mask |= learned.childMasks[node] ?? 0 }
+            var child = known ? Int(trie.childBase[node]) : 0
+            let lastKey = Int(s.lastKey), firstFinite = Int(s.firstFinite), start = firstFinite &+ 1
+            while mask != 0 {
+                let l = mask.trailingZeroBitCount
+                mask &= mask &- 1
+                let ch: Int
+                if baseMask & (1 << UInt32(l)) != 0 {
+                    ch = Int(trie.children[child])
+                    child &+= 1
+                } else {
+                    ch = learned!.children[node * 26 + l]!
+                }
+                if l == lastKey {
+                    // 重复字母不推进 DP，行照抄（上一层的行会被覆盖）。
+                    // 和进来时的阈值比，不用更新后的：next 里留下几个决定 select 排不排序，会影响同分候选的次序。
+                    let rank = s.best + lm
+                    if rank >= cutoff || rank > thresholdAtEntry { continue }
+                    let out = rows.append()
+                    (out + firstFinite).update(from: s.row + firstFinite, count: costs.stride - firstFinite)
+                    push(State(node: ch, lastKey: l, firstFinite: firstFinite, units: units, lm: lm, row: out, best: s.best))
+                } else if start < costs.n {
+                    let lb = s.best + costs.suffixMin[l &* costs.stride &+ start] + lm - Self.eps
+                    if lb >= cutoff || lb > topK.threshold { continue }
+                    let out = rows.append()
+                    let best = costs.advance(s.row, firstFinite: firstFinite, from: lastKey, to: l, into: out)
+                    let rank = best + lm
+                    if rank >= cutoff || rank > topK.threshold {
+                        rows.removeLast()
+                        continue
+                    }
+                    push(State(node: ch, lastKey: l, firstFinite: start, units: units, lm: lm, row: out, best: best))
+                }
+            }
+        }
+
+        @inline(__always)
+        private mutating func push(_ state: State) {
+            next.append(state)
+            topK.insert(state.rank)
         }
     }
 
@@ -705,268 +996,63 @@ public final class PathDecoder: StrokeRecognizer {
             ? min(p.maxSamples, max(p.minSamples, Int(min(length * p.samplesPerKey, Double(p.maxSamples))) + 1))
             : p.minSamples
         let pts = Geometry.resample(rawInput, count: n)
-        let inf = Double.infinity
-
-        // 连续内存块存 keyDist / keyCost / suffixMinKeyCost
-        var keyDist = [Double](repeating: 0, count: 26 * n)
-        var keyCost = [Double](repeating: 0, count: 26 * n)
-        var suffixMinKeyCost = [Double](repeating: 0, count: 26 * n)
-        for k in 0..<26 {
-            let c = keyCenters[k]
-            let base = k * n
-            for i in 0..<n {
-                let dx = Double(pts[i].x - c.x), dy = Double(pts[i].y - c.y)
-                let d2 = dx * dx + dy * dy
-                keyDist[base + i] = d2
-                keyCost[base + i] = p.keyWeight * d2
-                if p.keyHuber > 0, d2 > p.keyHuber * p.keyHuber {
-                    keyCost[base + i] = p.keyWeight * p.keyHuber * (2 * d2.squareRoot() - p.keyHuber)
-                }
-            }
-            // 只有第一个字母能对齐第 0 个点、只有最后一个字母能对齐最后一个点，所以这里改的就是首尾字母的代价。
-            if p.startKeyWeight != 1 { keyCost[base] *= p.startKeyWeight }
-            if p.endKeyWeight != 1 { keyCost[base + n - 1] *= p.endKeyWeight }
-            var m = keyCost[base + n - 1]
-            suffixMinKeyCost[base + n - 1] = m
-            var i = n - 2
-            while i >= 0 {
-                let v = keyCost[base + i]
-                if v < m { m = v }
-                suffixMinKeyCost[base + i] = m
-                i -= 1
-            }
-        }
-
-        let lineScale = p.lineWeight / Double(n)
-        // 平铺 676 槽位线前缀缓存，零字典哈希、零 ARC。每个槽位存 (n+1) 个 pre 和 n 个 back。
-        let lineStride = 2 * n + 1
-        var lineTable = [UnsafePointer<Double>?](repeating: nil, count: 676)
-        let lineSlab = Rows(width: lineStride)
-
-        @inline(__always)
-        func linePrefix(_ a: Int, _ b: Int) -> UnsafePointer<Double> {
-            let key = a * 26 + b
-            if let ptr = lineTable[key] { return ptr }
-            let buf = lineSlab.append()
-            let s = keyCenters[a], e = keyCenters[b]
-            let len = max(s.distance(to: e), 0.001)
-            let ux = Double((e.x - s.x) / len), uy = Double((e.y - s.y) / len)
-            var preAcc = 0.0
-            var backAcc = 0.0
-            let backPtr = buf + (n + 1)
-            buf[0] = 0
-            backPtr[0] = 0
-            for i in 0..<n {
-                preAcc += Double(Geometry.distanceSquared(pts[i], segment: s, e))
-                buf[i + 1] = lineScale * preAcc
-                if i > 0 {
-                    let along = Double(pts[i].x - pts[i - 1].x) * ux + Double(pts[i].y - pts[i - 1].y) * uy
-                    backAcc += max(0, -along)
-                    backPtr[i] = p.backWeight * backAcc
-                }
-            }
-            let ptr = UnsafePointer(buf)
-            lineTable[key] = ptr
-            return ptr
-        }
 
         var finished: [(units: InlineUnits, score: Double)] = []
-        var bestFinished = inf
-        let margin = 25.0
-        let eps = 1e-9
-
-        var currentRows = Rows(width: n)
-        var nextRows = Rows(width: n)
-        var beam: [State] = []
-        beam.reserveCapacity(p.beamWidth)
-        let startR2 = Double(p.startRadius * p.startRadius)
-
-        // 层 0 初始化（根节点）
-        for k in 0..<26 {
-            let baseCh = baseChild(of: 0, letter: k)
-            let ch = baseCh >= 0 ? baseCh : (learned?.children[k] ?? -1)
-            guard ch >= 0, keyDist[k * n] < startR2 else { continue }
-            let row = currentRows.append()
-            row.update(repeating: inf, count: n)
-            row[0] = keyCost[k * n]
-            beam.append(State(node: ch, lastKey: k, firstFinite: 0, units: InlineUnits(), lm: 0, row: UnsafePointer(row), best: row[0]))
-        }
-
-        var next: [State] = []
-        next.reserveCapacity(p.beamWidth * 2)
-        var topK = TopKThreshold(capacity: p.beamWidth)
-
-        let baseNodeCount = childMasks.count
-        let hasLearned = learned != nil
         let average = kind == .pinyin && p.averagePinyinBonus
+        withTrie { trie in
+            var search = Expansion(trie: trie, learned: learned, margin: 25,
+                                   costs: PathCosts(pts, centers: keyCenters, params: p),
+                                   rows: Rows(width: n + 4), next: Buffer(capacity: p.beamWidth * 4),
+                                   topK: TopKThreshold(capacity: p.beamWidth))
+            var currentRows = Rows(width: n + 4)
+            var beam = Buffer<State>(capacity: p.beamWidth)
+            var order: [(rank: Double, index: Int32)] = []
+            defer {
+                search.costs.free(); search.rows.free(); search.next.free(); search.topK.free()
+                currentRows.free(); beam.free()
+            }
 
-        keyCost.withUnsafeBufferPointer { kcBuf in
-            suffixMinKeyCost.withUnsafeBufferPointer { smBuf in
-                childMasks.withUnsafeBufferPointer { maskBuf in
-                    childBase.withUnsafeBufferPointer { baseBuf in
-                        packedChildren.withUnsafeBufferPointer { packBuf in
-                            unitAt.withUnsafeBufferPointer { unitAtBuf in
-                                let kcBase = kcBuf.baseAddress!
-                                let smBase = smBuf.baseAddress!
-                                let maskPtr = maskBuf.baseAddress!
-                                let basePtr = baseBuf.baseAddress!
-                                let packPtr = packBuf.baseAddress!
-                                let unitAtPtr = unitAtBuf.baseAddress!
+            // 层 0：第一个字母对齐起点。
+            let start = pts[0], startR2 = Double(p.startRadius * p.startRadius)
+            for k in 0..<26 {
+                let baseCh = baseChild(of: 0, letter: k)
+                let ch = baseCh >= 0 ? baseCh : (learned?.children[k] ?? -1)
+                let dx = Double(start.x - keyCenters[k].x), dy = Double(start.y - keyCenters[k].y)
+                guard ch >= 0, dx * dx + dy * dy < startR2 else { continue }
+                let row = currentRows.append()
+                row.update(repeating: .infinity, count: search.costs.stride)
+                row[0] = search.costs.key[k * search.costs.stride]
+                beam.append(State(node: ch, lastKey: k, firstFinite: 0, units: InlineUnits(), lm: 0, row: row, best: row[0]))
+            }
 
-                                @inline(__always)
-                                func advance(_ row: UnsafePointer<Double>, firstFinite: Int, from a: Int, to b: Int,
-                                             into out: UnsafeMutablePointer<Double>) -> Double {
-                                    let entry = linePrefix(a, b)
-                                    let pre = entry
-                                    let back = entry + (n + 1)
-                                    let kc = kcBase + b * n
-                                    let start = firstFinite + 1
-                                    var runMin = (row[start - 1] - pre[start]) - back[start - 1]
-                                    var v = ((runMin + pre[start + 1]) + back[start]) + kc[start]
-                                    out[start] = v
-                                    var best = v
-                                    var i = start + 1
-                                    while i < n {
-                                        let cand = (row[i - 1] - pre[i]) - back[i - 1]
-                                        if cand < runMin { runMin = cand }
-                                        v = ((runMin + pre[i + 1]) + back[i]) + kc[i]
-                                        out[i] = v
-                                        if v < best { best = v }
-                                        i += 1
-                                    }
-                                    return best
-                                }
-
-                                @inline(__always)
-                                func expandNode(_ node: Int, lastKey: Int, firstFinite: Int, units: InlineUnits,
-                                                lm: Double, row: UnsafePointer<Double>, parentBest: Double) {
-                                    let cutoff = bestFinished + margin
-                                    let thresh = topK.threshold
-                                    let baseLB = parentBest + lm - eps
-                                    if baseLB >= cutoff || baseLB > thresh { return }
-
-                                    let bMask: UInt32 = node < baseNodeCount ? maskPtr[node] : 0
-                                    let lMask: UInt32 = hasLearned ? (learned!.childMasks[node] ?? 0) : 0
-                                    var mask = bMask | lMask
-                                    if mask == 0 { return }
-
-                                    let nextStart = firstFinite + 1
-                                    let canAdvance = nextStart < n
-                                    var packIdx = node < baseNodeCount ? Int(basePtr[node]) : 0
-
-                                    if lMask == 0 {
-                                        while mask != 0 {
-                                            let l = mask.trailingZeroBitCount
-                                            mask &= mask &- 1
-                                            let ch = Int(packPtr[packIdx])
-                                            packIdx += 1
-                                            if l == lastKey {
-                                                let rank = parentBest + lm
-                                                if rank >= cutoff || rank > thresh { continue }
-                                                let out = nextRows.append()
-                                                (out + firstFinite).update(from: row + firstFinite, count: n - firstFinite)
-                                                next.append(State(node: ch, lastKey: l, firstFinite: firstFinite,
-                                                                  units: units, lm: lm, row: UnsafePointer(out), best: parentBest))
-                                                topK.insert(rank)
-                                            } else if canAdvance {
-                                                let lb = parentBest + smBase[l * n + nextStart] + lm - eps
-                                                if lb >= cutoff || lb > topK.threshold { continue }
-                                                let out = nextRows.append()
-                                                let best = advance(row, firstFinite: firstFinite, from: lastKey, to: l, into: out)
-                                                let rank = best + lm
-                                                if rank >= cutoff || rank > topK.threshold {
-                                                    nextRows.removeLast()
-                                                    continue
-                                                }
-                                                next.append(State(node: ch, lastKey: l, firstFinite: nextStart,
-                                                                  units: units, lm: lm, row: UnsafePointer(out), best: best))
-                                                topK.insert(rank)
-                                            }
-                                        }
-                                    } else {
-                                        let edgeBase = node * 26
-                                        while mask != 0 {
-                                            let l = mask.trailingZeroBitCount
-                                            let bit: UInt32 = 1 << l
-                                            mask &= mask &- 1
-                                            let ch: Int
-                                            if bMask & bit != 0 {
-                                                ch = Int(packPtr[packIdx])
-                                                packIdx += 1
-                                            } else {
-                                                ch = learned!.children[edgeBase + l]!
-                                            }
-                                            if l == lastKey {
-                                                let rank = parentBest + lm
-                                                if rank >= cutoff || rank > thresh { continue }
-                                                let out = nextRows.append()
-                                                (out + firstFinite).update(from: row + firstFinite, count: n - firstFinite)
-                                                next.append(State(node: ch, lastKey: l, firstFinite: firstFinite,
-                                                                  units: units, lm: lm, row: UnsafePointer(out), best: parentBest))
-                                                topK.insert(rank)
-                                            } else if canAdvance {
-                                                let lb = parentBest + smBase[l * n + nextStart] + lm - eps
-                                                if lb >= cutoff || lb > topK.threshold { continue }
-                                                let out = nextRows.append()
-                                                let best = advance(row, firstFinite: firstFinite, from: lastKey, to: l, into: out)
-                                                let rank = best + lm
-                                                if rank >= cutoff || rank > topK.threshold {
-                                                    nextRows.removeLast()
-                                                    continue
-                                                }
-                                                next.append(State(node: ch, lastKey: l, firstFinite: nextStart,
-                                                                  units: units, lm: lm, row: UnsafePointer(out), best: best))
-                                                topK.insert(rank)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                while !beam.isEmpty {
-                                    topK.reset()
-                                    for s in beam {
-                                        let node = Int(s.node)
-                                        let baseUnit = node < baseNodeCount ? Int(unitAtPtr[node]) : -1
-                                        let u = baseUnit >= 0 ? baseUnit : (hasLearned ? (learned!.terminal[node] ?? -1) : -1)
-                                        let usable = u >= 0 && (s.units.isEmpty || canJoin(u))
-                                        if usable {
-                                            let bonus = hasLearned ? s.units.bonusDelta(u, bonuses: learned!.bonus, average: average) : 0
-                                            let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
-                                                + (s.units.isEmpty ? 0 : p.wordPenalty)
-                                            let end = s.row[n - 1]
-                                            if end < inf {
-                                                let total = end + lm
-                                                finished.append((s.units.appending(u), total))
-                                                if total < bestFinished { bestFinished = total }
-                                            }
-                                            if Int(s.units.count) + 1 < maxUnits, canJoin(u) {
-                                                expandNode(0, lastKey: Int(s.lastKey), firstFinite: Int(s.firstFinite),
-                                                           units: s.units.appending(u), lm: lm, row: s.row, parentBest: s.best)
-                                            }
-                                        }
-                                        expandNode(node, lastKey: Int(s.lastKey), firstFinite: Int(s.firstFinite),
-                                                   units: s.units, lm: s.lm, row: s.row, parentBest: s.best)
-                                    }
-                                    let cutoff = bestFinished + margin
-                                    var kept = 0
-                                    for i in next.indices where next[i].rank < cutoff {
-                                        if i != kept { next[kept] = next[i] }
-                                        kept += 1
-                                    }
-                                    if kept < next.count { next.removeLast(next.count - kept) }
-                                    if next.count > p.beamWidth {
-                                        next.sort { $0.rank < $1.rank }
-                                        next.removeLast(next.count - p.beamWidth)
-                                    }
-                                    swap(&beam, &next)
-                                    next.removeAll(keepingCapacity: true)
-                                    swap(&currentRows, &nextRows)
-                                    nextRows.reset()
-                                }
-                            }
+            while beam.count > 0 {
+                search.topK.reset()
+                for i in 0..<beam.count {
+                    let s = beam.base[i]
+                    let node = Int(s.node)
+                    var u = node < trie.nodeCount ? Int(trie.unitAt[node]) : -1
+                    if u < 0, let learned { u = learned.terminal[node] ?? -1 }
+                    if u >= 0, s.units.isEmpty || canJoin(u) {
+                        let bonus = learned.map { s.units.bonusDelta(u, bonuses: $0.bonus, average: average) } ?? 0
+                        let lm = s.lm + p.freqWeight * cost(u, after: s.units.last) - bonus
+                            + (s.units.isEmpty ? 0 : p.wordPenalty)
+                        let end = s.row[n - 1]
+                        if end < .infinity {
+                            let total = end + lm
+                            finished.append((s.units.appending(u), total))
+                            if total < search.bestFinished { search.bestFinished = total }
+                        }
+                        if Int(s.units.count) + 1 < maxUnits, canJoin(u) {
+                            search.expand(0, from: s, units: s.units.appending(u), lm: lm)
                         }
                     }
+                    search.expand(node, from: s, units: s.units, lm: s.lm)
                 }
+                Self.select(search.next, below: search.bestFinished + search.margin, threshold: search.topK.threshold,
+                            width: p.beamWidth, order: &order, into: &beam)
+                search.next.removeAll()
+                swap(&currentRows, &search.rows)
+                search.rows.reset()
             }
         }
 
