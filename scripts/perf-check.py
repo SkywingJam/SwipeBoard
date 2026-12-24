@@ -1,92 +1,104 @@
-"""性能检测：输入逻辑、解码结果对比和 perf/thresholds.json 中的指标。
+"""门禁：输入逻辑、识别结果和存档逐笔比对，以及 perf/thresholds.json 里的性能和准确率指标。
 
-用法：python3 scripts/perf-check.py [--record]
-- 不带参数：检测并打印，超标且没有有效放行记录时退出码为 1。
+用法：python3 scripts/perf-check.py [--record] [--full]
+- 不带参数：检测并打印，超标且没有有效放行记录时退出码为 1。约一分半，识别没变时约一分钟。
 - --record：把这次结果追加到 perf/history.jsonl（提交新功能前用，和功能一起提交）。
+- --full：识别没变也重新比对。
+
+识别比对的结果只由识别代码、词表、评测数据和编译器决定。这些和上次通过时完全相同，就沿用上次的结果
+（存在 ~/Library/Caches/SwipeBoard-perf-check，各个 worktree 共用）。
 
 真实数据准确率（阈值里标了 "requires": "eval_data" 的指标）用仓库外的评测数据文件夹：
 $SWIPEBOARD_EVAL_DIR，没设时 ~/Working Bench/SwipeBoard-data（见 docs/development.md“评测数据”）。
-默认目录不存在时标成“未测”，并跳过真轨迹解码对比。指定目录或默认目录存在时，先校验四份固定评测集。
-旧版解码对比约需几分钟。
+默认目录不存在时标成“未测”，只比合成轨迹。
 
 放行（perf/waivers.json）：超标但有正当理由时，加一条
   {"metric": "指标名", "allow": 放宽到的值, "reason": "理由", "expires": "YYYY-MM-DD"}
 理由为空、到期日不是合法日期或已过期、或实测值超过 allow，都不算放行。
 """
 import datetime
+import glob
+import hashlib
 import json
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
+CHECK, APP = ".build/release/swipecheck", ".build/release/SwipeBoard"
+# SwipeCore 里和识别无关的文件。新文件默认算有关，宁可多比一次。
+UNRELATED = {"InputController", "DirectChinese", "ChineseMemory", "ChinesePrediction", "ChineseRanking", "ChineseTable",
+             "Fling", "ImplicitLabeler", "LexiconStartupNotice", "SplitPinyinLearning"}
 
 
-def run(cmd, *, env=None):
-    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if r.returncode != 0:
-        print(r.stdout[-3000:], r.stderr[-3000:])
-        sys.exit(f"命令失败：{' '.join(cmd)}")
-    return r.stdout
+def start(cmd):
+    """低优先级跑，结束后用 finish 取输出。"""
+    return cmd, subprocess.Popen(["nice", "-n", "10"] + cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
-print("编译……")
-run(["swift", "build", "-c", "release", "-j", "4"])
+def finish(job):
+    cmd, p = job
+    out = p.communicate()[0]
+    if p.returncode != 0:
+        print("\n".join(l for l in out.splitlines() if "FAIL" in l) or out[-3000:])
+        sys.exit(f"没通过：{' '.join(cmd)}")
+    return out
+
+
+def decoder_inputs(eval_dir):
+    files = [f for f in glob.glob("Sources/SwipeCore/*.swift") if os.path.basename(f)[:-6] not in UNRELATED]
+    files += [f"Sources/swipecheck/{n}.swift" for n in ("DecoderCheck", "ReplayEval", "PerfCheck")]
+    files += ["Package.swift", "perf/decoder-golden.json", "perf/replay-digests.json"] + glob.glob("Resources/*.txt") + glob.glob("perf/synthetic-words-*.txt")
+    if eval_dir:
+        files += [f for part in ("user/train", "user/test", "futo") for f in glob.glob(f"{eval_dir}/{part}/*.jsonl")]
+    h = hashlib.sha256((platform.mac_ver()[0] + subprocess.check_output(["swift", "--version"], text=True, stderr=subprocess.DEVNULL)).encode())
+    for f in sorted(files):
+        h.update(f.encode() + b"\0" + hashlib.sha256(open(f, "rb").read()).digest())
+    return h.hexdigest()
+
+
+print("编译……", flush=True)
+build = subprocess.run(["nice", "-n", "10", "swift", "build", "-c", "release", "-j", os.environ.get("SWIPEBOARD_JOBS", "4")], capture_output=True, text=True)
+if build.returncode != 0:
+    sys.exit(build.stdout[-3000:] + "\n编译失败")
 
 eval_dir = os.environ.get("SWIPEBOARD_EVAL_DIR", os.path.expanduser("~/Working Bench/SwipeBoard-data"))
 have_data = "SWIPEBOARD_EVAL_DIR" in os.environ or os.path.lexists(eval_dir)
-if have_data:
-    print("固定评测集校验……", flush=True)
-    check = subprocess.run([".build/release/swipecheck", "--check-replay-data", eval_dir])
-    if check.returncode != 0:
-        sys.exit("固定评测集校验失败")
 
-print("输入逻辑检查……")
-out = run([".build/release/swipecheck"])
-# App 这一层的无界面检查（滑动删词、移动键盘时收起等，见 Sources/SwipeBoard/AppLogicChecks.swift），一起计数。
-out += run([".build/release/SwipeBoard", "--check-logic"])
-fails = [l for l in out.splitlines() if "FAIL" in l]
-oks = sum(1 for l in out.splitlines() if l.startswith("  ok"))
-if fails:
-    print("\n".join(fails))
-    sys.exit(f"输入逻辑检查有 {len(fails)} 项失败")
-if oks == 0:
-    sys.exit("输入逻辑检查没有执行任何一项（输出格式变了？）")
-print(f"  {oks} 项全部通过")
-
-metrics = {"logic_checks": oks}
 with tempfile.TemporaryDirectory() as tmp:
-    print("识别性能和准确率……")
-    run([".build/release/swipecheck", "--perf", "--json", f"{tmp}/perf.json"])
-    metrics.update(json.load(open(f"{tmp}/perf.json")))
-    print("重画耗时……")
-    run([".build/release/SwipeBoard", "--bench-draw", f"{tmp}/draw.json"])
-    metrics.update(json.load(open(f"{tmp}/draw.json")))
-    user_test = os.path.join(eval_dir, "user", "test")
-    futo_test = os.path.join(eval_dir, "futo", "futo-test-3000.jsonl")
-    if have_data:
-        print(f"真实数据准确率（{eval_dir}）……")
-        run([".build/release/swipecheck", "--replay", user_test, "--json", f"{tmp}/user.json"])
-        u = json.load(open(f"{tmp}/user.json"))
-        metrics["real_en_top1_pct"] = u.get("en_top1_pct")
-        metrics["real_zh_top1_pct"] = u.get("zh_top1_pct")
-        run([".build/release/swipecheck", "--replay", "--context", futo_test, "--json", f"{tmp}/futo.json"])
-        metrics["futo_top1_pct"] = json.load(open(f"{tmp}/futo.json")).get("en_top1_pct")
-        # 旧版解码对比只在关掉相近轨迹几项时做（冻结的参考实现没有它们），默认参数的效果另由这项把关。
-        futo_dev = os.path.join(eval_dir, "futo", "futo-dev-1000.jsonl")
-        run([".build/release/swipecheck", "--replay", "--context", futo_dev, "--json", f"{tmp}/futo-dev.json"])
-        metrics["futo_dev_top1_pct"] = json.load(open(f"{tmp}/futo-dev.json")).get("en_top1_pct")
-    else:
-        print(f"真实数据准确率：找不到评测数据（{eval_dir}），跳过")
+    print("输入逻辑……", flush=True)
+    os.environ["SWIPEBOARD_LEXICON"] = f"{tmp}/words.json"
+    out = "".join(map(finish, [start([CHECK]), start([APP, "--check-logic"])]))
+    oks = sum(l.startswith("  ok") for l in out.splitlines())
+    if oks == 0 or "FAIL" in out:
+        sys.exit("输入逻辑检查没有执行任何一项，或有失败")
+    print(f"  {oks} 项全部通过")
+    metrics = {"logic_checks": oks}
 
-    print("与旧版解码器逐笔对比……", flush=True)
-    replay_paths = [os.path.join(eval_dir, name) for name in
-                    ("user/train", "user/test", "futo/futo-dev-1000.jsonl", "futo/futo-test-3000.jsonl")]
-    env = dict(os.environ, SWIPEBOARD_LEXICON=f"{tmp}/decoder-words.json")
-    print(run([".build/release/swipecheck", "--decoder-equivalence",
-               *(replay_paths if have_data else [])], env=env).rstrip())
+    if not have_data:
+        print(f"找不到评测数据（{eval_dir}），真实轨迹不测")
+    cache = os.path.expanduser(f"~/Library/Caches/SwipeBoard-perf-check/{decoder_inputs(eval_dir if have_data else None)}.json")
+    if os.path.exists(cache) and "--full" not in sys.argv:
+        print("识别比对：识别代码、词表和数据都没变，沿用上次通过的结果")
+    else:
+        print("识别比对……", flush=True)
+        out = finish(start([CHECK, "--decoder-check"] + ([eval_dir] if have_data else []) + ["--json", f"{tmp}/decoder.json"]))
+        print("\n".join("  " + l for l in out.splitlines() if "存档" in l))
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        shutil.move(f"{tmp}/decoder.json", cache)
+    metrics.update(json.load(open(cache)))
+
+    # 测速单独跑，不和别的抢。
+    for name, cmd in (("识别耗时和内存", [CHECK, "--perf", "--json"]), ("重画耗时", [APP, "--bench-draw"])):
+        print(f"{name}……", flush=True)
+        r = subprocess.run(cmd + [f"{tmp}/speed.json"], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(r.stdout[-3000:] + r.stderr[-3000:] + f"\n命令失败：{' '.join(cmd)}")
+        metrics.update(json.load(open(f"{tmp}/speed.json")))
 
 thresholds = json.load(open("perf/thresholds.json"))["metrics"]
 waivers = json.load(open("perf/waivers.json"))

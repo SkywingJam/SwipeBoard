@@ -413,23 +413,18 @@ func checkPackedChinese() throws {
     }, "搭配表每行先是总次数，不小于各项之和")
     let words = try JSONSerialization.jsonObject(with: Data(contentsOf: source.appendingPathComponent("words.json"))) as? [String: [Any]]
     check(words?.isEmpty == false && words!.values.allSatisfy(\.isEmpty), "边界词表只有词")
-    // 可选的本地统计：借 t2ranking 的内容代替，不依赖仓库外的文件。
-    packed["qbqtc"] = packed["t2ranking"]
-    func works() -> (direct: Bool, system: Bool, qq: Bool, context: Bool) {
+    func works() -> (direct: Bool, system: Bool, context: Bool) {
         let direct = try? DirectChinese(directory: folder)
         let system = try? ChinesePrediction.load(directory: folder)
-        return (direct != nil, system?.predict("周末").first == "综艺", direct?.hasQQ == true, system?.usesContext == true)
+        return (direct != nil, system?.predict("周末").first == "综艺", system?.usesContext == true)
     }
-    check(works() == (true, true, false, true), "只有 .bin、没有 QQ 表时独立中文和联想可用")
-    try packed["qbqtc"]!.write(to: folder.appendingPathComponent("qbqtc.bin"))
-    check(works() == (true, true, true, true), "有 QQ 表时一并读入")
+    check(works() == (true, true, true), "只有 .bin 时独立中文和联想可用")
     for (name, valid) in packed.sorted(by: { $0.key < $1.key }) {
         let file = folder.appendingPathComponent("\(name).bin")
         let expected = switch name {
-        case "qbqtc": (true, true, false, true)
-        case "context", "words": (true, true, false, false)   // 退回旧排序
-        case "phrases", "t2ranking": (false, false, false, false)
-        default: (false, true, false, true)
+        case "context", "words": (true, true, false)   // 退回旧排序
+        case "phrases", "t2ranking": (false, false, false)
+        default: (false, true, true)
         }
         var badCRC = valid
         badCRC[valid.count / 2] ^= 0xff
@@ -444,9 +439,7 @@ func checkPackedChinese() throws {
         for (reason, bytes) in [("CRC 不匹配", badCRC), ("截断", Data(valid.prefix(valid.count / 2))), ("空文件", Data()),
                                 ("版本不对", oldVersion), ("条数过大", badCount), ("内容不全", cut), ("缺失", nil)] as [(String, Data?)] {
             if let bytes { try bytes.write(to: file) } else { try FileManager.default.removeItem(at: file) }
-            var now = works()
-            if name != "qbqtc" { now.qq = false }
-            check(now == expected, "中文表 \(name) \(reason) 时只停用依赖它的功能")
+            check(works() == expected, "中文表 \(name) \(reason) 时只停用依赖它的功能")
         }
         try valid.write(to: file)
     }

@@ -19,7 +19,7 @@
     "resources_packed_ms": {
       "max": 25,
       "baseline": 11,
-      "desc": "读 App 包里紧凑格式的词表和二元组（words-en、pinyin-zh、bigrams-en，打包时从 Resources/*.txt 生成）的耗时，3 遍取最快。读同样的文本约 510 ms（resources_txt_ms，只记录不设阈值）"
+      "desc": "读 App 包里紧凑格式的词表和二元组（words-en、pinyin-zh、bigrams-en，打包时从 Resources/*.txt 生成）的耗时，3 遍取最快。读同样的文本约 510 ms"
     },
     "packed_mismatch": {
       "max": 0,
@@ -88,7 +88,7 @@
       "min": 85.6,
       "baseline": 86.1,
       "requires": "eval_data",
-      "desc": "FUTO dev 1000 笔（带上一个词作上下文）首选准确率，默认参数，允许下降 0.5 个百分点。2026-12-13 加相近轨迹几项后，旧版解码逐笔对比只在关掉这几项时做（冻结的参考实现没有它们），默认参数的识别结果由这项和其它准确率指标把关。dev 是选方案时的验证集，不是留出集"
+      "desc": "FUTO dev 1000 笔（带上一个词作上下文）首选准确率，默认参数，允许下降 0.5 个百分点。dev 是选方案时的验证集，不是留出集"
     },
     "draw_frame_p95_ms": {
       "max": 4,

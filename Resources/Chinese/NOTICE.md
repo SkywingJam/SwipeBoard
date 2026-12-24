@@ -10,9 +10,3 @@ App 包里的同名 .bin 由这些 .json 转成紧凑格式，内容相同。
   - SwipeBoard 手写的影视、音乐、体育、游戏搜索句型，项目 MIT 许可。句型里填的部分片名和人名来自 [KdConv](https://github.com/thu-coai/KdConv) 知识库，Apache License 2.0。
   - 分词用 [jieba](https://github.com/fxsjy/jieba)（MIT），繁转简用 [OpenCC](https://github.com/BYVoid/OpenCC)（Apache License 2.0）。
 - search.json、extras.json、phrases.json 是 SwipeBoard 实验手写的搜索短语和补充候选，采用项目 MIT 许可。原有拼音词表许可见上级目录 LICENSE.md。
-
-## 仅本地验收版本的可选数据
-
-仅当同目录存在 qbqtc.bin 时，部分中文词语搭配统计来自 QQ 浏览器的 [QQ Browser Query Title Corpus](https://github.com/CLUEbenchmark/QBQTC)，由 CLUE 收录。使用训练集的 query 列，经筛选、去重、分词及频次聚合，每个搭配至少有五条不同查询支持。只保留短前缀、后续词及计数，不附原始记录、网页标题或相关性标注。常见短语可能与原输入文字相同。
-
-原始数据的相关权利归各自权利人所有。项目的代码许可不适用于该数据。尚未确认对外分发授权，普通构建和发行包不包含该表。如有权利、隐私或准确性问题，请通过 [SwipeBoard 项目反馈](https://github.com/SkywingJam/SwipeBoard/issues) 联系我们，我们会及时核实并修正或移除。请不要在公开反馈中粘贴私人输入。

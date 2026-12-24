@@ -52,14 +52,13 @@ func verifyAppResources(app: URL, source: URL) throws -> Bool {
     }
     print("独立中文 \(PackedChinese.names.count) 份表与源文件一致")
     let chinese = try DirectChinese(directory: dir)
-    let hasQQ = FileManager.default.fileExists(atPath: dir.appendingPathComponent("qbqtc.bin").path)
-    guard chinese.hasQQ == hasQQ, chinese.prediction.predict("周末").contains("综艺"),
+    guard chinese.prediction.predict("周末").contains("综艺"),
           chinese.prediction.predict("周末综艺").contains("推荐"),
           chinese.prediction.usesContext else {
         print("独立中文资源不可用")
         return false
     }
-    print("独立中文词表可用，含本地 QBQTC 统计：\(hasQQ)")
+    print("独立中文词表可用")
     let elapsed = ProcessInfo.processInfo.systemUptime - start
     print(String(format: "App 资源验证耗时 %.3f 秒", elapsed))
     return true

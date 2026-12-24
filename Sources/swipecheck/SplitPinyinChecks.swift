@@ -20,7 +20,7 @@ func checkSplitPinyin() throws {
         for _ in 0..<8 { model.learn(["ni", "hao"], in: .pinyin) }
         let single = 0.65 * log(9.0)
         for (text, expected) in [("ni", single), ("nihao", single), ("nihaoma", single * 2 / 3), ("nini", single / 2)] {
-            let path = SwipeRecognizer.keyPath(for: text)
+            let path = KeyboardLayout.keyPath(for: text)
             func score(_ lexicon: UserLexicon?) -> Double {
                 parts.recognize(path, limit: 10, userLexicon: lexicon).first { $0.text == text }?.score ?? .nan
             }

@@ -7,9 +7,8 @@ package final class DirectChinese {
     private var topics: [String: Int] = [:]
     private var links = Set<String>()
     package let prediction: ChinesePrediction
-    package let hasQQ: Bool
 
-    package init(directory: URL, includeQQ: Bool = true) throws {
+    package init(directory: URL) throws {
         dictionary = try ChineseTable.load("rime", from: directory)
         var extras: [String: [String]] = [:]
         for row in try ChineseLists.load("extras", from: directory) {
@@ -19,8 +18,7 @@ package final class DirectChinese {
         self.extras = extras
         let search = try ChineseLists.load("search", from: directory)
         guard !dictionary.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        prediction = try ChinesePrediction.load(directory: directory, includeQQ: includeQQ)
-        hasQQ = prediction.hasQQ
+        prediction = try ChinesePrediction.load(directory: directory)
         for query in search {
             for word in query { topics[word, default: 0] += 1 }
             for (a, b) in zip(query, query.dropFirst()) { links.insert(a + " " + b) }
@@ -160,7 +158,7 @@ struct ChineseStroke {
         guard input.count > 1, paths.count > 1 else { return ChineseStroke(paths: paths) }
         let samples = Geometry.resample(input, count: 28)
         let distances = paths.map { path -> Double in
-            let ideal = Geometry.resample(SwipeRecognizer.keyPath(for: path.text), count: samples.count)
+            let ideal = Geometry.resample(KeyboardLayout.keyPath(for: path.text), count: samples.count)
             guard ideal.count == samples.count else { return .infinity }
             return zip(samples, ideal).reduce(0.0) { $0 + $1.0.distance(to: $1.1) } / Double(samples.count)
         }

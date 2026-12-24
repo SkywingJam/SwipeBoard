@@ -4,7 +4,7 @@ import SwipeCore
 func runLearningReplay(paths: [String], context: Bool, pairs: Bool, trace: Set<String>) throws -> Bool {
     let sessionsData = loadSessions(paths)
     let (strokes, files) = (sessionsData.strokes, sessionsData.files)
-    let decoders = try Recognizers.load(includeOld: false).decoder
+    let decoders = try loadDecoders()
     let model = UserLexicon()
     let wordOnly = UserLexicon()
     var session: Int?
