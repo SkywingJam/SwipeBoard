@@ -189,7 +189,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--learn-replay") {
 // --replay [文件或目录...] / --report out.html [文件或目录...]：用测试平台的真实记录评测。
 // 不给路径时读 ~/Library/Application Support/SwipeBoard/sessions/。
 if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "--report" }) {
-    var rest = CommandLine.arguments[(i + 1)...].filter { !$0.hasPrefix("--") }
+    var rest = Array(CommandLine.arguments[(i + 1)...])
+    if let unknown = rest.first(where: { $0.hasPrefix("--") && !["--context", "--no-bigrams", "--all-misses"].contains($0) }) {
+        print("不认识的选项：\(unknown)")
+        exit(2)
+    }
+    rest.removeAll { $0.hasPrefix("--") }
     var report: String?
     if CommandLine.arguments[i] == "--report", !rest.isEmpty { report = rest.removeFirst() }
     if rest.isEmpty {
@@ -199,6 +204,11 @@ if let i = CommandLine.arguments.firstIndex(where: { $0 == "--replay" || $0 == "
     try runReplay(paths: rest, reportPath: report)
     exit(0)
 }
+guard CommandLine.arguments.count == 1 else {
+    print("不认识的选项：\(CommandLine.arguments[1])")
+    exit(2)
+}
+
 func key(_ c: Character, _ layer: Layer = .letters) -> Key {
     KeyboardLayout.keys(for: layer).first { $0.action == .char(c) }!
 }

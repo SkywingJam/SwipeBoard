@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,15 +49,26 @@ def finish(job):
 
 
 def decoder_inputs(eval_dir):
-    files = [f for f in glob.glob("Sources/SwipeCore/*.swift") if os.path.basename(f)[:-6] not in UNRELATED]
-    files += [f"Sources/swipecheck/{n}.swift" for n in ("DecoderCheck", "ReplayEval", "PerfCheck")]
+    files = [f for f in glob.glob("Sources/SwipeCore/**/*.swift", recursive=True) if os.path.basename(f)[:-6] not in UNRELATED]
+    files += [f"Sources/swipecheck/{n}.swift" for n in ("main", "DecoderCheck", "ReplayEval", "PerfCheck")]
     files += ["Package.swift", "perf/decoder-golden.json", "perf/replay-digests.json"] + glob.glob("Resources/*.txt") + glob.glob("perf/synthetic-words-*.txt")
     if eval_dir:
-        files += [f for part in ("user/train", "user/test", "futo") for f in glob.glob(f"{eval_dir}/{part}/*.jsonl")]
+        # 和 loadSessions 读的一样：目录里全部 .jsonl，包括隐藏文件。缺目录或文件就报错。
+        files += [f"{eval_dir}/{part}/{f}" for part in ("user/train", "user/test") for f in os.listdir(f"{eval_dir}/{part}") if f.endswith(".jsonl")]
+        files += [f"{eval_dir}/futo/{f}.jsonl" for f in ("futo-dev-1000", "futo-test-3000")]
     h = hashlib.sha256((platform.mac_ver()[0] + subprocess.check_output(["swift", "--version"], text=True, stderr=subprocess.DEVNULL)).encode())
     for f in sorted(files):
         h.update(f.encode() + b"\0" + hashlib.sha256(open(f, "rb").read()).digest())
     return h.hexdigest()
+
+
+def cached(path, needed):
+    """上次的结果。读不出、缺指标或数字不合理就当没有，重新比对。"""
+    try:
+        m = json.load(open(path))
+        return m if set(m) == needed and all(0 <= v <= 100 for v in m.values()) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 print("编译……", flush=True)
@@ -72,25 +82,31 @@ have_data = "SWIPEBOARD_EVAL_DIR" in os.environ or os.path.lexists(eval_dir)
 with tempfile.TemporaryDirectory() as tmp:
     print("输入逻辑……", flush=True)
     os.environ["SWIPEBOARD_LEXICON"] = f"{tmp}/words.json"
-    out = "".join(map(finish, [start([CHECK]), start([APP, "--check-logic"])]))
-    oks = sum(l.startswith("  ok") for l in out.splitlines())
-    if oks == 0 or "FAIL" in out:
-        sys.exit("输入逻辑检查没有执行任何一项，或有失败")
+    outs = [finish(j) for j in [start([CHECK]), start([APP, "--check-logic"])]]
+    counts = [sum(l.startswith("  ok") for l in out.splitlines()) for out in outs]
+    if 0 in counts or any("FAIL" in out for out in outs):
+        sys.exit("有一组输入逻辑检查没有执行任何一项，或有失败")
+    oks = sum(counts)
     print(f"  {oks} 项全部通过")
     metrics = {"logic_checks": oks}
 
     if not have_data:
         print(f"找不到评测数据（{eval_dir}），真实轨迹不测")
     cache = os.path.expanduser(f"~/Library/Caches/SwipeBoard-perf-check/{decoder_inputs(eval_dir if have_data else None)}.json")
-    if os.path.exists(cache) and "--full" not in sys.argv:
+    needed = {n for n, t in json.load(open("perf/thresholds.json"))["metrics"].items() if t.get("requires") == "eval_data"} if have_data else set()
+    decoder = None if "--full" in sys.argv else cached(cache, needed)
+    if decoder is not None:
         print("识别比对：识别代码、词表和数据都没变，沿用上次通过的结果")
     else:
         print("识别比对……", flush=True)
         out = finish(start([CHECK, "--decoder-check"] + ([eval_dir] if have_data else []) + ["--json", f"{tmp}/decoder.json"]))
         print("\n".join("  " + l for l in out.splitlines() if "存档" in l))
+        decoder = json.load(open(f"{tmp}/decoder.json"))
         os.makedirs(os.path.dirname(cache), exist_ok=True)
-        shutil.move(f"{tmp}/decoder.json", cache)
-    metrics.update(json.load(open(cache)))
+        with open(f"{cache}.{os.getpid()}", "w") as f:
+            json.dump(decoder, f)
+        os.replace(f.name, cache)
+    metrics.update(decoder)
 
     # 测速单独跑，不和别的抢。
     for name, cmd in (("识别耗时和内存", [CHECK, "--perf", "--json"]), ("重画耗时", [APP, "--bench-draw"])):

@@ -29,7 +29,7 @@ func runDecoderCheck(root: String?, jsonPath: String?, update: Bool) throws -> B
         }
     }
     for (name, strokes) in sets {
-        var digests = [String](repeating: "", count: strokes.count), tops = [String?](repeating: nil, count: strokes.count)
+        var digests = [String](repeating: "", count: strokes.count), tops = [String?](repeating: nil, count: strokes.count), shortened = 0
         let lock = NSLock(), workers = 2   // 再多风扇就明显了
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
             for i in stride(from: worker, to: strokes.count, by: workers) {
@@ -39,6 +39,11 @@ func runDecoderCheck(root: String?, jsonPath: String?, update: Bool) throws -> B
                     for context in [nil, s.context] as [String?] {
                         let found = decoder.recognize(s.points, limit: 100, context: context, times: s.times, userLexicon: lexicon)
                         if lexicon == nil, (context != nil) == s.scoredWithContext { top = found.first?.text }
+                        // App 平时只要前 3 个，要和全部候选的开头一样。合成轨迹上查就够。
+                        if name.hasPrefix("synthetic/"), lexicon != nil, context != nil,
+                           decoder.recognize(s.points, limit: 3, context: context, times: s.times, userLexicon: lexicon) != Array(found.prefix(3)) {
+                            lock.withLock { shortened += 1 }
+                        }
                         for c in found {
                             hash.update(data: Data("\(c.text)|\(c.units)|\(c.hint ?? "-")|\(c.score.bitPattern)\n".utf8))
                         }
@@ -50,6 +55,7 @@ func runDecoderCheck(root: String?, jsonPath: String?, update: Bool) throws -> B
             }
         }
         actual[name] = digests
+        if shortened > 0 { print("\(name)：\(shortened) 笔只要前 3 个时和全部候选的开头不同"); valid = false }
         // 准确率：FUTO 用记录里的上一词，用户采样没有上一词。
         if name.hasPrefix("user/test") || name.hasPrefix("futo/") {
             for (key, chinese) in [("en", false), ("zh", true)] {
