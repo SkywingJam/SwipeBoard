@@ -183,6 +183,13 @@ struct ChineseComposition {
         let word: String
         let strokes: [ChineseStroke]
         let page: Int
+        /// 上屏那一刻确认是普通输入框，才可以记住。
+        var learn = false
     }
     var history: [Commit] = []
+    /// 前面的词已经丢掉，不再是从头开始的整句。
+    var truncated = false
+    mutating func trim() {
+        if history.count > 12 { history.removeFirst(history.count - 12); truncated = true }
+    }
 }

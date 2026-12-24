@@ -2,10 +2,14 @@ import Foundation
 
 /// Read-only, bounded to the current input context. Never learns from typed text.
 package struct ChinesePrediction {
-    private let phrases: ChinesePhrases
+    let phrases: ChinesePhrases
     private let tables: [ChineseTable]
+    /// 语料搭配和词的边界。缺了或坏了就退回 votes。
+    private let context: (table: ChineseTable, lexicon: ChineseTable)?
 
     var hasQQ: Bool { tables.count == 2 }
+    /// 搭配表可用，没有退回旧排序。
+    package var usesContext: Bool { context != nil }
 
     package static func load() throws -> ChinesePrediction {
         try load(directory: DirectChinese.resourceDirectory())
@@ -18,15 +22,22 @@ package struct ChinesePrediction {
         guard !phrases.isEmpty, phrases.allSatisfy({ !$0.isEmpty }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return ChinesePrediction(documents: phrases, tables: tables)
+        var context: (ChineseTable, ChineseTable)?
+        if let table = try? ChineseTable.load("context", from: directory), !table.isEmpty,
+           let lexicon = try? ChineseTable.load("words", from: directory), !lexicon.isEmpty { context = (table, lexicon) }
+        return ChinesePrediction(documents: phrases, tables: tables, context: context)
     }
 
-    init(documents: [[String]], tables: [ChineseTable]) {
+    /// 只有几条短语、没有语料的小模型，给检查用。
+    package init(phrases: [[String]]) { self.init(documents: phrases, tables: []) }
+
+    init(documents: [[String]], tables: [ChineseTable], context: (ChineseTable, ChineseTable)? = nil) {
         phrases = ChinesePhrases(documents)
         self.tables = tables
+        self.context = context
     }
 
-    private func segment(_ text: String) -> [String] {
+    func segment(_ text: String) -> [String] {
         let chars = Array(text)
         var best = [(cost: 0, words: [String]())]
         for end in 1...chars.count {
@@ -44,7 +55,7 @@ package struct ChinesePrediction {
     }
 
     // Ordered BM25. Only words to the left of the match can explain the prefix.
-    private func retrieve(_ words: [String]) -> [(String, Double)] {
+    func retrieve(_ words: [String]) -> [(String, Double)] {
         guard words.count >= 2, let last = words.last else { return [] }
         var hits: [(String, Double)] = []
         for (doc, end) in phrases.occurrences(of: last) where end > 1 {
@@ -69,10 +80,8 @@ package struct ChinesePrediction {
         return hits
     }
 
-    /// Stable tie order follows the source phrases, never Dictionary iteration order.
-    package func predict(_ text: String) -> [String] {
-        guard !text.isEmpty else { return [] }
-        let words = segment(text)
+    /// 手编短语的排序，第一项就是原版一直保护的首选。同分时按短语出现的先后，不受字典遍历顺序影响。
+    func phraseOrder(_ words: [String], _ text: String) -> [String] {
         var votes: [String: Double] = [:], order: [String] = []
         func add(_ word: String, _ amount: Double) {
             if votes[word] == nil { order.append(word) }
@@ -93,8 +102,20 @@ package struct ChinesePrediction {
         let sum = hits.reduce(0) { $0 + $1.1 }
         for (word, score) in hits { add(word, 1.6 * score / sum) }
         if let first { votes[first] = (votes.values.max() ?? 0) + 0.000001 }
-        order = order.filter { !words.contains($0) }.sorted { votes[$0]! > votes[$1]! }
+        return order.filter { !words.contains($0) }.sorted { votes[$0]! > votes[$1]! }
+    }
+
+    package func predict(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        if let context { return blended(text, context: context.table, lexicon: context.lexicon) }
+        return votes(text)
+    }
+
+    /// 没有搭配表时用的旧排序。Stable tie order follows the source phrases, never Dictionary iteration order.
+    func votes(_ text: String) -> [String] {
+        var order = phraseOrder(segment(text), text)
         let protected = order.first
+        var votes: [String: Double] = [:]
         for (i, word) in order.enumerated() { votes[word] = 1 / (1 + 0.59 * Double(i)) }
 
         // Each corpus votes at its longest matching suffix. Never displace an existing first choice.
@@ -104,7 +125,7 @@ package struct ChinesePrediction {
                 guard let matches = table.entries(String(text.suffix(n))) else { continue }
                 let weight = n == 1 ? 0.32 : min(2, Double(n) / 2)
                 for entry in matches where !text.contains(entry.word) {
-                    if votes[entry.word] == nil { add(entry.word, 0) }
+                    if votes[entry.word] == nil { order.append(entry.word); votes[entry.word] = 0 }
                     evidence[entry.word, default: 0] += log2(1 + Double(entry.count)) * weight
                 }
                 break
@@ -117,7 +138,7 @@ package struct ChinesePrediction {
 }
 
 /// 短语平铺成几个数组。总共两千多个词，查的时候扫一遍只要几十微秒，不值得为每段上文建索引。
-private struct ChinesePhrases {
+struct ChinesePhrases {
     private(set) var id: [String: Int] = [:]
     /// 每个词出现在几条短语里。
     private(set) var df: [Int] = []

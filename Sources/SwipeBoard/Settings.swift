@@ -218,14 +218,14 @@ struct SettingsView: View {
             Section {
                 Toggle(tr("独立中文", "Independent Chinese"), isOn: $model.directChinese)
             } footer: {
-                FooterText(tr("默认用系统拼音。打开后切到「中」，滑动或点拼音，点汉字或按空格确认。退格可改选。独立中文不学习、不记日常滑动。",
-                              "Off by default. Switch to 中, swipe or type Pinyin, then select Chinese text or press Space. Backspace reopens the choices. Learning and everyday recording pause in this mode."))
+                FooterText(tr("默认用系统拼音。打开后切到「中」，滑动或点拼音，点汉字或按空格确认。退格可改选。独立中文只记常打的句子，不学用词，不记日常滑动。",
+                              "Off by default. Switch to 中, swipe or type Pinyin, then select Chinese text or press Space. Backspace reopens the choices. This mode remembers frequent phrases but doesn't learn words or record everyday swipes."))
             }
             if model.trusted { permissionSection }
             Section {
                 Toggle(tr("自动学习用词", "Learn my words"), isOn: $model.wordLearning)
                 HStack {
-                    Text(tr("已学 \(model.learnedCount) 个词", "\(model.learnedCount) words learned"))
+                    Text(tr("已学 \(model.learnedCount) 个词和句子", "\(model.learnedCount) words and phrases learned"))
                     Spacer()
                     Button(tr("清除…", "Clear…")) { model.host?.clearLearnedWords(); model.refresh() }.disabled(model.learnedCount == 0)
                 }

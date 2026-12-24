@@ -25,7 +25,9 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 每次打包的 `CFBundleVersion` 带时间戳。
 - 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把解码器要用的数组（前缀树、代价、文字、二元组、后继）算好写成文件，App 启动时只读映射，不解包也不建树：加载约 3.5 ms，映射的页不算内存占用，系统紧张时直接丢掉，识别前再一次读回。代价是三份文件共 12.2 MB（文本 8.3 MB）。打包时把映射回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/FlatImage.swift`，加载时核对 CRC-32 和各数组的下标范围。`bigrams-en.bin` 里存的是词的编号，只认同一次打包的 `words-en.bin`。读文本时在内存里现建同样的字节，后面走同一条路径；`perf-check` 的 `packed_mismatch` 再比两种来源的识别结果。改了解码器的数组布局，要把 `FlatImage` 的版本号加 1。
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
-- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`qbqtc` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`qbqtc` 当作没有。
+- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`qbqtc`、`context`、`words` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`qbqtc` 当作没有，`context`、`words` 任一缺了就退回旧的联想排序。
+- 联想排序在 `Sources/SwipeCore/ChineseRanking.swift`，只查 `phrases`、`context`、`words`。`t2ranking` 和 `qbqtc` 只给退回时的旧排序用，正常情况下不影响联想。
+- 记住常打的句子在 `Sources/SwipeCore/ChineseMemory.swift`，打过两次以上的写进 `~/Library/Application Support/SwipeBoard/learning/zh-phrases.json`。关掉“自动学习用词”时不记也不提示，菜单栏的“常打的句子”可以单独关、逐句忘掉。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
 ## 独立中文验收
@@ -35,8 +37,8 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 1. 默认用系统拼音。滑 `zhoumo`，在 SwipeBoard 点“周末”或点屏幕空格选首项，接着点“综艺”“推荐”。点按 `zhoumozongyi` 后先只选“周末”，应保留剩余的系统候选，等选完“综艺”再显示联想。只根据成功点选的系统候选标题联想，数字键、实体键盘或输入法自己的候选窗都不猜选了哪个字。
 2. 打开“独立中文”。滑 `wancheng` 后先别选，点 `l` 应首选“完成了”。点退格应恢复“完成”。也试 `zhidao` 加 `l`、`jintian` 加 `tq`、`keyi` 加 `m`。简拼补全用于点按的末尾，不改变滑动识别器。
 3. 独立中文每页最多八项，收起时一行，可点选或按屏幕数字 1–8。点右侧箭头，整个键盘换成选字面板。用 `shi` 试第八项以外的同音字，退格应回到选中项所在页。滑 `shipin` 分别选“视频”“食品”“饰品”，退格改选后看联想是否跟着变。两个模式都可以连点联想，也可以直接续滑。
-4. 试 `kuaidi` → 快递 → 单号 → 查询。“单号”在本地 QQ 词表加权后排到前三。关闭“独立中文”应恢复系统拼音。
-5. 系统拼音和独立中文在确认后共用一行，先排最多八个词，再用「，。？！、……」补空位。试“墨尔本”，点“天气”旁的问号，应该直接得到“墨尔本？”。展开后可点全部六个标点和最多 24 个联想。只有标点或没有候选时，右侧恢复麦克风。系统选字时展开只显示输入法实际提供的选项。选项较多时用面板顶上的左右箭头翻页。点右上角收起保留拼音，点一个候选则正常选字，恢复键盘。
+4. 试 `kuaidi` → 快递 → 查询。关闭“独立中文”应恢复系统拼音。同一句话（如“周末综艺推荐”）打两遍并按回车，第三次选完“周末”应首推“综艺推荐”，点一下补完整句，退格整段撤回。菜单栏“常打的句子”里能看到它，点一下就忘掉。
+5. 系统拼音和独立中文在确认后共用一行，先排最多八个词，再用「，。？！、……」补空位。试“墨尔本”，点同一行的问号，应该直接得到“墨尔本？”。展开后可点全部六个标点和最多 24 个联想。没有候选时，右侧恢复麦克风。系统选字时展开只显示输入法实际提供的选项。选项较多时用面板顶上的左右箭头翻页。点右上角收起保留拼音，点一个候选则正常选字，恢复键盘。
 6. 用系统拼音逐键点 `zhoumo`，再点“周末”。按键之间和等联想时，主行应直接换词，不能短暂变空、显示麦克风或把次行拼音移上来。再试空格选字、联想接滑和展开选字。等待期间点旧词应无效，换输入框应立即撤下旧词。
 
 离屏检查可用 `SNAP_ZH_CONTEXT=墨尔本 build/zh-acceptance/SwipeBoard.app/Contents/MacOS/SwipeBoard --snapshot /tmp/swipeboard-zh.png zhoumo --zh`。加 `SNAP_ZH_MORE=1` 先点展开。改用 `SNAP_ZH_DIRECT=1` 和 `shi --zh` 可看独立中文，`nihao --zh --fake-system` 可看模拟的系统候选。输入框和已确认的文字由测试提供，联想用包内实际词表。

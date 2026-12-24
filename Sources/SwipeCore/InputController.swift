@@ -90,6 +90,27 @@ public final class InputController {
     private var addedChinese = false
     private var chinese: ChineseComposition?
     private var systemPrediction: ChinesePrediction?
+    /// 记住常打的整句。nil 时不记也不提示。
+    package var chineseMemory: ChineseMemory?
+    /// 系统拼音模式下，接着打下一段时先留住前面已确认的字。
+    private var chineseCarry: [ChineseComposition.Commit] = []
+    private var canRemember: Bool {
+        chineseMemory?.enabled == true && chineseMemory?.paused() == false && !suppressOutput && !directBlocked() && wordLearningIsSecure?() == false
+    }
+
+    /// 一句打完了：回车、句末标点、点到别处、收起键盘。退格、删词和移动光标不算。
+    private func finishPhrase() {
+        chineseCarry = []
+        guard let memory = chineseMemory, let state = chinese, state.strokes.isEmpty, !state.truncated,
+              !state.history.isEmpty, state.history.allSatisfy(\.learn) else { return }
+        memory.learn(state.history.map(\.word))
+        chinese?.history = []   // 同一句的几个收尾事件只记一次
+    }
+
+    private func carryChinese() {
+        guard chineseMemory != nil, !usingDirectChinese, language.kind == .pinyin else { return }
+        if let state = chinese, state.strokes.isEmpty { chineseCarry = state.truncated ? [] : state.history }
+    }
     package static let chinesePageSize = 8
     package var chinesePartial: Bool { (chinese?.consumed ?? 0) < (chinese?.strokes.count ?? 0) }
     package private(set) var directChinese: DirectChinese?
@@ -212,7 +233,7 @@ public final class InputController {
     }
 
     package func invalidateWordLearningContext(sameField: Bool) {
-        if !sameField { onClearSystemCandidates?() }
+        if !sameField { finishPhrase(); onClearSystemCandidates?() }
         if !sameField && (chinese != nil || (usingDirectChinese && busy)) {
             cancelPending()
             clearSwipe()
@@ -367,6 +388,12 @@ public final class InputController {
         if usingDirectChinese && handleChineseKey(key.action) { return }
         if !usingDirectChinese, key.action == .backspace, let state = chinese, state.history.count > 1,
            handleChineseKey(.backspace) { return }
+        switch key.action {
+        case .enter: finishPhrase()
+        case .char(let c) where c.isASCII && c.isLetter: carryChinese()
+        case .shift, .toggleLayer: break
+        default: chineseCarry = []
+        }
         let wasSpaceAfterWord = spaceAfterWord
         spaceAfterWord = false
         switch key.action {
@@ -441,6 +468,7 @@ public final class InputController {
         // 其他按键排队等待，焦点仍可能在后台识别期间改变。
         if usingDirectChinese && directBlocked() { breakContext(); return }
         if usingDirectChinese && chineseAtLimit { return }
+        carryChinese()
         if !usingDirectChinese, chinese != nil { clearSwipe(); onChange?() }
         let personalGeneration = personalDataGeneration
         let work = recognitionWork(points, limit: usingDirectChinese ? 8 : 3, times: times, useLearning: personalGeneration != nil)
@@ -624,6 +652,7 @@ public final class InputController {
     public func moveCursor(by steps: Int) {
         if deferIfBusy({ [unowned self] in self.moveCursor(by: steps) }) { return }
         guard steps != 0 else { return }
+        chineseCarry = []
         publish(.cursor(steps: steps))
         sink.moveCursor(by: steps)
         clearSwipe()
@@ -646,6 +675,7 @@ public final class InputController {
         guard n != pendingDeleteCount else { return }
         if pendingDeleteCount == 0 {
             learningLabeler.handle(.contextBreak)
+            chineseCarry = []
             clearSwipe()
             lastWasWordChar = false
         }
@@ -704,6 +734,7 @@ public final class InputController {
     public func deleteWords(_ count: Int) {
         if deferIfBusy({ [unowned self] in self.deleteWords(count) }) { return }
         guard count > 0 else { return }
+        chineseCarry = []
         publish(.deleteWords(count: count))
         sink.deleteWords(count)
         clearSwipe()
@@ -872,7 +903,10 @@ extension InputController {
               !directBlocked(), candidates.isEmpty, !text.isEmpty else { return }
         systemPrediction = model
         var state = ChineseComposition()
-        state.history.append(.init(word: String(text.suffix(64)), strokes: [], page: 0))
+        state.history = chineseCarry
+        chineseCarry = []
+        state.history.append(.init(word: String(text.suffix(64)), strokes: [], page: 0, learn: canRemember))
+        state.trim()
         displayChinese(state)
     }
 
@@ -884,6 +918,7 @@ extension InputController {
     package func pickChinesePunctuation(_ index: Int) {
         guard !busy, !suppressOutput, hasConfirmedChinese, Self.chinesePunctuation.indices.contains(index) else { return }
         if !directBlocked() { sink.insert(Self.chinesePunctuation[index]) }
+        finishPhrase()
         breakContext()
     }
 
@@ -894,6 +929,12 @@ extension InputController {
         guard usingDirectChinese, !busy, allChineseChoices.indices.contains(index) else { return }
         chinese?.page = index / Self.chinesePageSize
         commitChinese(allChineseChoices[index], index: index)
+    }
+
+    /// 记住的句子变了以后，按同一段已确认的字重算联想。还有字没选完时什么都不动。
+    package func refreshChinesePredictions() {
+        guard !busy, hasConfirmedChinese, let state = chinese else { return }
+        displayChinese(state)
     }
 
     package func turnChinesePage(_ delta: Int) {
@@ -921,7 +962,9 @@ extension InputController {
         chineseRevision &+= 1
         if state.strokes.isEmpty {
             let context = state.history.map(\.word).joined()
-            predictions = (directChinese?.prediction ?? systemPrediction)?.predict(String(context.suffix(64))) ?? []
+            let text = String(context.suffix(64))
+            predictions = (directChinese?.prediction ?? systemPrediction)?.predict(text) ?? []
+            if canRemember, !state.truncated { predictions = chineseMemory!.merge(context, into: predictions) }
         } else {
             candidates = Array(state.choices.dropFirst(state.page * Self.chinesePageSize).prefix(Self.chinesePageSize))
         }
@@ -930,8 +973,8 @@ extension InputController {
 
     private func commitChinese(_ word: String, index: Int?) {
         guard var state = chinese, !directBlocked() else { breakContext(); return }
-        state.history.append(.init(word: word, strokes: Array(state.strokes.prefix(state.consumed)), page: state.page))
-        if state.history.count > 12 { state.history.removeFirst() }
+        state.history.append(.init(word: word, strokes: Array(state.strokes.prefix(state.consumed)), page: state.page, learn: canRemember))
+        state.trim()
         state.strokes.removeFirst(state.consumed)
         state.consumed = 0
         state.choices = []

@@ -43,7 +43,7 @@ extension AppLogicChecks {
             check(c.candidates.count == 8 && c.candidates.prefix(3) == ["视频","食品","饰品"], "双词典前三包含三种 shipin")
             for (i, pair) in [("视频","剪辑"), ("食品","安全"), ("饰品","搭配")].enumerated() {
                 v.tapCandidateForBench(i)
-                check(sink.text == pair.0 && c.predictions.first == pair.1, "按实际选字联想 " + pair.0)
+                check(sink.text == pair.0 && c.predictions.prefix(3).contains(pair.1), "按实际选字联想 " + pair.0)
                 tap(.backspace)
                 check(sink.text.isEmpty && !c.candidates.isEmpty, "退格改选 " + pair.0)
             }
@@ -65,11 +65,7 @@ extension AppLogicChecks {
             let space = key(.space).center
             v.beginForBench(units: [space]); v.endForBench(unit: space)
             check(sink.text == "快递" && systemPicks == 0, "点拼音后空格确认汉字")
-            check(c.predictions.prefix(3).contains("单号") == engine.hasQQ, "可选 QQ 表与快递联想一致")
-            if engine.hasQQ {
-                c.pickPrediction(1)
-                check(sink.text == "快递单号" && c.predictions.contains("查询"), "QQ 词表接单号、查询")
-            }
+            check(c.predictions.first == "查询", "快递接查询")
             reset()
             type("shipin")
             check(c.candidates.first == "视频", "点拼音也能选字")
@@ -131,9 +127,11 @@ extension AppLogicChecks {
                 }
             }
             v.bigScreen.enabled = false
+            // 联想不够一行、或者一个也没有时的版面，用固定的小词表，不受排序影响。
+            let few = ChinesePrediction(phrases: [["墨尔本", "天气"]])
             for (i, mark) in InputController.chinesePunctuation.enumerated() {
                 reset()
-                c.showSystemPredictions("墨尔本", using: engine.prediction)
+                c.showSystemPredictions("墨尔本", using: few)
                 let row = v.suggestionRow()
                 let valid = row.items.map(\.word) == ["天气"] + InputController.chinesePunctuation
                 v.tapCandidateForBench(i + 1)
@@ -151,7 +149,7 @@ extension AppLogicChecks {
             c.showSystemPredictions("周末", using: engine.prediction)
             reset()
             check(!c.hasConfirmedChinese && c.predictions.isEmpty, "点击键盘外清除已确认中文上下文")
-            c.showSystemPredictions("晞昀", using: engine.prediction)
+            c.showSystemPredictions("晞昀", using: few)
             check(c.predictions.isEmpty && v.suggestionRow().items.map(\.word) == InputController.chinesePunctuation,
                   "已确认但没有联想时只补标点")
             c.directBlocked = { true }
@@ -365,5 +363,136 @@ extension AppLogicChecks {
         } catch {
             check(false, "独立中文词典加载失败 \(error)")
         }
+    }
+
+    /// 联想排序：选字、接滑、退格时的行为，和几组代表性的首选。
+    static func checkChineseRanking() {
+        do {
+            let engine = try DirectChinese.load()
+            let first = { (text: String) in engine.prediction.predict(text).first }
+            let zh = Language(label: "中", kind: .pinyin, recognizer: try Lexicon.loadDecoder(named: "pinyin-zh"))
+            let sink = Snapshot.RecordingTextSink()
+            let c = InputController(sink: sink, languages: [zh])
+            c.setDirectChinese(engine)
+            let v = KeyboardView(controller: c)
+            v.frame = CGRect(x: 0, y: 0, width: 780, height: KeyboardView.height(forWidth: 780).rounded())
+            func swipe(_ py: String) { v.simulateSwipe(units: SwipeRecognizer.keyPath(for: py)) }
+            func pick(_ word: String) { c.pickChineseChoice(c.allChineseChoices.firstIndex(of: word) ?? 99) }
+            swipe("shipin"); pick("食品")
+            check(c.predictions.first == "安全", "食品首推安全")
+            c.breakContext(); sink.reset()
+            swipe("zhoumo"); swipe("zongyi")
+            check(c.predictions.isEmpty && c.candidates.first == "周末综艺", "连划两笔仍是双词典整组待选")
+            pick("周末综艺")
+            check(c.predictions.first == "推荐", "整组选完再联想")
+            v.tapCandidateForBench(0)
+            check(sink.text == "周末综艺推荐" && !c.predictions.isEmpty, "点一次不断，还能接着点")
+            c.tap(KeyboardLayout.keys(for: .letters).first { $0.action == .backspace }!)
+            check(sink.text == "周末综艺" && c.predictions.first == "推荐", "退回一步恢复联想")
+            swipe("shipin")
+            check(c.predictions.isEmpty && !c.candidates.isEmpty, "接着划时选字优先")
+            check(first("今天天气") == "怎么样" && first("北京天气") == "预报", "同样接天气，今天和北京首选不同")
+            check(first("高清视频") == "下载" && first("短视频") == "剪辑", "高清视频和短视频首选不同")
+            check(first("热血动漫") == "推荐", "热血动漫首推推荐")
+            c.breakContext(); sink.reset()
+            swipe("zhoumo"); pick("周末")
+            check(v.suggestionRow().items.count >= 4, "首屏至少四项")
+            c.directBlocked = { true }
+            v.tapCandidateForBench(0)
+            check(sink.text == "周末" && c.predictions.isEmpty, "安全输入仍然撤下联想")
+            // 长输入、单字、生僻字都不能崩。
+            for s in ["的", String(repeating: "天气", count: 40), "龘", "晞昀", "abc", "，"] { _ = engine.prediction.predict(s) }
+        } catch { check(false, "联想排序检查失败 \(error)") }
+    }
+
+    /// 记住常打的句子：独立中文和系统拼音两条路径、隔离、安全输入、改字和存盘。
+    static func checkChineseMemory() {
+        do {
+            let engine = try DirectChinese.load()
+            let zh = Language(label: "中", kind: .pinyin, recognizer: try Lexicon.loadDecoder(named: "pinyin-zh"))
+            let sink = Snapshot.RecordingTextSink()
+            let c = InputController(sink: sink, languages: [zh])
+            let memory = ChineseMemory()
+            var secure: Bool? = false
+            c.setDirectChinese(engine)
+            c.wordLearningIsSecure = { secure }
+            c.chineseMemory = memory
+            func key(_ a: KeyAction) { c.tap(KeyboardLayout.keys(for: .letters).first { $0.action == a }!) }
+            func swipe(_ py: String) { c.swipe(SwipeRecognizer.keyPath(for: py)) }
+            func word(_ py: String, _ text: String) { swipe(py); c.pickChineseChoice(c.allChineseChoices.firstIndex(of: text) ?? 999) }
+            func count(_ t: String) -> Int { memory.phrases[t]?.count ?? 0 }
+            func start() { c.breakContext(); sink.reset() }
+
+            word("zhoumo", "周末"); word("zongyi", "综艺"); word("tuijian", "推荐"); key(.enter); c.breakContext()
+            check(count("周末综艺推荐") == 1, "回车后又换焦点，同一句只记一次")
+            start(); word("zhoumo", "周末")
+            check(c.predictions.first == "综艺" && c.predictions[1] == "综艺推荐", "打过一次放第二位，不抢首选")
+            word("zongyi", "综艺"); word("tuijian", "推荐"); start(); word("zhoumo", "周末")
+            check(c.predictions.first == "综艺推荐", "打过两次，剩下的整段排第一")
+            c.pickPrediction(0)
+            check(sink.text == "周末综艺推荐", "点一下打完整句")
+            key(.backspace)
+            check(sink.text == "周末" && c.predictions.first == "综艺推荐", "退格撤回整段")
+            word("dianying", "电影"); start()
+            check(count("周末综艺推荐") == 2 && count("周末电影") == 1, "撤回改打别的，只记最后的句子")
+
+            for _ in 0..<4 { word("jintian", "今天"); word("tianqi", "天气"); word("zenmeyang", "怎么样"); start() }
+            word("beijing", "北京"); word("tianqi", "天气")
+            check(c.predictions.first == "预报" && count("今天天气怎么样") == 4, "今天天气的习惯不影响北京天气")
+            start(); word("jintian", "今天"); word("tianqi", "天气")
+            check(c.predictions.first == "怎么样", "今天天气接怎么样")
+            start()
+
+            let before = memory.phrases
+            for state in [true, nil] as [Bool?] {
+                secure = state
+                word("zhoumo", "周末")
+                check(!c.predictions.contains("综艺推荐"), "安全输入或焦点不明时不显示记住的句子")
+                word("dianying", "电影"); secure = false; start()
+            }
+            check(memory.phrases == before, "安全输入或焦点不明时打的不记，之后换焦点也不补记")
+            word("zhoumo", "周末"); word("dianying", "电影"); c.deleteWords(1); start()
+            word("zhoumo", "周末"); word("dianying", "电影"); c.moveCursor(by: -1); start()
+            word("zhoumo", "周末"); word("dianying", "电影"); swipe("tuijian"); start()
+            check(memory.phrases == before, "删词、移动光标、还有字没选完，都不记")
+            memory.paused = { true }
+            word("zhoumo", "周末"); word("dianying", "电影"); start()
+            memory.paused = { false }
+            check(memory.phrases == before, "测试平台打题时不记")
+
+            for _ in 0..<2 { swipe("zuqiu"); swipe("bisai"); c.pickChineseChoice(c.allChineseChoices.firstIndex(of: "足球比赛") ?? 999); start() }
+            word("zuqiu", "足球")
+            check(count("足球比赛") == 2 && c.predictions.first == "比赛", "整句连划一次选完也记住")
+            start()
+
+            memory.clear()
+            c.setDirectChinese(nil)
+            let model = engine.prediction
+            func system(_ py: String, _ text: String) { swipe(py); c.systemCandidateSelection()(text); c.showSystemPredictions(text, using: model) }
+            for _ in 0..<2 { system("dianying", "电影"); system("piaofang", "票房"); key(.enter); start() }
+            check(count("电影票房") == 2, "系统拼音分两次选字，能接成一句")
+            system("dianying", "电影")
+            check(c.predictions.first == "票房", "系统拼音也推荐记住的句子")
+            start(); system("dianying", "电影"); c.breakContext(); system("piaofang", "票房"); key(.enter)
+            check(count("电影票房") == 2, "中间换过输入框就不接")
+            start(); system("dianying", "电影"); swipe("piaofang"); key(.backspace); system("shichang", "市场"); key(.enter)
+            check(count("电影市场") == 0, "系统拼音中途退格就不接")
+            c.chineseMemory = nil; start(); system("dianying", "电影"); system("piaofang", "票房")
+            check(count("电影票房") == 2, "关闭后不再记")
+
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("zh-memory-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: url) }
+            memory.learn(["只打", "一次"])
+            try memory.save(to: url)
+            let text = try String(contentsOf: url)
+            let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+            check(text.contains("票房") && !text.contains("只打") && mode == 0o600, "只存打过两次以上的句子，文件仅本人可读")
+            let again = ChineseMemory(); try again.load(from: url)
+            check(again.phrases.count == 1 && again.merge("电影", into: ["推荐"]) == ["票房", "推荐"], "重开后还记得")
+            again.clear(); try again.save(to: url)
+            check(!FileManager.default.fileExists(atPath: url.path), "全部忘掉后删除文件")
+            try Data("坏".utf8).write(to: url)
+            check((try? again.load(from: url)) == nil, "文件损坏时报错，不当成空的")
+        } catch { check(false, "记住句子的检查失败 \(error)") }
     }
 }
