@@ -28,6 +28,17 @@ func runPerf(jsonPath: String?) throws {
     try en.lexiconImage.data.write(to: folder.appendingPathComponent("words-en.bin"))
     try zh.lexiconImage.data.write(to: folder.appendingPathComponent("pinyin-zh.bin"))
     try en.bigramImage!.data.write(to: folder.appendingPathComponent("bigrams-en.bin"))
+    // App 实际走的加载路径占多少内存：另起进程量，这个进程里已经有从文本建的解码器了。
+    let profile = Process(), profileJSON = folder.appendingPathComponent("profile.json")
+    profile.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    profile.arguments = ["--load-profile", folder.path, "--json", profileJSON.path]
+    profile.standardOutput = FileHandle.nullDevice
+    try profile.run()
+    profile.waitUntilExit()
+    guard profile.terminationStatus == 0,
+          let loaded = try JSONSerialization.jsonObject(with: Data(contentsOf: profileJSON)) as? [String: Double],
+          let dirty = loaded["loaded_dirty_mb"] else { throw CocoaError(.fileReadCorruptFile) }
+    m["app_load_dirty_mb"] = dirty
     func loadPacked(_ name: String) throws -> PathDecoder {
         let d = try Lexicon.loadDecoder(named: name, resourceDirectory: folder, sourceDirectory: nil)
         if name == "words-en" { try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil) }

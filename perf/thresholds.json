@@ -9,7 +9,12 @@
     "footprint_mb": {
       "max": 35,
       "baseline": 19.4,
-      "desc": "加载后的内存占用。2026-12-12 解码器改成紧凑前缀树和剪枝后收紧到约 2 倍基线：退回旧实现会超标"
+      "desc": "从仓库文本现建解码器之后的内存占用，含释放后没归还的 malloc 页，两次运行能差 10 MB。App 不走这条路，App 的看 app_load_dirty_mb"
+    },
+    "app_load_dirty_mb": {
+      "max": 3,
+      "baseline": 0.9,
+      "desc": "按 App 启动的顺序加载打包好的数据后多出的脏页（swipecheck --load-profile，另起进程）。数据是映射文件，不算脏页；去掉映射是 12.8 MB，`.bin` 坏了退回读文本是 32 MB，都会超标"
     },
     "resources_packed_ms": {
       "max": 25,
