@@ -25,6 +25,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 每次打包的 `CFBundleVersion` 带时间戳。
 - 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把三份文本转成紧凑格式放进 App（8.3 MB → 3.0 MB，读入约 510 ms → 11 ms），打包时把读回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/PackedData.swift`：次数存文本里的十进制数字本身，还原出的 Double 和解析文本按位相同；二元组按词排序存（顺序和文本不同，结果一样）。`perf-check` 的 `packed_mismatch` 再用两种数据各建一遍解码器比对识别结果。改了文本格式（比如加一列）要同时改打包格式。
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
+- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`qbqtc` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`qbqtc` 当作没有。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
 ## 独立中文验收
@@ -40,7 +41,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 
 离屏检查可用 `SNAP_ZH_CONTEXT=墨尔本 build/zh-acceptance/SwipeBoard.app/Contents/MacOS/SwipeBoard --snapshot /tmp/swipeboard-zh.png zhoumo --zh`。加 `SNAP_ZH_MORE=1` 先点展开。改用 `SNAP_ZH_DIRECT=1` 和 `shi --zh` 可看独立中文，`nihao --zh --fake-system` 可看模拟的系统候选。输入框和已确认的文字由测试提供，联想用包内实际词表。
 
-`SWIPEBOARD_VERSION=0.2.10-local.zh6 scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，生成上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
+`SWIPEBOARD_VERSION=0.2.10-local.zh6 scripts/build-app.sh --local-qq` 从 Git 忽略的 `local-data/qbqtc.json` 读取单独保存的聚合词表，转成 `Chinese/qbqtc.bin` 放进上面的本地验收包。缺表时会停下。普通构建和发布脚本均不读取这份表。要去掉 QQ，用普通构建重新打包，不要手改已签名的 App。数据来源和反馈渠道见 [NOTICE.md](../Resources/Chinese/NOTICE.md)。
 
 独立中文按需加载。识别仍走拼音解码器，最多合选八笔，联想用本次输入中最近确认的汉字。候选排好前不写入目标应用。可对两种包分别跑 `Contents/MacOS/SwipeBoard --check-logic`，用离屏键盘和假输入框检查。
 

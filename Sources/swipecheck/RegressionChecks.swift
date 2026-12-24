@@ -334,3 +334,51 @@ private func temporaryFixture(_ name: String, _ text: String, extension ext: Str
     try Data(text.utf8).write(to: url)
     return url
 }
+
+/// 独立中文的表：打包后和 JSON 一样，缺哪份、坏哪份就只停用对应的功能。
+func checkPackedChinese() throws {
+    let source = Lexicon.sourceDirectory.appendingPathComponent("Chinese")
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var packed: [String: Data] = [:]
+    for name in PackedChinese.names {
+        let json = source.appendingPathComponent("\(name).json")
+        let data = try PackedChinese.pack(json: json)
+        check(try PackedChinese.mismatch(data, json: json) == 0, "中文表 \(name) 打包后和 JSON 一样")
+        packed[name] = data
+        try data.write(to: folder.appendingPathComponent("\(name).bin"))
+    }
+    // 可选的本地统计：借 t2ranking 的内容代替，不依赖仓库外的文件。
+    packed["qbqtc"] = packed["t2ranking"]
+    func works() -> (direct: Bool, system: Bool, qq: Bool) {
+        let direct = try? DirectChinese(directory: folder)
+        let system = try? ChinesePrediction.load(directory: folder)
+        return (direct != nil, system?.predict("周末").first == "综艺", direct?.hasQQ == true)
+    }
+    check(works() == (true, true, false), "只有 .bin、没有 QQ 表时独立中文和联想可用")
+    try packed["qbqtc"]!.write(to: folder.appendingPathComponent("qbqtc.bin"))
+    check(works() == (true, true, true), "有 QQ 表时一并读入")
+    for (name, valid) in packed.sorted(by: { $0.key < $1.key }) {
+        let file = folder.appendingPathComponent("\(name).bin")
+        let expected = name == "qbqtc" ? (true, true, false) : (false, !["phrases", "t2ranking"].contains(name), false)
+        var badCRC = valid
+        badCRC[valid.count / 2] ^= 0xff
+        var oldVersion = Data(valid.dropLast(4))
+        oldVersion[4] = 0
+        PackedChecksum.append(to: &oldVersion)
+        // CRC 正确，但条数比内容多。
+        var badCount = Data(valid.prefix(5)) + Data(repeating: 0xff, count: 8) + Data([0x7f]) + valid.dropFirst(5).dropLast(4)
+        PackedChecksum.append(to: &badCount)
+        var cut = Data(valid.prefix(valid.count / 2))
+        PackedChecksum.append(to: &cut)
+        for (reason, bytes) in [("CRC 不匹配", badCRC), ("截断", Data(valid.prefix(valid.count / 2))), ("空文件", Data()),
+                                ("版本不对", oldVersion), ("条数过大", badCount), ("内容不全", cut), ("缺失", nil)] as [(String, Data?)] {
+            if let bytes { try bytes.write(to: file) } else { try FileManager.default.removeItem(at: file) }
+            var now = works()
+            if name != "qbqtc" { now.qq = false }
+            check(now == expected, "中文表 \(name) \(reason) 时只停用依赖它的功能")
+        }
+        try valid.write(to: file)
+    }
+}
