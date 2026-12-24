@@ -933,7 +933,8 @@ public final class PathDecoder: StrokeRecognizer {
                     let rank = s.best + lm
                     if rank >= cutoff || rank > thresholdAtEntry { continue }
                     let out = rows.append()
-                    (out + firstFinite).update(from: s.row + firstFinite, count: costs.stride - firstFinite)
+                    // advance 从 firstFinite 起 4 个一组写，只抄写过的那几组，行尾剩下的补位没有初始化。
+                    (out + firstFinite).update(from: s.row + firstFinite, count: (costs.n &- firstFinite &+ 3) & ~3)
                     push(State(node: ch, lastKey: l, firstFinite: firstFinite, units: units, lm: lm, row: out, best: s.best))
                 } else if start < costs.n {
                     let lb = s.best + costs.suffixMin[l &* costs.stride &+ start] + lm - Self.eps

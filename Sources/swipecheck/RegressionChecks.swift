@@ -349,6 +349,48 @@ private func temporaryFixture(_ name: String, _ text: String, extension ext: Str
     return url
 }
 
+/// 打包时不合法的源文本要报错，不能照样打出一份“核对通过”的包，也不能动原来的文件。
+func checkStrictPacking() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func rejects(_ file: String, _ text: String) throws -> Bool {
+        let src = folder.appendingPathComponent(file)
+        try Data(text.utf8).write(to: src)
+        do { _ = try pack(src, to: folder.appendingPathComponent("out.bin")); return false } catch is PackedFailure { return true }
+    }
+    for (name, row) in [("nan", "world\tnan"), ("inf", "world\tinf"), ("负数", "world\t-1"), ("0", "world\t0"), ("十六进制", "world\t0x10"),
+                        ("不是数", "world\toops"), ("多一列", "world\t4\thint\textra"), ("少一列", "world"),
+                        ("指数下溢", "world\t1.1e\(Int.min)"), ("指数上溢", "world\t10e\(Int.max)")] {
+        check(try rejects("words-en.txt", "hello\t5\n\(row)\n"), "打包词表拒绝次数或列数不对的行：\(name)")
+    }
+    check(try rejects("words-en.txt", "a\t1e308\nb\t1e308\n"), "打包词表拒绝总和溢出的次数")
+    check(try !rejects("words-en.txt", "ab\t5.99701e+06\nhello\t174.415\n"), "打包词表接受正常的行")
+    for (name, text) in [("重复的词对", "ab hello\t1\nab  hello\t2\n"), ("次数是 nan", "ab hello\tnan\n"), ("三个词", "ab hello ab\t1\n"), ("多一列", "ab hello\t1\tx\n")] {
+        check(try rejects("bigrams-en.txt", text), "打包二元组拒绝：\(name)")
+    }
+    check(try !rejects("bigrams-en.txt", "ab hello\t1\nhello ab\t2\n"), "打包二元组接受正常的行")
+
+    // 整条 --pack 命令：失败时原来的文件不变，也不留临时文件；成功时替换。
+    let src = folder.appendingPathComponent("words-en.txt"), dst = folder.appendingPathComponent("words-en.bin")
+    func run(_ text: String) throws -> Int32 {
+        try Data(text.utf8).write(to: src)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        p.arguments = ["--pack", src.path, dst.path]
+        p.standardError = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+    let original = Data("原来的文件".utf8)
+    try original.write(to: dst)
+    check(try run("hello\t5\nworld\toops\n") != 0 && Data(contentsOf: dst) == original, "--pack 失败时不动原来的文件")
+    check(try run("hello\t5\nworld\t4\n") == 0 && Data(contentsOf: dst) != original, "--pack 成功时替换原来的文件")
+    check(try FileManager.default.contentsOfDirectory(atPath: folder.path).allSatisfy { !$0.hasPrefix(".") }, "--pack 不留临时文件")
+}
+
 /// 独立中文的表：打包后和 JSON 一样，缺哪份、坏哪份就只停用对应的功能。
 func checkPackedChinese() throws {
     let source = Lexicon.sourceDirectory.appendingPathComponent("Chinese")

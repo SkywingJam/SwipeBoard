@@ -114,6 +114,7 @@ if CommandLine.arguments.contains("--check-input-regressions") {
     try checkResourceFallback()
     try checkPackagedResources()
     try checkPackedChinese()
+    try checkStrictPacking()
     try checkInstallBigrams()
     checkLexiconStartupNotices()
     checkFling()
@@ -187,29 +188,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--pack") {
     guard i + 2 < args.count else { print("用法：swipecheck --pack 输入.txt|输入.json 输出.bin"); exit(2) }
     let src = URL(fileURLWithPath: args[i + 1]), dst = URL(fileURLWithPath: args[i + 2])
     do {
-        let mismatch: Int
-        if src.pathExtension == "json" {
-            let data = try PackedChinese.pack(json: src)
-            mismatch = try PackedChinese.mismatch(data, json: src)
-            try data.write(to: dst)
-        } else if src.lastPathComponent.hasPrefix("bigrams") {
-            let words = try Lexicon.loadEntries(from: src.deletingLastPathComponent().appendingPathComponent("words-en.txt"))
-            let rows = try Lexicon.loadBigrams(from: src)
-            let built = PathDecoder(entries: words, joiner: " ")
-            built.setBigrams(rows)
-            guard let image = built.bigramImage else { throw PackedFailure.corrupt }
-            try image.data.write(to: dst)
-            let mapped = PathDecoder(entries: words, joiner: " ")
-            try mapped.setBigrams(image: FlatImage(contentsOf: dst, kind: .bigrams))
-            mismatch = try skippedLines(src, rows.count) + bigramMismatch(mapped, rows, words)
-        } else {
-            let rows = try Lexicon.loadEntries(from: src)
-            let joiner = src.lastPathComponent == "words-en.txt" ? " " : ""
-            try PathDecoder(entries: rows, joiner: joiner).lexiconImage.data.write(to: dst)
-            let mapped = try PathDecoder(image: FlatImage(contentsOf: dst, kind: .lexicon), joiner: joiner)
-            mismatch = try skippedLines(src, rows.count) + lexiconMismatch(mapped, rows)
-        }
-        guard mismatch == 0 else { print("打包后读回来和文本不一样：\(mismatch) 处"); exit(1) }
+        // 先写到旁边的临时文件，核对通过再替换：出错时原来的文件不动，正在映射它的进程也不受影响。
+        let staged = dst.deletingLastPathComponent().appendingPathComponent(".\(dst.lastPathComponent).\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let mismatch = try pack(src, to: staged)
+        guard mismatch == 0 else { throw PackMismatch(count: mismatch) }
+        guard rename(staged.path, dst.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     } catch {
         FileHandle.standardError.write(Data("打包失败：\(error)\n".utf8))
         exit(1)
@@ -328,6 +312,7 @@ if !evalOnly {
     try checkResourceFallback()
     try checkPackagedResources()
     try checkPackedChinese()
+    try checkStrictPacking()
     try checkInstallBigrams()
     checkLexiconStartupNotices()
     checkFling()

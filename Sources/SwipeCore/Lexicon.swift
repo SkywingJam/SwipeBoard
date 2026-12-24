@@ -45,6 +45,37 @@ public enum Lexicon {
         return out
     }
 
+    /// 打包用的严格读法：上面两个读文本时会跳过、或当成正常数读进来的行（列数不对、次数是 nan、inf、0、负数，
+    /// 重复的词对），在这里直接报错。打包后的核对用的是同一份读出来的数据，发现不了这些。
+    package static func strictEntries(_ text: String) throws -> [(word: String, count: Double, hint: String?)] {
+        let rows = try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\t")
+            guard (2...3).contains(parts.count), let count = strictCount(parts[1]) else { throw PackedFailure.badLine(String(line)) }
+            return (word: String(parts[0]), count: count, hint: parts.count > 2 ? String(parts[2]) : nil)
+        }
+        guard !rows.isEmpty, rows.reduce(0, { $0 + $1.count }).isFinite else { throw PackedFailure.badLine("没有词，或次数的总和太大") }
+        return rows
+    }
+
+    package static func strictBigrams(_ text: String) throws -> [(String, String, Double)] {
+        var seen = Set<[Substring]>()
+        return try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\t")
+            let words = parts.first?.split(separator: " ") ?? []
+            guard parts.count == 2, words.count == 2, let count = strictCount(parts[1]), seen.insert(words).inserted else {
+                throw PackedFailure.badLine(String(line))
+            }
+            return (String(words[0]), String(words[1]), count)
+        }
+    }
+
+    /// 只收大于 0 的有限十进制数。Double 还认 nan、inf 和十六进制。
+    private static func strictCount(_ s: Substring) -> Double? {
+        guard s.utf8.allSatisfy({ (48...57).contains($0) || ".eE+-".utf8.contains($0) }),
+              let count = Double(s), count > 0, count.isFinite else { return nil }
+        return count
+    }
+
     /// 建解码器（不带二元组）。先映射包内的 .bin，坏了或没有时依次试包内和源码仓库的 .txt（开发时直接运行可执行文件）。
     public static func loadDecoder(named name: String) throws -> PathDecoder {
         try loadDecoder(named: name, resourceDirectory: Bundle.main.resourceURL, sourceDirectory: developmentSourceDirectory)

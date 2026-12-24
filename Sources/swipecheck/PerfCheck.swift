@@ -101,9 +101,34 @@ func physFootprintMB() -> Double {
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
 }
 
-/// 文本里没读进来的行数（列数或次数不对）。打包时不能悄悄丢掉。
-func skippedLines(_ url: URL, _ rows: Int) throws -> Int {
-    try String(contentsOf: url, encoding: .utf8).split(separator: "\n").count - rows
+struct PackMismatch: Error, CustomStringConvertible {
+    let count: Int
+    var description: String { "打包后读回来和文本不一样：\(count) 处" }
+}
+
+/// 把一份资源打包写到 dst，再读回来核对，返回不一样的条数（见 --pack）。文本里有不合法的行时报错。
+func pack(_ src: URL, to dst: URL) throws -> Int {
+    if src.pathExtension == "json" {
+        let data = try PackedChinese.pack(json: src)
+        try data.write(to: dst)
+        return try PackedChinese.mismatch(data, json: src)
+    }
+    let text = try String(contentsOf: src, encoding: .utf8)
+    if src.lastPathComponent.hasPrefix("bigrams") {
+        let words = try Lexicon.strictEntries(String(contentsOf: src.deletingLastPathComponent().appendingPathComponent("words-en.txt"), encoding: .utf8))
+        let rows = try Lexicon.strictBigrams(text)
+        let built = PathDecoder(entries: words, joiner: " ")
+        built.setBigrams(rows)
+        guard let image = built.bigramImage else { throw PackedFailure.corrupt }
+        try image.data.write(to: dst)
+        let mapped = PathDecoder(entries: words, joiner: " ")
+        try mapped.setBigrams(image: FlatImage(contentsOf: dst, kind: .bigrams))
+        return bigramMismatch(mapped, rows, words)
+    }
+    let rows = try Lexicon.strictEntries(text)
+    let joiner = src.lastPathComponent == "words-en.txt" ? " " : ""
+    try PathDecoder(entries: rows, joiner: joiner).lexiconImage.data.write(to: dst)
+    return lexiconMismatch(try PathDecoder(image: FlatImage(contentsOf: dst, kind: .lexicon), joiner: joiner), rows)
 }
 
 /// 解码器里的词表和文本不同的条数：逐条按顺序比较词、代价（按位）、提示。不合法或重复的词会被解码器跳过，也算不同。
