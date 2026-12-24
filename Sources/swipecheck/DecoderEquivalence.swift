@@ -205,6 +205,10 @@ func runDecoderEquivalence(paths: [String], extended: Bool) throws -> Bool {
                 return ComparisonStroke(points: Array(c.1.prefix(count)), times: Array(c.2.prefix(count)),
                                         context: fallback, limit: 1)
             }
+            // 要的候选多到用得上总代价超过截止值的结果时，解码器得放弃跳格子、整笔重算（PathDecoder.decode 的 skipFar）。
+            strokes += fixed.prefix(3).map { c in
+                ComparisonStroke(points: c.1, times: c.2, context: fallback, limit: 2000)
+            }
             let probes = lang == "en" ? ["world", "swipeboardlexicon", "helloworld"] : ["wode", "nihao", "zongyi"]
             strokes += probes.map { ComparisonStroke(points: SwipeRecognizer.keyPath(for: $0), times: nil,
                                                       context: lang == "en" ? "world" : fallback) }
