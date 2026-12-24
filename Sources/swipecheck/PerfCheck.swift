@@ -19,13 +19,20 @@ func runPerf(jsonPath: String?) throws {
     m["load_ms"] = Date().timeIntervalSince(t0) * 1000
     m["footprint_mb"] = physFootprintMB()
 
-    // App 包里的词表和二元组是打包时生成的紧凑格式（PackedLexicon、PackedBigrams）：比较读文本和读紧凑格式的耗时
-    // （三个文件各读 3 遍取最快的一遍），并用紧凑格式另建中英文解码器，下面每笔都和用文本建的比，
-    // 结果（文字、单元、提示、分数）必须一模一样。
+    // App 包里的 *.bin 是打包时算好的数组（FlatImage）：比较读文本和从文件加载的耗时（各 3 遍取最快的一遍），
+    // 下面每笔都和用文本建的比，结果（文字、单元、提示、分数）必须一模一样。
     let urls = ["words-en", "pinyin-zh", "bigrams-en"].map { Lexicon.url(named: $0)! }
-    let texts = try urls.map { try String(contentsOf: $0, encoding: .utf8) }
-    let packedEn = try PackedLexicon.pack(text: texts[0]), packedZh = try PackedLexicon.pack(text: texts[1])
-    let packedBi = try PackedBigrams.pack(text: texts[2])
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try en.lexiconImage.data.write(to: folder.appendingPathComponent("words-en.bin"))
+    try zh.lexiconImage.data.write(to: folder.appendingPathComponent("pinyin-zh.bin"))
+    try en.bigramImage!.data.write(to: folder.appendingPathComponent("bigrams-en.bin"))
+    func loadPacked(_ name: String) throws -> PathDecoder {
+        let d = try Lexicon.loadDecoder(named: name, resourceDirectory: folder, sourceDirectory: nil)
+        if name == "words-en" { try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: folder, sourceDirectory: nil) }
+        return d
+    }
     var txtMs = Double.infinity, packedMs = Double.infinity
     var mismatch = 0
     for round in 0..<3 {
@@ -33,20 +40,19 @@ func runPerf(jsonPath: String?) throws {
         let te = try Lexicon.loadEntries(from: urls[0]), tz = try Lexicon.loadEntries(from: urls[1]), tb = try Lexicon.loadBigrams(from: urls[2])
         txtMs = min(txtMs, Date().timeIntervalSince(s) * 1000)
         s = Date()
-        let pe = try PackedLexicon.unpack(packedEn), pz = try PackedLexicon.unpack(packedZh), pb = try PackedBigrams.unpack(packedBi)
+        let pe = try loadPacked("words-en"), pz = try loadPacked("pinyin-zh")
         packedMs = min(packedMs, Date().timeIntervalSince(s) * 1000)
-        if round == 0 { mismatch = lexiconMismatch(pe, te) + lexiconMismatch(pz, tz) + bigramMismatch(pb, tb) }
+        if round == 0 { mismatch = lexiconMismatch(pe, te) + lexiconMismatch(pz, tz) + bigramMismatch(pe, tb, te) }
     }
     m["resources_txt_ms"] = txtMs
     m["resources_packed_ms"] = packedMs
-    let enEntries = try PackedLexicon.unpack(packedEn)
-    let enPacked = PathDecoder(entries: enEntries.map { ($0.word, $0.count, $0.hint) }, joiner: " ")
-    // App 包里的二元组走 setPackedBigrams（边读边装），这里用同一条路建，和读文本建的比。
-    try enPacked.setPackedBigrams(packedBi)
-    let zhPacked = PathDecoder(entries: try PackedLexicon.unpack(packedZh).map { ($0.word, $0.count, $0.hint) }, joiner: "")
+    let enPacked = try loadPacked("words-en"), zhPacked = try loadPacked("pinyin-zh")
     applyParamOverrides(enPacked, lang: "EN")
     applyParamOverrides(zhPacked, lang: "中")
-    for (w, _, _) in enEntries where en.nextWords(after: w, limit: 8) != enPacked.nextWords(after: w, limit: 8) { mismatch += 1 }
+    for id in 0..<en.unitCount {
+        let w = en.unit(at: id).text
+        if en.nextWords(after: w, limit: 8) != enPacked.nextWords(after: w, limit: 8) { mismatch += 1 }
+    }
 
     for (lang, decoder, name, joiner) in [("en", en, "words-en", " "), ("zh", zh, "pinyin-zh", "")] {
         let cases = try makePerfStrokes(lang: lang, name: name, joiner: joiner)
@@ -95,18 +101,27 @@ func physFootprintMB() -> Double {
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
 }
 
-/// 两份二元组（前一个词、后一个词、次数）不同的条数：按词对比较，次数要按位相同；顺序不算。
-func bigramMismatch(_ a: [(String, String, Double)], _ b: [(String, String, Double)]) -> Int {
-    var bm: [String: UInt64] = [:]
-    for (x, y, c) in b { bm["\(x) \(y)"] = c.bitPattern }
-    var n = abs(a.count - b.count)
-    for (x, y, c) in a where bm["\(x) \(y)"] != c.bitPattern { n += 1 }
-    return n
+/// 文本里没读进来的行数（列数或次数不对）。打包时不能悄悄丢掉。
+func skippedLines(_ url: URL, _ rows: Int) throws -> Int {
+    try String(contentsOf: url, encoding: .utf8).split(separator: "\n").count - rows
 }
 
-/// 两份词表不同的条数：逐条按顺序比较词、次数（按位）、提示。
-func lexiconMismatch(_ a: [(word: String, count: Double, hint: String?)], _ b: [(word: String, count: Double, hint: String?)]) -> Int {
-    abs(a.count - b.count) + zip(a, b).filter { $0.word != $1.word || $0.count.bitPattern != $1.count.bitPattern || $0.hint != $1.hint }.count
+/// 解码器里的词表和文本不同的条数：逐条按顺序比较词、代价（按位）、提示。不合法或重复的词会被解码器跳过，也算不同。
+func lexiconMismatch(_ d: PathDecoder, _ rows: [(word: String, count: Double, hint: String?)]) -> Int {
+    let total = rows.reduce(0) { $0 + $1.count }
+    return abs(d.unitCount - rows.count) + zip(0..<d.unitCount, rows).filter { id, row in
+        let u = d.unit(at: id)
+        return u.text != row.word || u.hint != row.hint || u.cost.bitPattern != (-log(row.count / total)).bitPattern
+    }.count
+}
+
+/// 解码器里的二元组和文本不同的条数：代价按位比较。重复的词对、词表里没有的词也算不同。
+func bigramMismatch(_ d: PathDecoder, _ rows: [(String, String, Double)], _ words: [(word: String, count: Double, hint: String?)]) -> Int {
+    let counts = Dictionary(words.map { ($0.word, $0.count) }, uniquingKeysWith: { a, _ in a })
+    return abs(d.bigramCount - rows.count) + rows.filter { a, b, c in
+        guard let n = counts[a] else { return true }
+        return d.bigramCost(a, b)?.bitPattern != (-log(min(1, c / n))).bitPattern
+    }.count
 }
 
 /// 性能门禁和旧新版解码对比用同一批固定轨迹。
