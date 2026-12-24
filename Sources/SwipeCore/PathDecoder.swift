@@ -664,6 +664,19 @@ public final class PathDecoder: StrokeRecognizer {
 
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
                           times: [Double]? = nil, userLexicon: UserLexicon?) -> [SwipeCandidate] {
+        search(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, topOnly: false)
+    }
+
+    /// 只要首选（滑动途中的实时首选用），和 `recognize(limit: 1)` 的首选相同，只是少搜不可能赢的路径。
+    public func recognizeTop(_ rawInput: [CGPoint], context: String? = nil, times: [Double]? = nil,
+                             userLexicon: UserLexicon? = nil) -> SwipeCandidate? {
+        search(rawInput, limit: 1, context: context, times: times, userLexicon: userLexicon, topOnly: true).first
+    }
+
+    /// - Parameter topOnly: 只保证第一名对。路径的代价只增不减，所以总代价已经超过某个完整结果“加上拐角罚分”之后
+    ///   的路径不可能当首选，不再往下搜（平时要留够 margin，给后面几名和拐角重排用）。
+    private func search(_ rawInput: [CGPoint], limit: Int, context: String?, times: [Double]?, userLexicon: UserLexicon?,
+                        topOnly: Bool) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
         let p = params
         assert(p.maxUnits <= InlineUnits.capacity, "maxUnits 超过 InlineUnits.capacity")
@@ -770,9 +783,38 @@ public final class PathDecoder: StrokeRecognizer {
             return ptr
         }
 
+        func textOf(_ id: Int) -> String {
+            id < baseUnitCount ? unitText(id) : learned!.words[id - baseUnitCount]
+        }
+        let corners = p.cornerWeight > 0
+            ? Self.corners(rawInput, spacing: p.cornerSpacing, window: p.cornerWindow, angle: p.cornerAngle) : []
+        /// 拐角对不上字母的加罚（已乘 cornerWeight）。
+        func cornerPenalty(_ units: InlineUnits) -> Double {
+            guard !corners.isEmpty else { return 0 }
+            var letters: [CGPoint] = []
+            for u in units.toArray() {
+                for b in textOf(u).utf8 where b >= 97 && b < 123 { letters.append(keyCenters[Int(b) - 97]) }
+            }
+            guard !letters.isEmpty else { return 0 }
+            func cost(_ c: CGPoint, _ l: CGPoint) -> Double { max(0, Double(c.distance(to: l)) - p.cornerSlack) }
+            // 拐角按轨迹上的先后对字母，不能往回对，几个拐角可以对同一个字母。
+            // best[j]：处理到当前拐角、当前拐角对第 j 个字母时的最小代价。
+            var best = letters.map { cost(corners[0], $0) }
+            for c in corners.dropFirst() {
+                var run = Double.infinity
+                for j in letters.indices {
+                    run = min(run, best[j])
+                    best[j] = run + cost(c, letters[j])
+                }
+            }
+            return p.cornerWeight * best.min()!
+        }
+
         var finished: [(units: InlineUnits, score: Double)] = []
         var bestFinished = inf
-        let margin = 25.0
+        // 停顿加罚（默认关）也在搜完之后，算不进界线，打开时按平时的 margin 搜。
+        let tight = topOnly && p.pauseWeight == 0
+        let margin = tight ? learnedSlack(compiled, hasContext: contextUnit != nil) : 25.0
         let eps = 1e-9
 
         var currentRows = Rows(width: n)
@@ -936,8 +978,14 @@ public final class PathDecoder: StrokeRecognizer {
                                             let end = s.row[n - 1]
                                             if end < inf {
                                                 let total = end + lm
-                                                finished.append((s.units.appending(u), total))
-                                                if total < bestFinished { bestFinished = total }
+                                                if !tight {
+                                                    finished.append((s.units.appending(u), total))
+                                                    if total < bestFinished { bestFinished = total }
+                                                } else if total < bestFinished + margin {
+                                                    let units = s.units.appending(u)
+                                                    finished.append((units, total))
+                                                    bestFinished = min(bestFinished, total + cornerPenalty(units))
+                                                }
                                             }
                                             if Int(s.units.count) + 1 < maxUnits, canJoin(u) {
                                                 expandNode(0, lastKey: Int(s.lastKey), firstFinite: Int(s.firstFinite),
@@ -971,46 +1019,21 @@ public final class PathDecoder: StrokeRecognizer {
         }
 
         finished.sort { $0.score < $1.score }
-        func textOf(_ id: Int) -> String {
-            id < baseUnitCount ? unitText(id) : learned!.words[id - baseUnitCount]
-        }
         func hintOf(_ id: Int) -> String? {
             id < baseUnitCount ? unitHint(id) : nil
         }
 
         // 拐角重排：只看前 rerankCount 个不同的候选，按拐角对不上字母的程度加罚后重新排序。
-        if p.cornerWeight > 0 {
-            let corners = Self.corners(rawInput, spacing: p.cornerSpacing, window: p.cornerWindow, angle: p.cornerAngle)
-            if !corners.isEmpty {
-                var seenTop = Set<String>()
-                var top: [(units: InlineUnits, score: Double)] = []
-                for f in finished {
-                    let key = f.units.toArray().map { String($0) }.joined(separator: ",")
-                    guard seenTop.insert(key).inserted else { continue }
-                    top.append(f)
-                    if top.count == p.rerankCount { break }
-                }
-                finished = top.map { f in
-                    var letters: [CGPoint] = []
-                    for u in f.units.toArray() {
-                        for b in textOf(u).utf8 where b >= 97 && b < 123 { letters.append(keyCenters[Int(b) - 97]) }
-                    }
-                    guard !letters.isEmpty else { return f }
-                    func cost(_ c: CGPoint, _ l: CGPoint) -> Double { max(0, Double(c.distance(to: l)) - p.cornerSlack) }
-                    // 拐角按轨迹上的先后对字母，不能往回对，几个拐角可以对同一个字母。
-                    // best[j]：处理到当前拐角、当前拐角对第 j 个字母时的最小代价。
-                    var best = letters.map { cost(corners[0], $0) }
-                    for c in corners.dropFirst() {
-                        var run = Double.infinity
-                        for j in letters.indices {
-                            run = min(run, best[j])
-                            best[j] = run + cost(c, letters[j])
-                        }
-                    }
-                    let penalty = best.min()!
-                    return (f.units, f.score + p.cornerWeight * penalty)
-                }.sorted { $0.score < $1.score }
+        if !corners.isEmpty {
+            var seenTop = Set<String>()
+            var top: [(units: InlineUnits, score: Double)] = []
+            for f in finished {
+                let key = f.units.toArray().map { String($0) }.joined(separator: ",")
+                guard seenTop.insert(key).inserted else { continue }
+                top.append(f)
+                if top.count == p.rerankCount { break }
             }
+            finished = top.map { ($0.units, $0.score + cornerPenalty($0.units)) }.sorted { $0.score < $1.score }
         }
 
         if p.pauseWeight > 0, let times, times.count == rawInput.count {
@@ -1052,6 +1075,25 @@ public final class PathDecoder: StrokeRecognizer {
             if result.count == limit { break }
         }
         return result
+    }
+
+    /// 路径还没搜完时，个人词库最多还能让它的总代价降多少（topOnly 剪枝要留的余量）。
+    private func learnedSlack(_ compiled: CompiledLearned?, hasContext: Bool) -> Double {
+        let eps = 1e-6
+        guard let compiled else { return eps }
+        let p = params
+        let bonuses = compiled.units?.bonus ?? [:]
+        let pair = p.freqWeight * (compiled.pairBonuses.values.max() ?? 0)
+        // 每个单元的加分先抵掉它自己的词频代价。有二元组时后面的单元代价可能接近 0，第一个单元至少还有不看上下文的那部分。
+        func net(_ share: Double) -> Double {
+            bonuses.map { id, bonus in
+                bonus - p.freqWeight * share * (id < unitCosts.count ? unitCosts[id] : -log(1e-6))
+            }.max().map { max(0, $0) } ?? 0
+        }
+        let weight = Self.previousStrokeContextWeight
+        let first = hasContext ? net(1 - weight) + weight * pair : net(1)
+        let later = max(0, (hasBigrams ? bonuses.values.max() ?? 0 : net(1)) + pair - p.wordPenalty)
+        return eps + first + Double(p.maxUnits - 1) * later
     }
 
     private final class CompiledLearned {

@@ -470,16 +470,31 @@ public final class InputController {
         }
     }
 
+    /// 实时首选改用和松手时一样的完整识别（字相同，更费 CPU）。只给检查和测速对照用。
+    public var previewUsesFullSearch = false
+
+    /// 实时首选只要第一名，用 PathDecoder.recognizeTop 省掉不可能赢的搜索，首选和松手时的完整识别相同。
+    private func previewRecognition(_ points: [CGPoint], times: [Double], useLearning: Bool) -> () -> SwipeCandidate? {
+        guard !previewUsesFullSearch, let decoder = language.recognizer as? PathDecoder else {
+            let work = recognitionWork(points, limit: 1, times: times, useLearning: useLearning)
+            return { work().first }
+        }
+        let context = language.kind == .english ? contextWord : nil
+        let t = times.count == points.count ? times : nil
+        let lexicon = useLearning ? userLexicon : nil
+        return { decoder.recognizeTop(points, context: context, times: t, userLexicon: lexicon) }
+    }
+
     /// 滑动途中的实时首选（大屏模式）：返回一个可以在后台线程跑的识别，结果是“如果现在松手会出的首选”
     /// （文字按 Shift 处理过，拼音带汉字提示）。
     public func previewWork(_ points: [CGPoint], times: [Double] = []) -> () -> (text: String, hint: String?)? {
         let english = language.kind == .english
         let usesPersonalData = personalDataGeneration != nil
         previewFocus = (focusGeneration, usesPersonalData)
-        let work = recognitionWork(points, limit: 1, times: times, useLearning: usesPersonalData)
+        let work = previewRecognition(points, times: times, useLearning: usesPersonalData)
         let shift = shift
         return {
-            guard let top = work().first else { return nil }
+            guard let top = work() else { return nil }
             var text = top.text
             if english {
                 switch shift {
