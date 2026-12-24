@@ -50,8 +50,8 @@ final class DailyRecorder {
         queue.async { [weak self] in
             var out: [String: Set<String>] = [:]
             for (lang, name) in [("EN", "words-en"), ("中", "pinyin-zh")] {
-                guard let entries = try? Lexicon.loadEntries(named: name) else { continue }
-                out[lang] = Set(entries.prefix(Self.topWords).map(\.word))
+                guard let d = try? Lexicon.loadDecoder(named: name) else { continue }
+                out[lang] = Set((0..<min(Self.topWords, d.unitCount)).map { d.unit(at: $0).text })
             }
             DispatchQueue.main.async { self?.allowed = out; self?.loadingAllowed = false }
         }

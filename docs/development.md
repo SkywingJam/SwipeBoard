@@ -23,7 +23,7 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 签名：脚本优先用登录钥匙串里的自签名证书“SwipeBoard Dev”。签名身份绑定证书，重新打包后辅助功能授权保留；没有证书时退回临时签名，每次打包都要重新授权。
 - 建证书（换电脑时）：用 `/usr/bin/openssl` 生成带 `extendedKeyUsage=codeSigning`、`keyUsage=digitalSignature` 的自签名证书，导出 p12，再 `security import id.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`。不用设为受信任，codesign 照样能用。用系统自带的 `/usr/bin/openssl`（LibreSSL）导出的 p12 能直接导入（实测）；换用 Homebrew 的 OpenSSL 3 以上时可能要加 `-legacy`（没试过）。
 - 每次打包的 `CFBundleVersion` 带时间戳。
-- 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把三份文本转成紧凑格式放进 App（8.3 MB → 3.0 MB，读入约 510 ms → 11 ms），打包时把读回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/PackedData.swift`：次数存文本里的十进制数字本身，还原出的 Double 和解析文本按位相同；二元组按词排序存（顺序和文本不同，结果一样）。`perf-check` 的 `packed_mismatch` 再用两种数据各建一遍解码器比对识别结果。改了文本格式（比如加一列）要同时改打包格式。
+- 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把解码器要用的数组（前缀树、代价、文字、二元组、后继）算好写成文件，App 启动时只读映射，不解包也不建树：加载约 3.5 ms，映射的页不算内存占用，系统紧张时直接丢掉，识别前再一次读回。代价是三份文件共 12.2 MB（文本 8.3 MB）。打包时把映射回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/FlatImage.swift`，加载时核对 CRC-32 和各数组的下标范围。`bigrams-en.bin` 里存的是词的编号，只认同一次打包的 `words-en.bin`。读文本时在内存里现建同样的字节，后面走同一条路径；`perf-check` 的 `packed_mismatch` 再比两种来源的识别结果。改了解码器的数组布局，要把 `FlatImage` 的版本号加 1。
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 
@@ -162,6 +162,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 - 超标但有正当理由时，在 `perf/waivers.json` 加一条放行：`{"metric": 指标名, "allow": 放宽到的值, "reason": 理由, "expires": "YYYY-MM-DD"}`。理由为空、到期日不是合法日期（如 `never`）或已过期、实测值超过 `allow`，都不算放行。缺失、负数（测量失败）的指标、或一项逻辑检查都没执行，都算不通过。
 - 准确率变了说明算法或词表变了：是有意的改进就更新阈值和基线，否则就是回归。
 - 合成集抽样用的词单固定在 `perf/synthetic-words-en.txt`、`perf/synthetic-words-zh.txt`（文件不在时 `--perf` 从当前词表前 5000 个重新生成）。英文词单 2026-11-28 换开放数据时重做过：取新旧两份词表前 5000 个都有的词（3928 个），只从某一份词表取会偏向那一份（旧网页词表的词单上，新表 69.7%、旧表 75.0%；中性词单上 67.3% 对 67.0%）。换词表时照这个办法做，用中性词单对比新旧两份。以前每次从当前词表抽，改词表就换了一批样本（清理缩写时 75.0% → 69.3%，其实是样本变了）。词单里的词后来从词表删掉了会算错，这是删词的真实代价。要换词单就删掉文件重跑，并同时更新 `perf/thresholds.json` 的基线。
+- 加载内存单独看：`swipecheck --load-profile App资源目录 [--json 文件]` 按 App 启动的顺序加载，报每一步的内存、耗时、各数组字节数、第一笔和稳定后的识别耗时，以及映射的页被系统丢掉后的识别耗时。每次用新进程。`footprint` 会漏算被释放又重新用上的 malloc 页，前后对比看“脏页”。
 - 结果会和 `perf/history.jsonl` 的上一条比较。以后可以接到 CI。
 - 单项：`swipecheck --perf [--json 文件]`；`SwipeBoard --bench-draw 文件`（环境变量 `BENCH_DRAW_WIDTH` 改宽度，`BENCH_VERBOSE=1` 打印每次切换的耗时，`BENCH_DUMP=文件夹` 把第一次漏画的两张图存成 `shown.png`、`fresh.png`；`SWIPEBOARD_SLOWDRAW=0.1` 把每层超过 0.1 ms 的重画写到标准错误，和 `BENCH_VERBOSE` 的输出按时间交错，能看出某个操作那一帧现画了哪几层；`BENCH_SCALE=2` 按 2 倍像素测，配 `BENCH_DRAW_WIDTH=530` 就是真实窗口里大屏模式键盘的像素，门禁用默认的 1 倍）。
 - 测速没有 run loop，autorelease 的对象不会自己放掉：每一步、每次定时器、每次生成位图（`PaintView.draw`）都包在 `autoreleasepool` 里。2026-11-29 前没包，`NSGraphicsContext` 攥着画过的每张位图，进程跑到后面占 6 GB 以上，整块重画越跑越慢（门禁 `draw_full_ms` 测到 6–9 ms）。新加的测速代码同样要包。
@@ -236,7 +237,7 @@ python3 scripts/perf-check.py --record   # 同上，并把结果追加到 perf/h
 
 ## 词表和数据
 
-App 包里放的是打包时由这些文本生成的紧凑格式（`.bin`，见上面“构建和签名”），改数据只改文本。
+App 包里放的是打包时由这些文本算好的数据（`.bin`，见上面“构建和签名”），改数据只改文本。
 
 | 文件 | 生成方式 |
 |---|---|

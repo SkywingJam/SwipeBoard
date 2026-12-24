@@ -5,6 +5,7 @@ import SwipeCore
 /// `swipecheck --load-profile 资源目录 [--json 输出文件]`：按 App 启动的顺序从 App 包的资源目录
 /// （`SwipeBoard.app/Contents/Resources`）加载中英文解码器，报出每一步的内存、耗时、各数组的字节数，
 /// 以及第一笔和稳定后的识别耗时。每次用新进程跑：峰值和第一笔都只有一次。
+/// 最后模拟系统内存紧张：每笔之前把映射文件的页全部赶出内存，识别时从磁盘读回，和同一笔不赶时比。
 func runLoadProfile(resources: URL, jsonPath: String?) throws {
     var m: [String: Double] = [:]
     // 轨迹等加载量完再生成：先分配再释放的内存会被加载重新用上，phys_footprint 不会如实加回来。
@@ -19,9 +20,8 @@ func runLoadProfile(resources: URL, jsonPath: String?) throws {
     step("加载前")
     func ms(_ t: UInt64) -> Double { Double(DispatchTime.now().uptimeNanoseconds - t) / 1_000_000 }
 
-    let start = DispatchTime.now().uptimeNanoseconds
-    var t = start
-    let en = try PathDecoder.load("words-en", resourceDirectory: resources, sourceDirectory: nil, withBigrams: false)
+    var t = DispatchTime.now().uptimeNanoseconds
+    let en = try Lexicon.loadDecoder(named: "words-en", resourceDirectory: resources, sourceDirectory: nil)
     m["load_en_ms"] = ms(t)
     step("英文词表")
     t = DispatchTime.now().uptimeNanoseconds
@@ -29,10 +29,10 @@ func runLoadProfile(resources: URL, jsonPath: String?) throws {
     m["load_bigrams_ms"] = ms(t)
     step("英文二元组")
     t = DispatchTime.now().uptimeNanoseconds
-    let zh = try PathDecoder.load("pinyin-zh", resourceDirectory: resources, sourceDirectory: nil, withBigrams: false)
+    let zh = try Lexicon.loadDecoder(named: "pinyin-zh", resourceDirectory: resources, sourceDirectory: nil)
     m["load_zh_ms"] = ms(t)
     step("拼音词表")
-    m["load_ms"] = ms(start)
+    m["load_ms"] = m["load_en_ms"]! + m["load_bigrams_ms"]! + m["load_zh_ms"]!
     let loaded = MemoryNow()
     m["loaded_mb"] = loaded.footprint - base.footprint
     m["peak_mb"] = loaded.peak - base.footprint
@@ -67,11 +67,39 @@ func runLoadProfile(resources: URL, jsonPath: String?) throws {
         m["\(lang)_p95_ms"] = times[Int(Double(times.count) * 0.95)]
     }
     step("识别之后")
+    let files = try ["words-en", "bigrams-en", "pinyin-zh"].map { try EvictableFile(resources.appendingPathComponent("\($0).bin")) }
+    for (lang, decoder, strokes) in [("en", en, enStrokes), ("zh", zh, zhStrokes)] {
+        var cold: [Double] = [], extra: [Double] = []
+        for k in stride(from: 0, to: strokes.count, by: 10) {
+            func once() -> Double {
+                t = DispatchTime.now().uptimeNanoseconds
+                _ = decoder.recognize(strokes[k].1, limit: 3, context: lang == "en" ? "the" : nil, times: strokes[k].2)
+                return ms(t)
+            }
+            files.forEach { $0.evict() }
+            if k == 0 { m["evicted_file_mb"] = MemoryNow().fileResident - base.fileResident }
+            let first = once()
+            cold.append(first)
+            extra.append(first - min(once(), once()))
+        }
+        cold.sort(); extra.sort()
+        m["\(lang)_cold_p50_ms"] = cold[cold.count / 2]
+        m["\(lang)_cold_max_ms"] = cold.last!
+        m["\(lang)_cold_extra_p50_ms"] = extra[extra.count / 2]
+    }
     m["after_decode_mb"] = MemoryNow().footprint - base.footprint
     m["after_decode_dirty_mb"] = MemoryNow().dirty - base.dirty
+    t = DispatchTime.now().uptimeNanoseconds
     malloc_zone_pressure_relief(nil, 0)
+    m["relief_ms"] = ms(t)
     step("归还空闲页")
-    m["relieved_dirty_mb"] = MemoryNow().dirty - base.dirty
+    let relieved = MemoryNow()
+    m["relieved_mb"] = relieved.footprint - base.footprint
+    m["relieved_dirty_mb"] = relieved.dirty - base.dirty
+    // 归还之后的第一笔要重新要内存。
+    t = DispatchTime.now().uptimeNanoseconds
+    _ = en.recognize(enStrokes[0].1, limit: 3, context: nil, times: enStrokes[0].2)
+    m["en_after_relief_ms"] = ms(t)
 
     print("[数组]")
     for (name, decoder) in [("英文", en), ("拼音", zh)] {
@@ -89,6 +117,18 @@ func runLoadProfile(resources: URL, jsonPath: String?) throws {
         try JSONSerialization.data(withJSONObject: m, options: [.sortedKeys, .prettyPrinted])
             .write(to: URL(fileURLWithPath: jsonPath))
     }
+}
+
+/// 把一个文件的缓存页全部赶出内存，别的映射里的也一样。私有映射的 msync 不管用，要另开一份共享映射。
+private struct EvictableFile {
+    private let start: UnsafeMutableRawPointer, length: Int
+    init(_ url: URL) throws {
+        let data = try FileHandle(forReadingFrom: url)
+        length = Int(try data.seekToEnd())
+        start = mmap(nil, length, PROT_READ, MAP_SHARED, data.fileDescriptor, 0)
+        guard start != MAP_FAILED else { throw CocoaError(.fileReadUnknown) }
+    }
+    func evict() { msync(start, length, MS_INVALIDATE) }
 }
 
 /// 某一刻的内存，单位 MB。占用（phys_footprint）和“活动监视器”同一口径，但被释放又重新用上的 malloc 页可能漏算，

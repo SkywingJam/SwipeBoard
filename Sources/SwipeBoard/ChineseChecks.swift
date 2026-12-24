@@ -5,7 +5,7 @@ extension AppLogicChecks {
     static func checkIndependentChinese() {
         do {
             let engine = try DirectChinese.load()
-            let decoder = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+            let decoder = try Lexicon.loadDecoder(named: "pinyin-zh")
             let zh = Language(label: "中", kind: .pinyin, recognizer: decoder)
             let en = Language(label: "EN", kind: .english, recognizer: decoder)
             let sink = Snapshot.RecordingTextSink()

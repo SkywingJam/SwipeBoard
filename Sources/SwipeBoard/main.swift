@@ -755,8 +755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
             func key(_ a: KeyAction) -> Key { KeyboardLayout.keys(for: .letters).first { $0.action == a }! }
             let space = key(.space), period = KeyboardLayout.keys(for: .letters).first { $0.label == "." }!
             var rare = "?"
-            if let e = try? Lexicon.loadEntries(named: "words-en") {
-                rare = e.dropFirst(30000).first { $0.word.count >= 6 && $0.word.allSatisfy(\.isLetter) }?.word ?? "?"
+            if let d = try? Lexicon.loadDecoder(named: "words-en") {
+                rare = (0..<d.unitCount).dropFirst(30000).lazy.map { d.unit(at: $0).text }.first { $0.count >= 6 } ?? "?"
             }
             var log = ""
             var secureWindow: NSWindow?
@@ -827,7 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private static func loadInputLanguages() throws -> (languages: [Language], pinyinNotice: LexiconStartupNotice?) {
-        let en = PathDecoder(entries: try Lexicon.loadEntries(named: "words-en"), joiner: " ")
+        let en = try Lexicon.loadDecoder(named: "words-en")
         do { try Lexicon.installBigrams(named: "bigrams-en", into: en) }
         catch Lexicon.ResourceError.missing { }
         catch { NSLog("SwipeBoard: \(error)") }
@@ -835,7 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SettingsHost {
         var notice: LexiconStartupNotice?
         if InputSourceGuard.pinyinAvailable {
             do {
-                let zh = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                let zh = try Lexicon.loadDecoder(named: "pinyin-zh")
                 langs.append(Language(label: "中", kind: .pinyin, recognizer: zh))
             } catch {
                 NSLog("SwipeBoard: \(error)")
@@ -1152,7 +1152,7 @@ extension AppDelegate: NSMenuDelegate {
                 let engine = newValue ? try DirectChinese.load() : nil
                 var fallback: Language?
                 if newValue && !controller.languages.contains(where: { $0.kind == .pinyin }) {
-                    let decoder = PathDecoder(entries: try Lexicon.loadEntries(named: "pinyin-zh"), joiner: "")
+                    let decoder = try Lexicon.loadDecoder(named: "pinyin-zh")
                     fallback = Language(label: "中", kind: .pinyin, recognizer: decoder)
                 }
                 let updateSource = controller.language.kind == .pinyin && panel.isVisible

@@ -119,28 +119,21 @@ public final class PathDecoder: StrokeRecognizer {
     // MARK: - 压缩前缀树 (CSR)
     // 每个节点：childMasks[node] 的第 l 位表示是否存在字母 l 的边；
     // 子节点按 a–z 顺序紧凑存放在 packedChildren[childBase[node]..]。
-    private var childMasks: [UInt32] = []
-    private var childBase: [Int32] = []
-    private var packedChildren: [Int32] = []
-    private var unitAt: [Int32] = []
+    private var childMasks: UnsafeBufferPointer<UInt32> { lexicon.childMasks }
+    private var childBase: UnsafeBufferPointer<Int32> { lexicon.childBase }
+    private var packedChildren: UnsafeBufferPointer<Int32> { lexicon.packedChildren }
+    private var unitAt: UnsafeBufferPointer<Int32> { lexicon.unitAt }
 
     // MARK: - 紧凑词表存储（扁平 UTF-8 字节池，避免 11 万个独立 String 堆分配）
-    private var unitCosts: [Double] = []
-    private var unitCounts: [Double] = []
-    private var textBytes: [UInt8] = []
-    private var textOffsets: [Int32] = []
-    private var hintBytes: [UInt8] = []
-    private var hintOffsets: [Int32] = [] // offset[i] == offset[i+1] 表示无 hint（或空）
-    private var hasHints = false
+    private var unitCosts: UnsafeBufferPointer<Double> { lexicon.unitCosts }
 
-    // MARK: - 紧凑二元组与下一词推荐 (CSR)
-    private var bigramOffsets: [Int32] = []
-    private var bigramTargets: [Int32] = []
-    private var bigramCosts: [Double] = []
+    /// 数组都在这两份只读数据里：App 里是映射的文件，读文本时是内存里现建的同样字节（见 FlatImage）。
+    package let lexiconImage: FlatImage
+    package private(set) var bigramImage: FlatImage?
+    private let lexicon: LexiconTables
+    private var bigrams: BigramTables?
     public var backoff: Double = 0.4
-    public var hasBigrams: Bool { !bigramTargets.isEmpty }
-    private var followerOffsets: [Int32] = []
-    private var followerIds: [Int32] = []
+    public var hasBigrams: Bool { bigrams != nil }
 
     private let joiner: String
     private let keyCenters: [CGPoint]
@@ -157,16 +150,26 @@ public final class PathDecoder: StrokeRecognizer {
 
     public var unitCount: Int { unitCosts.count }
 
-    /// 各数组的项数和占的字节数（按容量算），给 `swipecheck --load-profile` 用。
+    /// 各数组的项数和字节数，给 `swipecheck --load-profile` 用。
     package var storageReport: [(name: String, count: Int, bytes: Int)] {
-        func row<T>(_ name: String, _ a: [T]) -> (name: String, count: Int, bytes: Int) {
-            (name, a.count, a.capacity * MemoryLayout<T>.stride)
+        func row<T>(_ name: String, _ a: UnsafeBufferPointer<T>) -> (name: String, count: Int, bytes: Int) {
+            (name, a.count, a.count * MemoryLayout<T>.stride)
         }
-        return [row("childMasks", childMasks), row("childBase", childBase), row("packedChildren", packedChildren),
-                row("unitAt", unitAt), row("unitCosts", unitCosts), row("unitCounts", unitCounts),
-                row("textBytes", textBytes), row("textOffsets", textOffsets), row("hintBytes", hintBytes),
-                row("hintOffsets", hintOffsets), row("bigramOffsets", bigramOffsets), row("bigramTargets", bigramTargets),
-                row("bigramCosts", bigramCosts), row("followerOffsets", followerOffsets), row("followerIds", followerIds)]
+        let l = lexicon
+        return [row("childMasks", l.childMasks), row("childBase", l.childBase), row("packedChildren", l.packedChildren),
+                row("unitAt", l.unitAt), row("unitCosts", l.unitCosts), row("unitCounts", l.unitCounts),
+                row("textBytes", l.textBytes), row("textOffsets", l.textOffsets), row("hintBytes", l.hintBytes),
+                row("hintOffsets", l.hintOffsets)] + (bigrams.map { b in
+                    [row("bigramOffsets", b.offsets), row("bigramTargets", b.targets), row("bigramCosts", b.costs),
+                     row("followerOffsets", b.followerOffsets), row("followerIds", b.followerIds)]
+                } ?? [])
+    }
+
+    /// 词表里第 id 个词，和文本里的顺序一样。
+    package func unit(at id: Int) -> (text: String, hint: String?, cost: Double) { (unitText(id), unitHint(id), unitCosts[id]) }
+    package var bigramCount: Int { bigrams?.targets.count ?? 0 }
+    package func bigramCost(_ previous: String, _ next: String) -> Double? {
+        findUnit(previous).flatMap { a in findUnit(next).flatMap { lookupBigram(a, $0) } }
     }
 
     /// 判断某个单元是否在词表前 limit 名内（给 DailyRecorder 复用，避免重复读盘和建 4 万词 Set）。
@@ -174,8 +177,18 @@ public final class PathDecoder: StrokeRecognizer {
         findUnit(word).map { $0 < limit } ?? false
     }
 
-    public init(entries: [(String, Double, String?)], joiner: String,
-                keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
+    /// 读文本时用：在内存里现建。
+    public convenience init(entries: [(String, Double, String?)], joiner: String,
+                            keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) {
+        // 自己刚写的数据，读不回来就是程序写错了。
+        try! self.init(image: Self.buildLexicon(entries, joiner: joiner), joiner: joiner, keyCenters: keyCenters)
+    }
+
+    /// 用打包好的数据，通常是映射的文件。
+    package init(image: FlatImage, joiner: String,
+                 keyCenters: [Character: CGPoint] = KeyboardLayout.letterCenters) throws {
+        lexiconImage = image
+        lexicon = try LexiconTables(image)
         self.joiner = joiner
         if !joiner.isEmpty {
             params.lineWeight = 4
@@ -187,7 +200,9 @@ public final class PathDecoder: StrokeRecognizer {
             if let a = c.asciiValue, a >= 97, a < 123 { centers[Int(a) - 97] = p }
         }
         self.keyCenters = centers
+    }
 
+    private static func buildLexicon(_ entries: [(String, Double, String?)], joiner: String) -> FlatImage {
         let total = entries.reduce(0) { $0 + $1.1 }
 
         // 用轻量孩子链表构树（每个节点仅 ~9 字节，避免 16 MiB 稠密数组峰值），再一次扫描压成 CSR。
@@ -204,6 +219,10 @@ public final class PathDecoder: StrokeRecognizer {
         masks.reserveCapacity(estNodes)
         tempUnitAt.reserveCapacity(estNodes)
 
+        var unitCosts: [Double] = [], unitCounts: [Double] = []
+        var textBytes: [UInt8] = [], hintBytes: [UInt8] = []
+        // hintOffsets[i] == hintOffsets[i + 1] 表示没有提示；整份词表都没有提示时两个数组都空着。
+        var textOffsets: [Int32] = [], hintOffsets: [Int32] = []
         unitCosts.reserveCapacity(entries.count)
         if !joiner.isEmpty { unitCounts.reserveCapacity(entries.count) }
         textOffsets.reserveCapacity(entries.count + 1)
@@ -212,7 +231,6 @@ public final class PathDecoder: StrokeRecognizer {
 
         var anyHint = false
         for e in entries where e.2 != nil { anyHint = true; break }
-        hasHints = anyHint
         if anyHint {
             hintOffsets.reserveCapacity(entries.count + 1)
             hintOffsets.append(0)
@@ -282,10 +300,9 @@ public final class PathDecoder: StrokeRecognizer {
                 cursor += 1
             }
         }
-        childMasks = masks
-        childBase = base
-        packedChildren = packed
-        unitAt = tempUnitAt
+        return FlatImage(kind: .lexicon, arrays: [
+            FlatArray(masks), FlatArray(base), FlatArray(packed), FlatArray(tempUnitAt), FlatArray(unitCosts), FlatArray(unitCounts),
+            FlatArray(textBytes), FlatArray(textOffsets), FlatArray(hintBytes), FlatArray(hintOffsets)])
     }
 
     @inline(__always)
@@ -319,20 +336,20 @@ public final class PathDecoder: StrokeRecognizer {
 
     @inline(__always)
     private func unitText(_ id: Int) -> String {
-        let s = Int(textOffsets[id]), e = Int(textOffsets[id + 1])
-        return String(decoding: textBytes[s..<e], as: UTF8.self)
+        let s = Int(lexicon.textOffsets[id]), e = Int(lexicon.textOffsets[id + 1])
+        return String(decoding: lexicon.textBytes[s..<e], as: UTF8.self)
     }
 
     @inline(__always)
     private func unitHint(_ id: Int) -> String? {
-        guard hasHints else { return nil }
-        let s = Int(hintOffsets[id]), e = Int(hintOffsets[id + 1])
+        guard !lexicon.hintOffsets.isEmpty else { return nil }
+        let s = Int(lexicon.hintOffsets[id]), e = Int(lexicon.hintOffsets[id + 1])
         guard e > s else { return nil }
-        return String(decoding: hintBytes[s..<e], as: UTF8.self)
+        return String(decoding: lexicon.hintBytes[s..<e], as: UTF8.self)
     }
 
     public func setBigrams(_ pairs: [(String, String, Double)]) {
-        let uCount = unitCosts.count
+        let unitCounts = lexicon.unitCounts
         var raw: [(a: Int32, b: Int32, cost: Double)] = []
         raw.reserveCapacity(pairs.count)
         let haveCounts = !unitCounts.isEmpty
@@ -341,43 +358,18 @@ public final class PathDecoder: StrokeRecognizer {
             let p = min(1, c / unitCounts[i])
             raw.append((Int32(i), Int32(j), -log(p)))
         }
-        guard !raw.isEmpty else {
-            bigramOffsets = []; bigramTargets = []; bigramCosts = []
-            followerOffsets = []; followerIds = []
-            return
-        }
-        buildBigrams(raw)
+        guard !raw.isEmpty else { bigrams = nil; bigramImage = nil; return }
+        // 自己刚写的数据，读不回来就是程序写错了。
+        try! setBigrams(image: buildBigrams(raw))
     }
 
-    /// 直接从紧凑格式 .bin 载入二元组，不分配 11.5 MiB 的中间 [(String, String, Double)] 数组。
-    /// 返回文件里的二元组条数（含词表里没有的词）。读到一半出错时抛出，已装的二元组保持不变。
-    @discardableResult
-    public func setPackedBigrams(_ data: Data) throws -> Int {
-        var count = 0
-        let haveCounts = !unitCounts.isEmpty
-        var raw: [(a: Int32, b: Int32, cost: Double)] = []
-        try PackedBigrams.unpackIndexed(data, mapVocab: { vocab in
-            vocab.map { self.findUnit($0).map(Int32.init) ?? -1 }
-        }, consume: { total, next in
-            count = total
-            raw.reserveCapacity(total)
-            for _ in 0..<total {
-                let (i, j, c) = try next()
-                guard i >= 0, j >= 0, haveCounts, unitCounts[Int(i)] > 0 else { continue }
-                let p = min(1, c / unitCounts[Int(i)])
-                raw.append((i, j, -log(p)))
-            }
-        })
-        guard !raw.isEmpty else {
-            bigramOffsets = []; bigramTargets = []; bigramCosts = []
-            followerOffsets = []; followerIds = []
-            return count
-        }
-        buildBigrams(raw)
-        return count
+    /// 用打包好的二元组。不是按这份词表算的、或者坏了时抛出，已装的保持不变。
+    package func setBigrams(image: FlatImage) throws {
+        bigrams = try BigramTables(image, lexicon: lexiconImage, units: unitCount)
+        bigramImage = image
     }
 
-    private func buildBigrams(_ raw: [(a: Int32, b: Int32, cost: Double)]) {
+    private func buildBigrams(_ raw: [(a: Int32, b: Int32, cost: Double)]) -> FlatImage {
         let uCount = unitCosts.count
         // 按 (a, b) 排序；若存在重复词对则保留最后一条（与原字典语义一致）。
         var indexed = raw.indices.map { (key: Int64(raw[$0].a) << 32 | Int64(raw[$0].b), idx: $0) }
@@ -400,10 +392,6 @@ public final class PathDecoder: StrokeRecognizer {
             k = end + 1
         }
         for i in 1...uCount { offsets[i] += offsets[i - 1] }
-
-        bigramOffsets = offsets
-        bigramTargets = targets
-        bigramCosts = costs
 
         // 构造扁平 followers CSR（每个词最多前 8 个后继，按 cost 升序、目标 id 升序）。
         var fOffsets = [Int32](repeating: 0, count: uCount + 1)
@@ -430,20 +418,20 @@ public final class PathDecoder: StrokeRecognizer {
             }
             fOffsets[a + 1] = Int32(fIds.count)
         }
-        followerOffsets = fOffsets
-        followerIds = fIds
+        return FlatImage(kind: .bigrams, owner: lexiconImage.checksum, arrays: [
+            FlatArray(offsets), FlatArray(targets), FlatArray(costs), FlatArray(fOffsets), FlatArray(fIds)])
     }
 
     @inline(__always)
     private func lookupBigram(_ prev: Int, _ next: Int) -> Double? {
-        guard prev < bigramOffsets.count - 1 else { return nil }
-        var lo = Int(bigramOffsets[prev])
-        var hi = Int(bigramOffsets[prev + 1])
+        guard let bigrams, prev < bigrams.offsets.count - 1 else { return nil }
+        var lo = Int(bigrams.offsets[prev])
+        var hi = Int(bigrams.offsets[prev + 1])
         let target = Int32(next)
         while lo < hi {
             let mid = (lo + hi) >> 1
-            let v = bigramTargets[mid]
-            if v == target { return bigramCosts[mid] }
+            let v = bigrams.targets[mid]
+            if v == target { return bigrams.costs[mid] }
             if v < target { lo = mid + 1 } else { hi = mid }
         }
         return nil
@@ -458,10 +446,10 @@ public final class PathDecoder: StrokeRecognizer {
         let previous = word.lowercased()
         let previousID = findUnit(previous)
         var corpus: [Int] = []
-        if let pid = previousID, pid + 1 < followerOffsets.count {
-            let lo = Int(followerOffsets[pid]), hi = Int(followerOffsets[pid + 1])
+        if let bigrams, let pid = previousID {
+            let lo = Int(bigrams.followerOffsets[pid]), hi = Int(bigrams.followerOffsets[pid + 1])
             corpus.reserveCapacity(hi - lo)
-            for idx in lo..<hi { corpus.append(Int(followerIds[idx])) }
+            for idx in lo..<hi { corpus.append(Int(bigrams.followerIds[idx])) }
         }
         let learned = joiner.isEmpty ? [:] : userLexicon?.followers(after: previous) ?? [:]
         guard learned.values.contains(where: { $0 >= Self.minPairConfirmations }) else {
@@ -677,6 +665,8 @@ public final class PathDecoder: StrokeRecognizer {
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
                           times: [Double]? = nil, userLexicon: UserLexicon?) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
+        lexiconImage.prefetch()
+        bigramImage?.prefetch()
         let p = params
         assert(p.maxUnits <= InlineUnits.capacity, "maxUnits 超过 InlineUnits.capacity")
         let maxUnits = min(p.maxUnits, InlineUnits.capacity)
@@ -1260,22 +1250,15 @@ extension SwipeRecognizer: StrokeRecognizer {
 }
 
 extension PathDecoder {
+    /// 词表读不到时返回 nil，坏了时抛出；英文带上二元组。
     public static func load(_ name: String, withBigrams: Bool = true) throws -> PathDecoder? {
-        let e: [(word: String, count: Double, hint: String?)]
-        do { e = try Lexicon.loadEntries(named: name) }
+        let d: PathDecoder
+        do { d = try Lexicon.loadDecoder(named: name) }
         catch Lexicon.ResourceError.missing { return nil }
-        let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
         if withBigrams, name == "words-en" {
             do { try Lexicon.installBigrams(named: "bigrams-en", into: d) }
             catch Lexicon.ResourceError.missing { }
         }
-        return d
-    }
-
-    package static func load(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?, withBigrams: Bool) throws -> PathDecoder {
-        let e = try Lexicon.loadEntries(named: name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory)
-        let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
-        if withBigrams { try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) }
         return d
     }
 }
