@@ -25,8 +25,8 @@ scripts/build-app.sh --open       # 打包成 build/SwipeBoard.app 并启动
 - 每次打包的 `CFBundleVersion` 带时间戳。
 - 词表和二元组：仓库里的 `Resources/*.txt` 是源头（生成脚本、评测、门禁都读它们）。`build-app.sh` 用 `swipecheck --pack 输入.txt 输出.bin` 把解码器要用的数组（前缀树、代价、文字、二元组、后继）算好写成文件，App 启动时只读映射，不解包也不建树：加载约 3.5 ms，映射的页不算内存占用，系统紧张时直接丢掉，识别前再一次读回。代价是三份文件共 12.2 MB（文本 8.3 MB）。打包时把映射回来的内容和文本逐条比对，不一致就失败；App 包里不放 `.txt`。格式见 `Sources/SwipeCore/FlatImage.swift`，加载时核对 CRC-32 和各数组的下标范围。`bigrams-en.bin` 里存的是词的编号，只认同一次打包的 `words-en.bin`。读文本时在内存里现建同样的字节，后面走同一条路径；`perf-check` 的 `packed_mismatch` 再比两种来源的识别结果。改了解码器的数组布局，要把 `FlatImage` 的版本号加 1。
 - 加载时先读 App 包里的 `.bin`。缺失或读取失败时依次尝试包内和源码仓库的 `.txt`。英文词表全部读不到时，启动提示区分缺失和损坏。拼音词表或英文二元组读取失败时会记录原因，英文输入仍可用。
-- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`t2ranking`、`context`、`words` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases`、`t2ranking` 影响独立中文和联想，`context`、`words` 任一缺了就退回旧的联想排序。
-- 联想排序在 `Sources/SwipeCore/ChineseRanking.swift`，只查 `phrases`、`context`、`words`。`t2ranking` 只给退回时的旧排序用，正常情况下不影响联想。
+- 独立中文和联想的表也转成紧凑格式：源头是 `Resources/Chinese/*.json`，`--pack` 转成同名 `.bin` 并逐条比对，App 包里不放 `.json`。`rime`、`context`、`words` 直接映射文件，查到哪行读哪行，简拼补全在打包时算好。从源码运行时读 `.json`，在内存里转成同样的格式。格式见 `Sources/SwipeCore/ChineseTable.swift`。缺表或损坏时只停用用到它的功能：`rime`、`extras`、`search` 影响独立中文，`phrases` 影响独立中文和联想，`context`、`words` 任一缺了联想就只靠手写短语。
+- 联想排序在 `Sources/SwipeCore/ChineseRanking.swift`，只查 `phrases`、`context`、`words`。
 - 记住常打的句子在 `Sources/SwipeCore/ChineseMemory.swift`，打过两次以上的写进 `~/Library/Application Support/SwipeBoard/learning/zh-phrases.json`。关掉“自动学习用词”时不记也不提示，菜单栏的“常打的句子”可以单独关、逐句忘掉。
 - 二进制在签名前 `strip -x`（去掉本地符号，1.9 MB → 1.1 MB）。
 

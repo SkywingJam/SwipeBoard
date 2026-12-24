@@ -26,7 +26,7 @@ ZH="$APP/Contents/Resources/Chinese"
 mkdir -p "$ZH"
 cp Resources/Chinese/{Apache-2.0,NOTICE.md} "$ZH/"
 # 和上面的词表一样转成紧凑格式，读回来和 JSON 逐条比对（见 Sources/SwipeCore/ChineseTable.swift）。
-for name in rime extras search phrases t2ranking context words; do
+for name in rime extras search phrases context words; do
   .build/release/swipecheck --pack "Resources/Chinese/$name.json" "$ZH/$name.bin"
 done
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"

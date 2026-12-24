@@ -422,8 +422,8 @@ func checkPackedChinese() throws {
     for (name, valid) in packed.sorted(by: { $0.key < $1.key }) {
         let file = folder.appendingPathComponent("\(name).bin")
         let expected = switch name {
-        case "context", "words": (true, true, false)   // 退回旧排序
-        case "phrases", "t2ranking": (false, false, false)
+        case "context", "words": (true, true, false)   // 联想只靠手编短语
+        case "phrases": (false, false, false)
         default: (false, true, true)
         }
         var badCRC = valid

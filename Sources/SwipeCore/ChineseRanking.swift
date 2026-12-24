@@ -15,13 +15,13 @@ extension ChinesePrediction {
     private static let minimumShare = 0.02
 
     /// 搭配表的一行。第一项是 "*" 和总次数（包括没有收进表里的后续），用来估计有多大把握。
-    private func contextRow(_ key: String, _ table: ChineseTable) -> (total: Double, entries: ArraySlice<ChineseCount>)? {
-        guard let row = table.entries(key), let head = row.first, head.word == "*", head.count > 0 else { return nil }
+    private func contextRow(_ key: String) -> (total: Double, entries: ArraySlice<ChineseCount>)? {
+        guard let row = context?.table.entries(key), let head = row.first, head.word == "*", head.count > 0 else { return nil }
         return (Double(head.count), row.dropFirst())
     }
 
     /// 按最少词数切分，末尾 1、2、3 个词各自占几个字。词典里没有的字单独成词。
-    private func boundaries(_ text: String, _ lexicon: ChineseTable) -> Set<Int> {
+    private func boundaries(_ text: String) -> Set<Int> {
         let chars = Array(text.suffix(16))
         var best: [(cost: Int, from: Int)] = [(0, 0)]
         for end in 1...chars.count {
@@ -31,7 +31,7 @@ extension ChinesePrediction {
                 let cost = best[start].cost + 2
                 guard cost <= pick.cost else { continue }
                 let word = String(chars[start..<end])
-                if phrases.id[word] != nil || lexicon.contains(word) { pick = (cost, start) }
+                if phrases.id[word] != nil || context?.lexicon.contains(word) == true { pick = (cost, start) }
             }
             best.append(pick)
         }
@@ -40,7 +40,8 @@ extension ChinesePrediction {
         return out
     }
 
-    func blended(_ text: String, context table: ChineseTable, lexicon: ChineseTable) -> [String] {
+    package func predict(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
         struct Item { let word: String; var hand = [0.0, 0.0, 0.0, 0.0], corpus = 0.0, retrieval = 0.0, matched = false }
         var items: [Item] = [], index: [String: Int] = [:]
         func slot(_ word: String) -> Int {
@@ -75,11 +76,11 @@ extension ChinesePrediction {
 
         // 从最短的后缀往长的叠，越长、次数越多的那级占得越多。单字只在它自己成词时才查：“哈利波特”不拿“特”去查。
         var mix: [Int: Double] = [:]
-        if let row = contextRow("", table) {
+        if let row = contextRow("") {
             for entry in row.entries where !text.hasSuffix(entry.word) { mix[slot(entry.word)] = Self.globalWeight * Double(entry.count) / row.total }
         }
-        let single = boundaries(text, lexicon).contains(1)
-        let levels = stride(from: min(text.count, 7), through: 1, by: -1).filter { $0 > 1 || single }.compactMap { contextRow(String(text.suffix($0)), table) }
+        let single = boundaries(text).contains(1)
+        let levels = stride(from: min(text.count, 7), through: 1, by: -1).filter { $0 > 1 || single }.compactMap { contextRow(String(text.suffix($0))) }
         for row in levels.reversed() {
             let trust = row.total / (row.total + Self.corpusSmoothing * Double(row.entries.count + 1))
             for key in mix.keys { mix[key]! *= 1 - trust }
