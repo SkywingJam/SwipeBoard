@@ -34,8 +34,21 @@ func verifyAppResources(app: URL, source: URL) throws -> Bool {
         print("\(name).bin：\(count) 条与源文本一致")
     }
     let dir = resources.appendingPathComponent("Chinese")
+    guard try !FileManager.default.contentsOfDirectory(atPath: dir.path).contains(where: { $0.hasSuffix(".json") }) else {
+        print("App 的独立中文资源应为 .bin，不能包含 .json：\(dir.path)")
+        return false
+    }
+    for name in PackedChinese.names {
+        let mismatch = try PackedChinese.mismatch(Data(contentsOf: dir.appendingPathComponent("\(name).bin")),
+                                                  json: source.appendingPathComponent("Chinese/\(name).json"))
+        guard mismatch == 0 else {
+            print("Chinese/\(name).bin 和源文件不一致：\(mismatch) 处")
+            return false
+        }
+    }
+    print("独立中文五份表与源文件一致")
     let chinese = try DirectChinese(directory: dir)
-    let hasQQ = FileManager.default.fileExists(atPath: dir.appendingPathComponent("qbqtc.json").path)
+    let hasQQ = FileManager.default.fileExists(atPath: dir.appendingPathComponent("qbqtc.bin").path)
     guard chinese.hasQQ == hasQQ, chinese.prediction.predict("周末").contains("综艺"),
           chinese.prediction.predict("周末综艺").contains("推荐") else {
         print("独立中文资源不可用")
