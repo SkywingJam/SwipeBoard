@@ -157,6 +157,18 @@ public final class PathDecoder: StrokeRecognizer {
 
     public var unitCount: Int { unitCosts.count }
 
+    /// 各数组的项数和占的字节数（按容量算），给 `swipecheck --load-profile` 用。
+    package var storageReport: [(name: String, count: Int, bytes: Int)] {
+        func row<T>(_ name: String, _ a: [T]) -> (name: String, count: Int, bytes: Int) {
+            (name, a.count, a.capacity * MemoryLayout<T>.stride)
+        }
+        return [row("childMasks", childMasks), row("childBase", childBase), row("packedChildren", packedChildren),
+                row("unitAt", unitAt), row("unitCosts", unitCosts), row("unitCounts", unitCounts),
+                row("textBytes", textBytes), row("textOffsets", textOffsets), row("hintBytes", hintBytes),
+                row("hintOffsets", hintOffsets), row("bigramOffsets", bigramOffsets), row("bigramTargets", bigramTargets),
+                row("bigramCosts", bigramCosts), row("followerOffsets", followerOffsets), row("followerIds", followerIds)]
+    }
+
     /// 判断某个单元是否在词表前 limit 名内（给 DailyRecorder 复用，避免重复读盘和建 4 万词 Set）。
     public func isTopWord(_ word: String, limit: Int) -> Bool {
         findUnit(word).map { $0 < limit } ?? false
@@ -1257,6 +1269,13 @@ extension PathDecoder {
             do { try Lexicon.installBigrams(named: "bigrams-en", into: d) }
             catch Lexicon.ResourceError.missing { }
         }
+        return d
+    }
+
+    package static func load(_ name: String, resourceDirectory: URL?, sourceDirectory: URL?, withBigrams: Bool) throws -> PathDecoder {
+        let e = try Lexicon.loadEntries(named: name, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory)
+        let d = PathDecoder(entries: e.map { ($0.word, $0.count, $0.hint) }, joiner: name == "words-en" ? " " : "")
+        if withBigrams { try Lexicon.installBigrams(named: "bigrams-en", into: d, resourceDirectory: resourceDirectory, sourceDirectory: sourceDirectory) }
         return d
     }
 }

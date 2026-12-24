@@ -160,6 +160,13 @@ if CommandLine.arguments.contains("--perf") {
     try runPerf(jsonPath: json)
     exit(0)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--load-profile") {
+    let args = CommandLine.arguments
+    guard i + 1 < args.count else { print("用法：swipecheck --load-profile App资源目录 [--json 输出文件]"); exit(2) }
+    let json = args.firstIndex(of: "--json").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    try runLoadProfile(resources: URL(fileURLWithPath: args[i + 1]), jsonPath: json)
+    exit(0)
+}
 if let i = CommandLine.arguments.firstIndex(of: "--verify-app-resources") {
     let args = CommandLine.arguments
     guard i + 2 < args.count else { print("用法：swipecheck --verify-app-resources App路径 源文本目录"); exit(2) }
