@@ -41,12 +41,17 @@ final class KeyboardView: NSView {
         addSubview(keysView)
         // 地球键的语言字样在按键底图层里面（盖在底图上、轨迹下面），见 globeLabelView。
         keysView.addSubview(globeLabelView)
+        keysView.addSubview(lockLabelView)
         addSubview(trailView)
         // 按键小图层（按下、浮起、删词、移动光标）在轨迹上面：浮起的键要盖住轨迹（方案 B）。
         addSubview(tilesView)
         addSubview(choiceView)
-        addSubview(popupView)
-        popupView.isHidden = true
+        for v in [popupBaseView, popupView] {
+            addSubview(v)
+            v.isHidden = true
+        }
+        tilesView.addSubview(liftBaseView)
+        liftBaseView.isHidden = true
         addSubview(bubbleView)
         bubbleView.isHidden = true
         applyTheme()
@@ -130,6 +135,8 @@ final class KeyboardView: NSView {
     //   中英文的底图只差地球键上的语言字样：底图在地球键那块挖空（透明），由子图层 globeLabelView 按语言补上，两种语言共用底图。
     // - tilesView：按下的键、删词时的退格键、移动光标时的空格键，各自一张键大小的小图盖在底图上。小图按状态缓存。
     // - trailView：滑动轨迹（彗星尾），CAShapeLayer 填充一条路径；尾巴随时间缩短时由它自己的定时器更新路径。
+    // 浮起的键、放大字母分两层：下面是底子加投影（liftBaseView、popupBaseView，同尺寸的键共用一张图），上面只有字周围的一小块
+    // （见 glyphRect）。那一块在底子不透明的范围里，本身也不透明，叠起来和整张画的逐字节一样。
     // 顶层也按内容缓存几张，候选变了重画时先铺一张不随候选变的底（topBase）。弹出的放大字母按键缓存。
     // 空闲时提前画好接下来可能要用的图（prewarmNext）：切换语言、符号层、Shift 那一帧只换图，大屏模式第一次浮起、
     // 弹出放大字母也不用现画。按键小图和放大字母按字节封顶（ImageCache）。
@@ -140,7 +147,7 @@ final class KeyboardView: NSView {
         let v = PaintView { [unowned self] r in
             let f = self.keysView.frame
             NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
-            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: self.currentLook, live: false)
+            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: self.baseLook(self.currentLook), live: false)
             self.clearGlobeHole()
         }
         v.cachedImage = { [unowned self] scale in
@@ -170,6 +177,47 @@ final class KeyboardView: NSView {
         v.name = "地球键字样"
         return v
     }()
+    /// 大写锁定时盖在 Shift 键中间的一小块：大写锁定和 Shift 的底图只差这个键上的符号，共用 Shift 的底图。
+    /// Shift 开着时键是不透明的，盖上去和整张现画的一样。
+    private lazy var lockLabelView: PaintView = {
+        let v = PaintView { [unowned self] _ in self.paintLockLabel() }
+        v.cachedImage = { [unowned self] _ in self.lockLabel }
+        v.didRender = { [unowned self] img in self.lockLabel = img }
+        v.name = "大写锁定字样"
+        return v
+    }()
+    private var lockLabel: CGImage?
+    /// 提前画大写锁定那一小块。
+    private func prewarmLockLabel(scale: CGFloat) -> Bool {
+        guard usesGlobeHole, lockLabel == nil else { return false }
+        lockLabel = renderLockLabel(scale: scale)
+        return lockLabel != nil
+    }
+    private func renderLockLabel(scale: CGFloat) -> CGImage? {
+        let size = lockRect.size
+        guard let ctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
+        PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in self.paintLockLabel() }
+        return ctx.makeImage()
+    }
+    private var lockRect: CGRect {
+        guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .shift }) else { return .zero }
+        // 键中间一定不透明的方块：四边往里缩 0.3 倍圆角半径（1 - 1/√2 ≈ 0.293），再让开细边和抗锯齿。
+        let s = keysView.scale, d = unit * Self.keyRadiusUnits * 0.3 + 1 + 2 / s, r = keyRect(k).insetBy(dx: d, dy: d)
+        let x = (r.minX * s).rounded(.up), y = (r.minY * s).rounded(.up)
+        return CGRect(x: x / s, y: y / s, width: ((r.maxX * s).rounded(.down) - x) / s, height: ((r.maxY * s).rounded(.down) - y) / s)
+    }
+    /// 不看现在的样子，总是画大写锁定：图层藏着时也可能画，画出来的会存进缓存。
+    private func paintLockLabel() {
+        guard let k = KeyboardLayout.keys(for: .letters).first(where: { $0.action == .shift }) else { return }
+        let r = lockRect
+        NSGraphicsContext.current?.cgContext.translateBy(x: -r.minX, y: -r.minY)
+        drawKey(k, look: KeysLook(layer: .letters, shift: .locked, language: currentLook.language), state: nil, u: unit)
+    }
+    private func showsLockLabel(_ look: KeysLook) -> Bool { usesGlobeHole && look.shift == .locked }
+    /// 底图上画的样子：大写锁定画成 Shift（见 lockLabelView）。
+    private func baseLook(_ look: KeysLook) -> KeysLook {
+        showsLockLabel(look) ? KeysLook(layer: look.layer, shift: .once, language: look.language) : look
+    }
     private let tilesView = PassThroughView()
     private let trailView = TrailView()
     /// 顶层：拖动条和候选栏。
@@ -206,7 +254,7 @@ final class KeyboardView: NSView {
         var shift: ShiftState
         var language: String
     }
-    /// 按键底图缓存的键：层和 Shift。语言只影响地球键的字样，不在底图里（见 globeLabelView）；
+    /// 按键底图缓存的键：层和 Shift（大写锁定和 Shift 是同一张）。语言只影响地球键的字样，不在底图里（见 globeLabelView）；
     /// 不挖地球键那块时（usesGlobeHole，只有截图）底图里有字样，带上语言。
     private struct BaseLook: Hashable {
         var layer: Layer
@@ -214,7 +262,7 @@ final class KeyboardView: NSView {
         var language: String?
     }
     private func baseKey(_ look: KeysLook) -> BaseLook {
-        BaseLook(layer: look.layer, shift: look.shift, language: usesGlobeHole ? nil : look.language)
+        BaseLook(layer: look.layer, shift: baseLook(look).shift, language: usesGlobeHole ? nil : look.language)
     }
     private var drawnLook: KeysLook?
 
@@ -276,7 +324,7 @@ final class KeyboardView: NSView {
     ///    顶层不随候选变的底（topBase，之后每次出候选都用）；候选清空后的候选栏；地球键按下、松开后的小图（大屏模式是浮起的样子，带投影，现画最贵）。
     /// 2. 当前语言点一下就到的：另一层（字母层上是符号层）的底图，大屏模式（浮起）下符号层切换键浮起、浮起时按下的小图，
     ///    和松开后光标下那个键的这两种小图（马上切回来也不用现画）；小写、Shift 的底图和 Shift 键的这几张小图；
-    ///    大写锁定、符号层的底图。
+    ///    符号层的底图；大写锁定那一小块（见 lockLabelView）。
     /// 3. 大屏模式：当前样子每个键浮起的小图，点字符键弹出的放大字母，其他键浮起时按下的小图。
     ///    按键小图、放大字母各有字节上限（见 tileBudget），放不下就不画。
     /// 都画好了返回 false。
@@ -303,7 +351,8 @@ final class KeyboardView: NSView {
         if prewarmToggleTiles(.toggleLayer, scale: scale) { return true }
         if looks([KeysLook(layer: .letters, shift: .off, language: lang), KeysLook(layer: .letters, shift: .once, language: lang)]) { return true }
         if prewarmToggleTiles(.shift, scale: scale) { return true }
-        if looks([KeysLook(layer: .letters, shift: .locked, language: lang), KeysLook(layer: .symbols, shift: .off, language: lang)]) { return true }
+        if looks([KeysLook(layer: .symbols, shift: .off, language: lang)]) { return true }
+        if prewarmLockLabel(scale: scale) { return true }
         return prewarmKeyTiles(scale: scale)
     }
 
@@ -386,8 +435,8 @@ final class KeyboardView: NSView {
     /// 画 jobs 里第一张还没缓存的按键小图。放不下（字节上限，只能挤掉上一代的图）就算画完，返回 false。
     private func prewarmTiles(_ jobs: [(Key, TileState, KeysLook)], scale: CGFloat) -> Bool {
         for (key, st, look) in jobs {
-            let rect = tileRect(for: key, lifted: st.lifted)
-            let k = tileCacheKey(key, st, look, rect: rect, scale: scale)
+            let rect = tileRect(for: key, st, look)
+            let k = imageKey(key, st, look, rect: rect, scale: scale)
             guard !tileCache.contains(k) else { continue }
             guard tileCache.fits(Self.estimatedBytes(rect.size, scale: scale), gen: prewarmGen),
                   let img = renderTile(key, st, look, rect: rect, scale: scale) else { return false }
@@ -399,9 +448,8 @@ final class KeyboardView: NSView {
     /// 画第一张还没缓存的放大字母。放不下就算画完，返回 false。
     private func prewarmPopups(_ keys: [Key], look: KeysLook, scale: CGFloat) -> Bool {
         for key in keys where key.isChar {
-            let k = popupCacheKey(key, look, scale: scale)
+            let frame = popupFrame(for: key, look: look), k = imageKey(key, nil, look, rect: frame, scale: scale)
             guard !popupCache.contains(k) else { continue }
-            let frame = popupFrame(for: key)
             guard popupCache.fits(Self.estimatedBytes(frame.size, scale: scale), gen: prewarmGen),
                   let img = renderPopup(key, look: look, frame: frame, scale: scale) else { return false }
             return popupCache.storePrewarmed(img, for: k, gen: prewarmGen)
@@ -416,7 +464,7 @@ final class KeyboardView: NSView {
         guard let ctx = PaintView.makeBitmap(size: f.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
         PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: f.size), scale: scale) { r in
             NSGraphicsContext.current?.cgContext.translateBy(x: -f.minX, y: -f.minY)
-            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: look, live: false)
+            self.drawKeys(in: r.offsetBy(dx: f.minX, dy: f.minY), look: hole ? self.baseLook(look) : look, live: false)
             if hole { self.clearGlobeHole() }
         }
         return ctx.makeImage()
@@ -499,6 +547,11 @@ final class KeyboardView: NSView {
             ctx.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
             ctx.draw(label, in: CGRect(x: ((hole.minX - f.minX) * s).rounded(), y: ((f.maxY - hole.maxY) * s).rounded(),
                                        width: CGFloat(label.width), height: CGFloat(label.height)))
+            if showsLockLabel(look), let lock = renderLockLabel(scale: s) {
+                let r = lockRect
+                ctx.draw(lock, in: CGRect(x: ((r.minX - f.minX) * s).rounded(), y: ((f.maxY - r.maxY) * s).rounded(),
+                                          width: CGFloat(lock.width), height: CGFloat(lock.height)))
+            }
             return ctx.makeImage()
         }
         /// 在 canvas 上画，和 actual（范围是 inner）比较。两个范围都在整像素上。
@@ -569,12 +622,72 @@ final class KeyboardView: NSView {
         return n
     }
 
+    /// 测速用：浮起的键、放大字母拆成“底子 + 字那一小块”（glyphRect）叠起来，和在一张大画布上整个画的逐字节比较，返回不同的像素数。
+    /// 现在的主题、字号下，每个键浮起、浮起时按下，每个字符键的放大字母；小写、Shift、大写锁定、符号层，两种语言（只有地球键不同）。
+    /// 另外检查底子裁掉的边都是全透明。checked 加上比较过的图数，layered 是其中分了层的。
+    func liftLayersMismatchForBench(checked: inout Int, layered layeredCount: inout Int) -> Int {
+        let s = keysView.scale
+        var n = 0, bases: Set<ShadowBase.ID> = []
+        func compare(_ name: String, _ kind: ShadowBase.Kind, _ block: CGRect, _ img: CGImage?, _ rect: CGRect, _ draw: () -> Void) {
+            autoreleasepool {
+                let b = shadowBase(kind, in: block, scale: s)
+                // 比底子大一圈、对齐到整像素的画布。
+                let canvas = CGRect(x: b.frame.minX - 20 / s, y: b.frame.minY - 20 / s, width: b.frame.width + 40 / s, height: b.frame.height + 40 / s)
+                guard let img, let whole = PaintView.makeBitmap(size: canvas.size, scale: s, colorSpace: nil),
+                      let parts = PaintView.makeBitmap(size: canvas.size, scale: s, colorSpace: nil) else { n += 1; return }
+                PaintView.draw(in: whole, rect: CGRect(origin: .zero, size: canvas.size), scale: s) { _ in
+                    NSGraphicsContext.current?.cgContext.translateBy(x: -canvas.minX, y: -canvas.minY)
+                    draw()
+                }
+                func put(_ i: CGImage, _ f: CGRect) {
+                    parts.draw(i, in: CGRect(x: ((f.minX - canvas.minX) * s).rounded(), y: ((canvas.maxY - f.maxY) * s).rounded(),
+                                             width: CGFloat(i.width), height: CGFloat(i.height)))
+                }
+                let layered = rect != b.frame
+                if layered {
+                    guard let base = shadowBaseCache[b.id] else { n += 1; return }
+                    put(base, b.frame)
+                }
+                put(img, rect)
+                guard let x = whole.makeImage(), let y = parts.makeImage() else { n += 1; return }
+                // 分层的要逐字节一样；整张画的（浮起时按下）描边的抗锯齿随画布位置有个别像素差 1。
+                let d = layered ? PaintView.exactDiffPixels(x, y) : PaintView.diffPixels(x, y, tolerance: 1)
+                if d > 0 { print("  \(name) 分层后差 \(d) 像素") }
+                n += d
+                checked += 1
+                if layered { layeredCount += 1 }
+                // 每种底子查一次裁掉的边。
+                if bases.insert(b.id).inserted {
+                    guard let full = paintShadowBase(b, scale: s, colorSpace: nil), let p = full.data?.assumingMemoryBound(to: UInt8.self) else { n += 1; return }
+                    for y in 0..<full.height {
+                        for x in 0..<full.width where p[y * full.bytesPerRow + x * 4 + 3] != 0 && !b.crop.contains(CGPoint(x: x, y: y)) { n += 1 }
+                    }
+                }
+            }
+        }
+        for look in [(Layer.letters, ShiftState.off), (.letters, .once), (.letters, .locked), (.symbols, .off)]
+            .flatMap({ l in controller.languages.map { KeysLook(layer: l.0, shift: l.1, language: $0.label) } }) {
+            for key in KeyboardLayout.keys(for: look.layer) where key.action == .globe || look.language == controller.languages[0].label {
+                for st in [TileState(lifted: true), TileState(lifted: true, pressed: true)] {
+                    let rect = tileRect(for: key, st, look)
+                    compare("\(key.label) \(st)（\(look.layer)、Shift \(look.shift)）", .lift, liftRect(key), renderTile(key, st, look, rect: rect, scale: s), rect) {
+                        self.drawKey(key, look: look, state: st, u: self.unit)
+                    }
+                }
+                guard key.isChar else { continue }
+                let f = popupFrame(for: key, look: look)
+                compare("\(key.label) 放大字母（\(look.layer)、Shift \(look.shift)）", .popup, popupHead(for: key), renderPopup(key, look: look, frame: f, scale: s), f) { self.drawPopup(for: key, look: look) }
+            }
+        }
+        return n
+    }
+
     /// 测速用：缓存占的内存。total 是所有缓存的图（含顶层按内容缓存的几张、候选清空后的候选栏、键的底子），门禁 draw_cache_mb 用。
     var cacheBytesForBench: (keys: Int, tiles: Int, popups: Int, topBase: Int, keyboard: Int, tileCount: Int, popupCount: Int, total: Int) {
-        func sum<K>(_ d: [K: CGImage]) -> Int { d.values.reduce(0) { $0 + ImageCache.bytes(of: $1) } }
+        func sum<K>(_ d: [K: CGImage]) -> Int { d.values.reduce(0) { $0 + imageBytes($1) } }
         let keys = sum(keysCache), topBase = sum(topBaseCache)
-        let total = keys + tileCache.bytes + popupCache.bytes + topBase + sum(topCache) + (clearedTop.map { ImageCache.bytes(of: $0.image) } ?? 0)
-            + sum(keyBaseCache) + sum(liftBaseCache) + sum(popupBaseCache) + sum(globeLabelCache)
+        let total = keys + tileCache.bytes + popupCache.bytes + topBase + sum(topCache) + (clearedTop.map { imageBytes($0.image) } ?? 0)
+            + sum(keyBaseCache) + sum(shadowBaseCache) + sum(globeLabelCache) + (lockLabel.map(imageBytes) ?? 0)
         return (keys, tileCache.bytes, popupCache.bytes, topBase,
                 PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4, tileCache.count, popupCache.count, total)
     }
@@ -620,22 +733,22 @@ final class KeyboardView: NSView {
     /// 测速用：窗口里每帧做的事——有待重画的层生成新图。
     func commitForBench() {
         if !choiceView.isHidden && choiceView.isDirty { choiceView.updateLayer() }
-        for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
+        for v in [topView, keysView, globeLabelView, lockLabelView, popupBaseView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) where v.isDirty { v.updateLayer() }
     }
 
     /// 测速用：把各层都标成要重画（窗口换到倍数不同的屏幕时 AppKit 会这样做）。
     func markAllDirtyForBench() {
         if expanded { choiceView.needsDisplay = true }
-        for v in [topView, keysView, globeLabelView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
+        for v in [topView, keysView, globeLabelView, lockLabelView, popupBaseView, popupView, bubbleView] + tilesView.subviews.compactMap({ $0 as? PaintView }) { v.needsDisplay = true }
     }
 
     /// 测速用：各层图层里的图和这一层现在需要的像素尺寸、倍数不一样的，返回说明。
     /// checkGrid 为 true 时还检查图层范围落在当前倍数的整像素上（不然图被拉伸）。
     func layerSizeMismatchForBench(checkGrid: Bool) -> [String] {
         let s = keysView.scale
-        var views: [PaintView] = [topView, keysView] + tilesView.subviews.compactMap { $0 as? PaintView }
-        if !globeLabelView.isHidden { views.append(globeLabelView) }
-        if !popupView.isHidden { views.append(popupView) }
+        var views: [PaintView] = [topView, keysView] + tilesView.subviews.compactMap { $0 as? PaintView }.filter { !$0.isHidden }
+        for v in [globeLabelView, lockLabelView] where !v.isHidden { views.append(v) }
+        for v in [popupBaseView, popupView] where !v.isHidden { views.append(v) }
         if !bubbleView.isHidden { views.append(bubbleView) }
         var bad: [String] = []
         for v in views {
@@ -729,16 +842,17 @@ final class KeyboardView: NSView {
         blit(topView)
         if !choiceView.isHidden { blit(choiceView); return }
         blit(keysView)
-        if !globeLabelView.isHidden { blit(globeLabelView) }
+        for v in [globeLabelView, lockLabelView] where !v.isHidden { blit(v) }
         PaintView.draw(in: shown, rect: bounds, scale: scale, clear: false) { _ in self.trailView.drawLayerState() }
-        for t in tilesView.subviews { blit(t) }
-        if !popupView.isHidden { blit(popupView) }
+        for t in tilesView.subviews where !t.isHidden { blit(t) }
+        for v in [popupBaseView, popupView] where !v.isHidden { blit(v) }
         if !bubbleView.isHidden { blit(bubbleView) }
     }
 
     /// 截图（SNAP_LAYERS）：先像窗口里每帧那样生成各层的图，再按窗口里的层次拼起来（不走 cacheDisplay 现画），
     /// 下面填截图的底色。比较改动前后图层里实际显示的内容用。
     func layersSnapshot() -> NSBitmapImageRep? {
+        needsDisplay = true   // 窗口里 controller.onChange 会这样同步各层；截图的 controller 没接
         commitForBench()
         let scale = keysView.scale
         guard let ctx = PaintView.makeBitmap(size: bounds.size, scale: scale, colorSpace: nil) else { return nil }
@@ -756,7 +870,7 @@ final class KeyboardView: NSView {
         syncChoicePanel()
         cancelGesture()
         releaseCaches()
-        for v in [topView, keysView, globeLabelView, popupView, bubbleView] { v.layer?.contents = nil }
+        for v in [topView, keysView, globeLabelView, lockLabelView, popupBaseView, popupView, bubbleView] { v.layer?.contents = nil }
         for (_, t) in tiles { t.view.removeFromSuperview() }
         tiles = [:]
         setBubble(nil)
@@ -797,6 +911,7 @@ final class KeyboardView: NSView {
         discardSystemBar()
         keysCache = [:]
         globeLabelCache = [:]
+        lockLabel = nil
         tileCache.removeAll()
         popupCache.removeAll()
         topBaseCache = [:]
@@ -807,8 +922,10 @@ final class KeyboardView: NSView {
         clearedTop = nil
         symbolCache = [:]
         keyBaseCache = [:]
-        liftBaseCache = [:]
-        popupBaseCache = [:]
+        shadowBaseCache = [:]
+        inkCache = [:]
+        fontCache = [:]
+        globeIcon = nil
     }
 
     /// SF Symbol 图标按名字、大小、颜色缓存：每次现做一个要 1–2 ms。
@@ -868,25 +985,38 @@ final class KeyboardView: NSView {
     }
 
     /// 各个变了样子的键的小图层（按键在 tilesView 里）。键 → (缓存键, 状态, 样子, 视图)。
-    private var tiles: [String: (state: String, tile: TileState, look: KeysLook, view: PaintView)] = [:]
+    private var tiles: [String: (state: TileKey, tile: TileState, look: KeysLook, view: PaintView)] = [:]
 
     /// 按键小图层按“键、状态、样子、主题、字号、范围、缩放”缓存（大屏模式浮起的键带投影，现画一张离屏 2–3 ms、
     /// 真实窗口 3.7–5 ms）。再次浮起、按下同一个键时直接用；要用的几种（见 prewarmNext）在空闲时提前画好。
-    private var tileCache = ImageCache()
-
-    /// 字节上限，按整块键盘一张图的大小算（530 × 340 pt、2 倍像素时一张 2.9 MB）：
-    /// - 按键小图 3 倍（8.6 MB）：字母层除数字行以外每个键浮起的小图，加上地球键、Shift、符号层切换键的几种状态。
-    /// - 放大字母 2.5 倍（7.2 MB）：一张约是整块键盘的 8%，放得下 26 个字母，数字的放不下时现画。
-    /// 浮起的小图四周大半是投影的余量（键 1 个键宽，小图约 1.9 个键宽见方），所以比按键底图还大。
-    private var keyboardBytes: Int { PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4 }
-    private var tileBudget: Int { 3 * keyboardBytes }
-    private var popupBudget: Int { 5 * keyboardBytes / 2 }
-
-    private func tileID(_ key: Key) -> String { "\(key.label)|\(key.frame)" }
-    private func tileCacheKey(_ key: Key, _ st: TileState, _ look: KeysLook, rect: CGRect, scale: CGFloat) -> String {
-        "\(tileID(key))|\(st)|\(look)|\(theme.name)|\(fontScale)|\(rect)|\(scale)"
+    private var tileCache = ImageCache<TileKey>()
+    /// 按键小图、放大字母的缓存键。用结构体不用拼字符串：每提前画一张都要把所有键过一遍，拼字符串（反射）占过提前画图四成的时间
+    /// （2026-12-24 取样）。
+    private struct TileKey: Hashable {
+        var label: String
+        var x: CGFloat, y: CGFloat
+        /// nil 是放大字母。
+        var tile: TileState?
+        var look: KeysLook
+        var theme: String
+        var fontScale: CGFloat
+        /// 图的范围。
+        var minX: CGFloat, minY: CGFloat, width: CGFloat, height: CGFloat
+        var scale: CGFloat
+    }
+    private func imageKey(_ key: Key, _ st: TileState?, _ look: KeysLook, rect: CGRect, scale: CGFloat) -> TileKey {
+        TileKey(label: key.label, x: key.frame.minX, y: key.frame.minY, tile: st, look: look, theme: theme.name, fontScale: fontScale,
+                minX: rect.minX, minY: rect.minY, width: rect.width, height: rect.height, scale: scale)
     }
 
+    /// 字节上限，按整块键盘一张图的大小算（530 × 340 pt、2 倍像素时一张 2.7 MB）：
+    /// - 按键小图 2 倍：一种样子要用的全放得下（浮起的字很小；大头是功能键浮起时按下的整张图），再留一些给刚切换前的样子。
+    /// - 放大字母 0.5 倍：只有字那一小块，一种样子全放得下。
+    private var keyboardBytes: Int { PaintView.pixels(bounds.width, keysView.scale) * PaintView.pixels(bounds.height, keysView.scale) * 4 }
+    private var tileBudget: Int { 2 * keyboardBytes }
+    private var popupBudget: Int { keyboardBytes / 2 }
+
+    private func tileID(_ key: Key) -> String { "\(key.label)|\(key.frame)" }
     /// 离屏画一张按键小图（和小图层 PaintView 现画的一样：图从范围左上角开始）。
     private func renderTile(_ key: Key, _ st: TileState, _ look: KeysLook, rect: CGRect, scale: CGFloat) -> CGImage? {
         guard let ctx = PaintView.makeBitmap(size: rect.size, scale: scale, colorSpace: window?.colorSpace?.cgColorSpace) else { return nil }
@@ -904,6 +1034,8 @@ final class KeyboardView: NSView {
             // 切换语言只换地球键那块；底图中英文共用，不用换。
             if baseKey(look) != drawnLook.map(baseKey) { keysView.needsDisplay = true }
             if look.language != drawnLook?.language { globeLabelView.needsDisplay = true }
+            if showsLockLabel(look) { lockLabelView.needsDisplay = true }
+            lockLabelView.isHidden = !showsLockLabel(look)
             drawnLook = look
             prewarmGen += 1
             // 换了样子（如切换了语言），接下来可能用到的图也变了。
@@ -920,8 +1052,8 @@ final class KeyboardView: NSView {
         for (id, t) in tiles where want[id] == nil { t.view.removeFromSuperview(); tiles[id] = nil }
         let scale = keysView.scale
         for (id, (key, st)) in want {
-            let rect = tileRect(for: key, lifted: st.lifted)
-            let state = tileCacheKey(key, st, look, rect: rect, scale: scale)
+            let rect = tileRect(for: key, st, look)
+            let state = imageKey(key, st, look, rect: rect, scale: scale)
             guard tiles[id]?.state != state else { continue }
             let v = tiles[id]?.view ?? {
                 let v = PaintView { [unowned self] r in
@@ -949,22 +1081,93 @@ final class KeyboardView: NSView {
             tiles[id] = (state, st, look, v)
         }
         updatePopup()
-        // 浮起的键放大了，要盖在其他键的小图层上面。
-        if let k = liftedKey, let v = tiles[tileID(k)]?.view, tilesView.subviews.last !== v {
-            tilesView.addSubview(v, positioned: .above, relativeTo: nil)
+        // 浮起的键放大了，要盖在其他键的小图层上面；它的底子紧挨在它下面（按下时小图自带底子，见 tileRect）。
+        if let k = liftedKey, let t = tiles[tileID(k)] {
+            showBase(liftBaseView, shadowBase(.lift, in: liftRect(k), scale: scale), under: t.view)
+            if !tilesView.subviews.suffix(2).elementsEqual([liftBaseView, t.view]) {
+                for v in [liftBaseView, t.view] { tilesView.addSubview(v, positioned: .above, relativeTo: nil) }
+            }
+        } else {
+            liftBaseView.isHidden = true
         }
     }
 
-    /// 键的小图层范围：变了样子的键画大 1 pt（盖住底图上同一个键的抗锯齿边，不留一圈底色），再留 2 pt 余量，
-    /// 对齐到整像素（小图不被拉伸）。
-    private func tileRect(for key: Key, lifted: Bool) -> CGRect {
+    /// 键的小图层范围，对齐到整像素（小图不被拉伸）：
+    /// - 不浮起：键画大 1 pt（盖住底图上同一个键的抗锯齿边，不留一圈底色），再留 2 pt 余量和按下时描边的宽度。
+    /// - 浮起：底子和投影在 liftBaseView，这里只有字周围的一小块（见 glyphRect）。
+    /// - 浮起时按下：描边压在投影上，拆开叠会有舍入误差，所以还是一整张，范围和底子一样。
+    private func tileRect(for key: Key, _ st: TileState, _ look: KeysLook) -> CGRect {
         let s = keysView.scale
-        // 留出按下时描边的宽度；浮起的键放大了，还要留出投影。投影实际只伸出约 0.32 个键宽，四周约 18% 是全透明的，
-        // 但不能留小：投影的模糊随画布大小变，2 倍像素时范围小了个别像素差 1（2026-11-29 试过 0.36）。
-        let r = lifted ? liftRect(key).insetBy(dx: -unit * 0.45, dy: -unit * 0.45).offsetBy(dx: 0, dy: unit * 0.16)
-                                 : keyRect(key).insetBy(dx: -max(3, unit * 0.05), dy: -max(3, unit * 0.05))
-        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
-        return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+        guard st.lifted else {
+            let r = keyRect(key).insetBy(dx: -max(3, unit * 0.05), dy: -max(3, unit * 0.05))
+            let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+            return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+        }
+        let lr = liftRect(key)
+        return glyphRect(labelBox(for: key, st, look, in: lr, u: unit * Self.liftScale * fontScale), on: shadowBase(.lift, in: lr, scale: s), in: lr)
+    }
+
+    /// 键上的字占多大一块（和 drawLabel 的字号、居中一致）。单个字符量墨迹；其他按字数和字号往大估；
+    /// 拿不准的（删词等临时文字）返回 nil。
+    private func labelBox(for key: Key, _ st: TileState, _ look: KeysLook, in r: CGRect, u: CGFloat) -> CGRect? {
+        guard st == TileState(lifted: true) else { return nil }
+        func centered(_ text: String, _ size: CGFloat, in r: CGRect) -> CGRect {
+            let b = inkBox(text, size: size, weight: .semibold)
+            return b.ink.offsetBy(dx: r.midX - b.size.width / 2, dy: r.midY - b.size.height / 2)
+        }
+        let count: Int
+        switch key.action {
+        case .globe:
+            let g = globeLayout(in: r, u: u)
+            return g.icon.insetBy(dx: -1, dy: -1).union(centered(look.language, u * 0.22, in: g.label))
+        case .char(let c): return centered(look.shift != .off ? String(c).uppercased() : String(c), u * 0.48, in: r)
+        case .shift: count = 1
+        case .space: count = 5
+        default: count = key.label.count
+        }
+        let em = u * (count > 1 ? 0.3 : 0.48)
+        return CGRect(x: r.midX - em * 0.6 * CGFloat(count), y: r.midY - em * 0.6, width: em * 1.2 * CGFloat(count), height: em * 1.2)
+    }
+
+    /// 键上用的系统字体，留着不放：没人留时每次现取约 0.055 ms，头一次用它排版又要这么久，比把一个键的字画上去还慢
+    /// （2026-12-24 离屏量）。
+    private struct FontKey: Hashable { var size: CGFloat; var weight: CGFloat }
+    private var fontCache: [FontKey: NSFont] = [:]
+    private func keyFont(_ size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let k = FontKey(size: size, weight: weight.rawValue)
+        if let f = fontCache[k] { return f }
+        let f = NSFont.systemFont(ofSize: size, weight: weight)
+        fontCache[k] = f
+        return f
+    }
+
+    /// 一段字的排版大小（NSAttributedString.size）和墨迹范围（相对 draw(at:) 的点，已留出抗锯齿的余量），量一次存起来。
+    private struct InkKey: Hashable { var text: String; var size: CGFloat; var weight: CGFloat }
+    private var inkCache: [InkKey: (size: CGSize, ink: CGRect)] = [:]
+    private func inkBox(_ text: String, size: CGFloat, weight: NSFont.Weight) -> (size: CGSize, ink: CGRect) {
+        let k = InkKey(text: text, size: size, weight: weight.rawValue)
+        if let v = inkCache[k] { return v }
+        let font = keyFont(size, weight: weight), str = NSAttributedString(string: text, attributes: [.font: font])
+        let b = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(str), .useGlyphPathBounds), m = size * 0.03 + 1
+        let v = (str.size(), CGRect(x: b.minX, y: font.ascender - b.maxY, width: b.width, height: b.height).insetBy(dx: -m, dy: -m))
+        inkCache[k] = v
+        return v
+    }
+
+    /// 浮起的键、放大字母上面那层的范围，b 是底子，r 是底子的圆角块，box 是字的范围：
+    /// - 字全在底子不透明的部分里：只要字周围的一小块，对齐到整像素。
+    /// - 不在（字号特大时个别键）或拿不准（nil）：和底子一样大，整张画，底子图层藏起来。
+    /// 不透明的部分：让开 1 pt 细边、抗锯齿和底子对齐整像素的半个像素，四个角还要在圆角里面。
+    /// 范围估小了、字被裁掉的话，测速会报（liftLayersMismatchForBench）。
+    private func glyphRect(_ box: CGRect?, on b: ShadowBase, in r: CGRect) -> CGRect {
+        guard let box else { return b.frame }
+        let s = keysView.scale, edge = 1 + 1 / s, inner = r.insetBy(dx: edge, dy: edge), rad = unit * b.kind.radius - edge
+        let x0 = (box.minX * s).rounded(.down) / s, x1 = (box.maxX * s).rounded(.up) / s
+        let y0 = (box.minY * s).rounded(.down) / s, y1 = (box.maxY * s).rounded(.up) / s
+        let left = min(x0 - inner.minX, inner.maxX - x1), top = min(y0 - inner.minY, inner.maxY - y1)
+        // 最靠外的角到圆角圆心的距离不超过半径。
+        guard left >= 0, top >= 0, hypot(max(0, rad - left), max(0, rad - top)) <= rad else { return b.frame }
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
     private func keyRect(_ key: Key) -> CGRect { toView(key.frame).insetBy(dx: unit * 0.06, dy: unit * 0.06) }
@@ -1134,6 +1337,7 @@ final class KeyboardView: NSView {
         keysView.frame = keysFrame
         globeLabelView.frame = globeHole.offsetBy(dx: -keysView.frame.minX, dy: -keysView.frame.minY)
         globeLabelView.isHidden = !usesGlobeHole
+        lockLabelView.frame = lockRect.offsetBy(dx: -keysView.frame.minX, dy: -keysView.frame.minY)
         tilesView.frame = bounds
         choiceView.frame = bounds
         trailView.frame = bounds
@@ -1165,6 +1369,7 @@ final class KeyboardView: NSView {
         topView.needsDisplay = true
         if bubbleText != nil { bubbleView.needsDisplay = true }
         shownPopup = nil
+        for v in [liftBaseView, popupBaseView] { v.imageID = nil }
         syncKeys()
     }
 
@@ -1502,10 +1707,9 @@ final class KeyboardView: NSView {
             if state.lifted {
                 // 浮起（tvOS 焦点效果）：放大、不透明、带投影；底子和投影按尺寸缓存，免去每次现算 40px 级高斯模糊。
                 let lr = liftRect(key)
-                let lradius = u * 0.2
-                drawLiftBase(in: lr, radius: lradius, u: u)
+                drawShadowBase(.lift, in: lr)
                 drawLabel(for: key, in: lr, u: u * Self.liftScale * fontScale, look: look, tile: state, color: t.liftText, weight: .semibold)
-                if pressed { drawRing(around: lr, radius: lradius, u: u, color: t.pressedRing) }
+                if pressed { drawRing(around: lr, radius: u * ShadowBase.Kind.lift.radius, u: u, color: t.pressedRing) }
                 return
             }
             if cursor || deleting || state.firstCandidate != nil {
@@ -1540,91 +1744,113 @@ final class KeyboardView: NSView {
     /// 键的底子（投影、底色、外框、顶部亮边）按尺寸和颜色画一次存成小图，之后每个键只贴图：
     /// 每个键都现画这几层，整块重画要 15–22 ms（2026-11-29 测），贴图约 6 ms。
     private var keyBaseCache: [String: CGImage] = [:]
-    /// 浮起键和弹出放大字母的“底子+投影”同样按尺寸缓存：所有字母键共用同一张底图，现画单个浮起键/放大字母从 5–8 ms 降到 ~0.2 ms。
-    private var liftBaseCache: [String: CGImage] = [:]
-    private var popupBaseCache: [String: CGImage] = [:]
 
-    private func drawLiftBase(in lr: CGRect, radius: CGFloat, u: CGFloat) {
+    /// 浮起的键、放大字母的底子：不透明的圆角块加投影。同尺寸的键共用一张图。
+    private struct ShadowBase {
+        enum Kind {
+            case lift, popup
+            /// 都以键宽为单位：圆角半径；投影的模糊半径、向下偏移、不透明度；画布四周、底下多留的余量。
+            var radius: CGFloat { self == .lift ? 0.2 : 0.3 }
+            var blur: CGFloat { self == .lift ? 0.32 : 0.3 }
+            var drop: CGFloat { self == .lift ? 0.16 : 0.08 }
+            var alpha: CGFloat { self == .lift ? 0.75 : 0.45 }
+            var margin: CGFloat { self == .lift ? 0.45 : 0.32 }
+            var extra: CGFloat { self == .lift ? 0.16 : 0.1 }
+        }
+        struct ID: Hashable { let kind: Kind; let width, height, u: Int; let scale: CGFloat; let theme: String }
+        var kind: Kind { id.kind }
+        let id: ID
+        /// 画布大小（pt）和圆角块在里面的位置。
+        let canvas: CGSize
+        let block: CGRect
+        /// 画布里有内容的部分（像素，原点在左上角），只留这块。投影的模糊随画布大小变，所以画完再裁，不改画布。
+        let crop: CGRect
+        /// 裁过的图放在哪（和传进来的 r 同一个坐标系，在整像素上）。
+        let frame: CGRect
+    }
+    private var shadowBaseCache: [ShadowBase.ID: CGImage] = [:]
+
+    /// 圆角块在 r 时的底子。
+    private func shadowBase(_ kind: ShadowBase.Kind, in r: CGRect, scale: CGFloat) -> ShadowBase {
+        let u = unit, m = (u * kind.margin).rounded(.up)
+        let canvas = CGSize(width: r.width + 2 * m, height: r.height + 2 * m + (u * kind.extra).rounded(.up))
+        let block = CGRect(x: m, y: m, width: r.width, height: r.height)
+        // 投影最多伸出模糊半径再加不到 2 像素（测速 liftLayersMismatchForBench 检查裁掉的都是全透明）。
+        let reach = u * kind.blur + 2 / scale
+        let ink = block.insetBy(dx: -reach, dy: -reach).offsetBy(dx: 0, dy: u * kind.drop)
+        let crop = CGRect(x: ink.minX * scale, y: ink.minY * scale, width: ink.width * scale, height: ink.height * scale).integral
+            .intersection(CGRect(x: 0, y: 0, width: PaintView.pixels(canvas.width, scale), height: PaintView.pixels(canvas.height, scale)))
+        let frame = CGRect(x: (((r.minX - m) * scale).rounded() + crop.minX) / scale, y: (((r.minY - m) * scale).rounded() + crop.minY) / scale,
+                           width: crop.width / scale, height: crop.height / scale)
+        let id = ShadowBase.ID(kind: kind, width: Int(r.width * 100), height: Int(r.height * 100), u: Int(u * 100), scale: scale, theme: theme.name)
+        return ShadowBase(id: id, canvas: canvas, block: block, crop: crop, frame: frame)
+    }
+
+    /// 现画底子（没裁的整张画布）。
+    private func paintShadowBase(_ b: ShadowBase, scale: CGFloat, colorSpace: CGColorSpace?) -> CGContext? {
+        guard let ctx = PaintView.makeBitmap(size: b.canvas, scale: scale, colorSpace: colorSpace) else { return nil }
+        let u = unit, t = theme, radius = u * b.kind.radius
+        PaintView.draw(in: ctx, rect: CGRect(origin: .zero, size: b.canvas), scale: scale) { _ in
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.setShadow(offset: CGSize(width: 0, height: -u * b.kind.drop * scale), blur: u * b.kind.blur * scale,
+                                                           color: NSColor(white: 0, alpha: b.kind.alpha).cgColor)
+            (b.kind == .lift ? t.liftFill : t.popupFill).setFill()
+            NSBezierPath(roundedRect: b.block, xRadius: radius, yRadius: radius).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            if b.kind == .popup, let border = t.popupBorder {
+                let p = NSBezierPath(roundedRect: b.block.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+                p.lineWidth = 1
+                border.setStroke()
+                p.stroke()
+            }
+        }
+        return ctx
+    }
+
+    /// 在现在的画布上铺底子（r 是圆角块的位置）。没有缓存时现画一张存起来。
+    private func drawShadowBase(_ kind: ShadowBase.Kind, in r: CGRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = ctx.ctm.a.magnitude
-        let m = (u * 0.45).rounded(.up)
-        let dy = (u * 0.16).rounded(.up)
-        let size = CGSize(width: lr.width + 2 * m, height: lr.height + 2 * m + dy)
-        let id = "\(Int(lr.width * 100))x\(Int(lr.height * 100))|\(Int(u * 100))|\(scale)|\(theme.name)"
-        let img: CGImage
-        if let c = liftBaseCache[id] {
-            img = c
-        } else {
-            guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
-            PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
-                NSGraphicsContext.saveGraphicsState()
-                if let c2 = NSGraphicsContext.current?.cgContext {
-                    c2.setShadow(offset: CGSize(width: 0, height: -u * 0.16 * scale), blur: u * 0.32 * scale,
-                                 color: NSColor(white: 0, alpha: 0.75).cgColor)
-                }
-                self.theme.liftFill.setFill()
-                NSBezierPath(roundedRect: CGRect(x: m, y: m, width: lr.width, height: lr.height), xRadius: radius, yRadius: radius).fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
-            guard let made = bctx.makeImage() else { return }
-            liftBaseCache[id] = made
-            img = made
+        let b = shadowBase(kind, in: r, scale: scale)
+        if shadowBaseCache[b.id] == nil {
+            shadowBaseCache[b.id] = paintShadowBase(b, scale: scale, colorSpace: ctx.colorSpace).flatMap { PaintView.crop($0, to: b.crop) }
         }
-        let d = CGRect(x: lr.minX - m, y: lr.minY - m, width: size.width, height: size.height)
-        let dst = CGRect(x: (d.minX * scale).rounded() / scale, y: (d.minY * scale).rounded() / scale,
-                         width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
+        guard let img = shadowBaseCache[b.id] else { return }
         ctx.saveGState()
-        ctx.translateBy(x: dst.minX, y: dst.maxY)
+        ctx.translateBy(x: b.frame.minX, y: b.frame.maxY)
         ctx.scaleBy(x: 1, y: -1)
         ctx.interpolationQuality = .none
-        ctx.draw(img, in: CGRect(origin: .zero, size: dst.size))
+        ctx.draw(img, in: CGRect(origin: .zero, size: b.frame.size))
         ctx.restoreGState()
     }
 
-    private func drawPopupBase(in head: CGRect, radius: CGFloat, u: CGFloat) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let scale = ctx.ctm.a.magnitude
-        let m = (u * 0.32).rounded(.up)
-        let dy = (u * 0.1).rounded(.up)
-        let size = CGSize(width: head.width + 2 * m, height: head.height + 2 * m + dy)
-        let id = "\(Int(head.width * 100))x\(Int(head.height * 100))|\(Int(u * 100))|\(scale)|\(theme.name)"
-        let img: CGImage
-        if let c = popupBaseCache[id] {
-            img = c
-        } else {
-            guard let bctx = PaintView.makeBitmap(size: size, scale: scale, colorSpace: ctx.colorSpace) else { return }
-            PaintView.draw(in: bctx, rect: CGRect(origin: .zero, size: size), scale: scale) { _ in
-                let r = CGRect(x: m, y: m, width: head.width, height: head.height)
-                let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-                NSGraphicsContext.saveGraphicsState()
-                if let c2 = NSGraphicsContext.current?.cgContext {
-                    c2.setShadow(offset: CGSize(width: 0, height: -u * 0.08 * scale), blur: u * 0.3 * scale,
-                                 color: NSColor(white: 0, alpha: 0.45).cgColor)
-                }
-                self.theme.popupFill.setFill()
-                path.fill()
-                NSGraphicsContext.restoreGraphicsState()
-                if let border = self.theme.popupBorder {
-                    let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
-                    b.lineWidth = 1
-                    border.setStroke()
-                    b.stroke()
-                }
-            }
-            guard let made = bctx.makeImage() else { return }
-            popupBaseCache[id] = made
-            img = made
+    /// 底子图层：浮起的键、放大字母各一个。
+    private func makeBaseView(_ name: String, _ block: @escaping () -> (ShadowBase.Kind, CGRect)?) -> PaintView {
+        let v = PaintView { _ in }
+        v.name = name
+        v.paint = { [unowned self, unowned v] _ in
+            guard let (kind, r) = block() else { return }
+            NSGraphicsContext.current?.cgContext.translateBy(x: -v.frame.minX, y: -v.frame.minY)
+            self.drawShadowBase(kind, in: r)
         }
-        let d = CGRect(x: head.minX - m, y: head.minY - m, width: size.width, height: size.height)
-        let dst = CGRect(x: (d.minX * scale).rounded() / scale, y: (d.minY * scale).rounded() / scale,
-                         width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
-        ctx.saveGState()
-        ctx.translateBy(x: dst.minX, y: dst.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.interpolationQuality = .none
-        ctx.draw(img, in: CGRect(origin: .zero, size: dst.size))
-        ctx.restoreGState()
+        v.cachedImage = { [unowned self] scale in block().flatMap { self.shadowBaseCache[self.shadowBase($0, in: $1, scale: scale).id] } }
+        v.didRender = { [unowned self] _ in
+            guard block() != nil else { return }
+            self.onFreshRender?(name)
+            self.scheduleKeysPrewarm()
+        }
+        return v
     }
+    private lazy var liftBaseView = makeBaseView("浮起的键的底子") { [unowned self] in self.liftedKey.map { (.lift, self.liftRect($0)) } }
+    private lazy var popupBaseView = makeBaseView("放大字母的底子") { [unowned self] in self.popupKey.map { (.popup, self.popupHead(for: $0)) } }
+    /// 把底子图层摆到 b 的位置，换了图才重画。上面那层 top 和底子一样大时自带底子（见 glyphRect），底子图层藏起来。
+    private func showBase(_ v: PaintView, _ b: ShadowBase, under top: PaintView) {
+        v.isHidden = top.frame == b.frame
+        guard !v.isHidden else { return }
+        if v.frame != b.frame { v.frame = b.frame }
+        if v.imageID != AnyHashable(b.id) { v.imageID = b.id; v.needsDisplay = true }
+    }
+
     /// 键的投影最多伸出键几 pt（画键底子时剪在这个范围里）。
     static let keyShadowMargin: CGFloat = 3
 
@@ -1732,30 +1958,22 @@ final class KeyboardView: NSView {
         // 放大字母按“键、样子、主题、字号、缩放”缓存，空闲时提前画好当前样子的字符键（prewarmPopups）。
         v.cachedImage = { [unowned self] scale in
             guard let k = self.popupKey else { return nil }
-            return self.popupCache.get(self.popupCacheKey(k, self.currentLook, scale: scale))
+            return self.popupCache.get(self.imageKey(k, nil, self.currentLook, rect: self.popupView.frame, scale: scale))
         }
         v.didRender = { [unowned self] img in
             guard let k = self.popupKey else { return }
             self.popupCache.budget = self.popupBudget
-            self.popupCache.store(img, for: self.popupCacheKey(k, self.currentLook, scale: self.popupView.scale), gen: self.prewarmGen)
+            self.popupCache.store(img, for: self.imageKey(k, nil, self.currentLook, rect: self.popupView.frame, scale: self.popupView.scale), gen: self.prewarmGen)
             self.onFreshRender?("放大字母 \(k.label)")
             self.scheduleKeysPrewarm()
         }
         return v
     }()
-    private var popupCache = ImageCache()
-    private func popupCacheKey(_ key: Key, _ look: KeysLook, scale: CGFloat) -> String {
-        "\(key.label)|\(key.frame)|\(look)|\(theme.name)|\(fontScale)|\(bounds.size)|\(scale)"
-    }
-
-    /// 放大字母图层的范围：头和键加一圈投影的余量，对齐到整像素。
-    /// 头下面被按的键不画（图的下面约 28% 是全透明的），但不能去掉：投影的模糊随画布大小变，范围小了个别像素差 1
-    /// （2026-11-29 试过只留到头下面 0.42–1.2 个键宽，也试过裁掉的高度取 8、16 像素的整数倍，每张都有几个像素不一样）。
-    private func popupFrame(for k: Key) -> CGRect {
-        let s = keysView.scale
-        let r = popupHead(for: k).union(keyRect(k)).insetBy(dx: -unit * 0.3, dy: -unit * 0.3)
-        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
-        return CGRect(x: px.minX / s, y: px.minY / s, width: px.width / s, height: px.height / s)
+    private var popupCache = ImageCache<TileKey>()
+    /// 放大字母图层的范围：底子和投影在 popupBaseView，这里只有字周围的一小块。
+    private func popupFrame(for k: Key, look: KeysLook) -> CGRect {
+        let head = popupHead(for: k), l = popupLabel(for: k, look: look)
+        return glyphRect(l.ink, on: shadowBase(.popup, in: head, scale: keysView.scale), in: head)
     }
 
     /// 离屏画一张放大字母（和 popupView 现画的一样：图从范围左上角开始）。
@@ -1779,31 +1997,37 @@ final class KeyboardView: NSView {
     }
 
     private func drawPopup(for key: Key, look: KeysLook) {
-        guard case .char(let c) = key.action else { return }
-        let head = popupHead(for: key)
-        let radius = unit * 0.3
-        drawPopupBase(in: head, radius: radius, u: unit)
-        let text = look.shift != .off ? String(c).uppercased() : String(c)
-        let font = NSFont.systemFont(ofSize: unit * 0.82 * fontScale, weight: theme.labelWeight == .bold ? .bold : .regular)
-        let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: theme.popupText])
-        // 按字形本身居中（按整行高度居中时，下伸部分的空间让字母看起来偏下）：小写字母按 x 高度，
-        // 大写字母、数字、标点按大写高度，让这段高度的中间落在方块中间。视图是翻转坐标，draw(at:) 的点是行的左上角。
+        guard key.isChar else { return }
+        drawShadowBase(.popup, in: popupHead(for: key))
+        let l = popupLabel(for: key, look: look)
+        NSAttributedString(string: l.text, attributes: [.font: l.font, .foregroundColor: theme.popupText]).draw(at: l.origin)
+    }
+
+    /// 放大字母的字、字体、画在哪（draw(at:) 的点）和墨迹范围。
+    /// 按字形本身居中（按整行高度居中时，下伸部分的空间让字母看起来偏下）：小写字母按 x 高度，
+    /// 大写字母、数字、标点按大写高度，让这段高度的中间落在方块中间。视图是翻转坐标，draw(at:) 的点是行的左上角。
+    private func popupLabel(for key: Key, look: KeysLook) -> (text: String, font: NSFont, origin: CGPoint, ink: CGRect) {
+        let text = look.shift != .off ? key.label.uppercased() : key.label
+        let size = unit * 0.82 * fontScale, weight: NSFont.Weight = theme.labelWeight == .bold ? .bold : .regular
+        let box = inkBox(text, size: size, weight: weight), font = keyFont(size, weight: weight), head = popupHead(for: key)
         let lower = text.first.map { $0.isLowercase } ?? false
-        let inkHeight = lower ? font.xHeight : font.capHeight
-        let baseline = head.midY + inkHeight / 2
-        str.draw(at: CGPoint(x: head.midX - str.size().width / 2, y: baseline - font.ascender))
+        let baseline = head.midY + (lower ? font.xHeight : font.capHeight) / 2
+        let origin = CGPoint(x: head.midX - box.size.width / 2, y: baseline - font.ascender)
+        return (text, font, origin, box.ink.offsetBy(dx: origin.x, dy: origin.y))
     }
 
     /// 弹出的键变了：换位置、重画；没有就藏起来。
     private func updatePopup() {
         guard let k = popupKey else {
             if shownPopup != nil { shownPopup = nil; popupView.isHidden = true }
+            popupBaseView.isHidden = true
             return
         }
         let id = "\(k.label)|\(k.frame)|\(currentLook)|\(theme.name)|\(fontScale)"
         guard id != shownPopup else { return }
         shownPopup = id
-        popupView.frame = popupFrame(for: k)
+        popupView.frame = popupFrame(for: k, look: currentLook)
+        showBase(popupBaseView, shadowBase(.popup, in: popupHead(for: k), scale: keysView.scale), under: popupView)
         popupView.needsDisplay = true
         popupView.isHidden = false
     }
@@ -2359,12 +2583,23 @@ final class KeyboardView: NSView {
         }
     }
 
+    /// 上次用的字号下地球图标的大小（和颜色无关）。
+    private var globeIcon: (u: CGFloat, size: CGSize)?
+    /// 地球键：上面是图标，下面是语言（在 label 里居中）。
+    private func globeLayout(in r: CGRect, u: CGFloat) -> (icon: CGRect, label: CGRect) {
+        let (top, bottom) = r.divided(atDistance: r.height * 0.58, from: .minYEdge)
+        if globeIcon?.u != u { globeIcon = (u, symbol("globe", size: u * 0.32, weight: .regular, color: theme.keyText)?.size ?? .zero) }
+        let s = globeIcon!.size
+        return (CGRect(x: top.midX - s.width / 2, y: top.maxY - s.height - u * 0.02, width: s.width, height: s.height),
+                CGRect(x: r.minX, y: bottom.minY, width: r.width, height: bottom.height * 0.8))
+    }
+
     /// tile 不为 nil 时按删词、移动光标的状态换文字（按键小图层用）。
     private func drawLabel(for key: Key, in r: CGRect, u: CGFloat, look: KeysLook, tile: TileState?, color: NSColor,
                            weight: NSFont.Weight? = nil) {
         let w = weight ?? theme.labelWeight
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.3, weight: w == .regular ? .medium : w), .foregroundColor: color]
-        let big: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.48, weight: w), .foregroundColor: color]
+        let small: [NSAttributedString.Key: Any] = [.font: keyFont(u * 0.3, weight: w == .regular ? .medium : w), .foregroundColor: color]
+        let big: [NSAttributedString.Key: Any] = [.font: keyFont(u * 0.48, weight: w), .foregroundColor: color]
         switch key.action {
         case .char(let c):
             let text = look.shift != .off ? String(c).uppercased() : String(c)
@@ -2382,15 +2617,10 @@ final class KeyboardView: NSView {
             drawCentered(n > 0 ? tr("删 \(n) 词", "−\(n) word\(n == 1 ? "" : "s")") : tr("取消", "cancel"), attrs: small, in: r)
         case .globe:
             // 预留的语言键：地球图标 + 当前语言。
-            let icon = r.divided(atDistance: r.height * 0.58, from: .minYEdge)
-            if let sym = symbol("globe", size: u * 0.32, weight: .regular, color: color) {
-                let s = sym.size
-                sym.draw(in: CGRect(x: icon.slice.midX - s.width / 2, y: icon.slice.maxY - s.height - u * 0.02,
-                                    width: s.width, height: s.height))
-            }
-            let label: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: u * 0.22, weight: .semibold), .foregroundColor: color.withAlphaComponent(0.8)]
-            drawCentered(look.language, attrs: label,
-                         in: CGRect(x: r.minX, y: icon.remainder.minY, width: r.width, height: icon.remainder.height * 0.8))
+            let g = globeLayout(in: r, u: u)
+            symbol("globe", size: u * 0.32, weight: .regular, color: color)?.draw(in: g.icon)
+            let label: [NSAttributedString.Key: Any] = [.font: keyFont(u * 0.22, weight: .semibold), .foregroundColor: color.withAlphaComponent(0.8)]
+            drawCentered(look.language, attrs: label, in: g.label)
         default:
             drawCentered(key.label, attrs: key.label.count > 1 ? small : big, in: r)
         }
@@ -2833,12 +3063,14 @@ class PrewarmClock {
 
 /// 键盘的一层：不接收鼠标，内容由 paint 画。每次要重画时完整生成一张图交给图层（见 KeyboardView “分层重画”）。
 final class PaintView: NSView {
-    private let paint: (NSRect) -> Void
+    fileprivate(set) var paint: (NSRect) -> Void
     /// 有现成的图就直接用（按键底图按样子缓存）。参数是缩放倍数。尺寸和这一层现在需要的不一样时不用（见 updateLayer）。
     var cachedImage: ((CGFloat) -> CGImage?)?
     /// 现画了一张图之后调用（存进缓存）。
     var didRender: ((CGImage) -> Void)?
     var name = ""
+    /// 图层里现在是哪张图（只有底子图层用，见 KeyboardView.showBase）。
+    var imageID: AnyHashable?
     /// 没有窗口时（测速）用的缩放倍数。
     static var fallbackScale: CGFloat = 2
     /// 调试：环境变量 SWIPEBOARD_SLOWDRAW 设了时，超过 3 ms（值是数字时按这个毫秒数）的重画写到标准错误。
@@ -2934,6 +3166,15 @@ final class PaintView: NSView {
                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
     }
 
+    /// 位图里的一块（像素，原点在左上角）复制成单独的图（CGImage.cropping 会一直攥着整张位图）。
+    static func crop(_ ctx: CGContext, to c: CGRect) -> CGImage? {
+        guard let part = ctx.makeImage()?.cropping(to: c), let out = makeBitmap(size: c.size, scale: 1, colorSpace: ctx.colorSpace) else { return nil }
+        out.setBlendMode(.copy)
+        out.interpolationQuality = .none
+        out.draw(part, in: CGRect(origin: .zero, size: c.size))
+        return out.makeImage()
+    }
+
     /// 在位图上（先清空 rect，clear 为 false 时不清）用 paint 画。坐标是上下翻转的视图坐标。
     static func draw(in ctx: CGContext, rect r: CGRect, scale: CGFloat, clear: Bool = true, paint: (CGRect) -> Void) {
         ctx.saveGState()
@@ -2965,8 +3206,8 @@ final class PaintView: NSView {
         return n
     }
 
-    /// 两张同尺寸的图逐像素比较，返回差别明显（任一通道差超过 8）的像素数。尺寸不同时返回总像素数。
-    static func diffPixels(_ a: CGImage, _ b: CGImage) -> Int {
+    /// 两张同尺寸的图逐像素比较，返回任一通道差超过 tolerance 的像素数（默认 8：差别明显的）。尺寸不同时返回总像素数。
+    static func diffPixels(_ a: CGImage, _ b: CGImage, tolerance: Int = 8) -> Int {
         guard a.width == b.width, a.height == b.height,
               let da = a.dataProvider?.data, let db = b.dataProvider?.data,
               let pa = CFDataGetBytePtr(da), let pb = CFDataGetBytePtr(db), a.bytesPerRow == b.bytesPerRow else { return a.width * a.height }
@@ -2975,38 +3216,39 @@ final class PaintView: NSView {
             let row = y * a.bytesPerRow
             for x in 0..<a.width {
                 let k = row + x * 4
-                if abs(Int(pa[k]) - Int(pb[k])) > 8 || abs(Int(pa[k + 1]) - Int(pb[k + 1])) > 8
-                    || abs(Int(pa[k + 2]) - Int(pb[k + 2])) > 8 || abs(Int(pa[k + 3]) - Int(pb[k + 3])) > 8 { n += 1 }
+                if abs(Int(pa[k]) - Int(pb[k])) > tolerance || abs(Int(pa[k + 1]) - Int(pb[k + 1])) > tolerance
+                    || abs(Int(pa[k + 2]) - Int(pb[k + 2])) > tolerance || abs(Int(pa[k + 3]) - Int(pb[k + 3])) > tolerance { n += 1 }
             }
         }
         return n
     }
 }
 
+/// 一张图占的字节数。
+func imageBytes(_ img: CGImage) -> Int { img.bytesPerRow * img.height }
+
 /// 按字节数封顶的图片缓存，最近用过的排在后面，超出上限先丢最久没用的。
 /// 每张图记下存进来时的“代”（KeyboardView.prewarmGen：键盘换了样子就加一）：提前画的图只能挤掉上一代的图，
 /// 不会把这一代刚提前画好的挤掉（不然空闲时会一直画了又丢）。
-struct ImageCache {
-    private var items: [String: (image: CGImage, gen: Int)] = [:]
+struct ImageCache<ID: Hashable> {
+    private var items: [ID: (image: CGImage, gen: Int)] = [:]
     /// 最久没用的在前。
-    private var order: [String] = []
+    private var order: [ID] = []
     private(set) var bytes = 0
     var budget = 0
     var count: Int { items.count }
 
-    static func bytes(of img: CGImage) -> Int { img.bytesPerRow * img.height }
-
-    func contains(_ k: String) -> Bool { items[k] != nil }
+    func contains(_ k: ID) -> Bool { items[k] != nil }
 
     /// 取图，并记为最近用过。
-    mutating func get(_ k: String) -> CGImage? {
+    mutating func get(_ k: ID) -> CGImage? {
         guard let e = items[k] else { return nil }
         if order.last != k, let i = order.firstIndex(of: k) { order.remove(at: i); order.append(k) }
         return e.image
     }
 
     /// 现画的图：存进去，超出上限时丢掉最久没用的（这张除外）。
-    mutating func store(_ img: CGImage, for k: String, gen: Int) {
+    mutating func store(_ img: CGImage, for k: ID, gen: Int) {
         insert(img, for: k, gen: gen)
         var i = 0
         while bytes > budget, i < order.count {
@@ -3017,13 +3259,13 @@ struct ImageCache {
 
     /// 提前画之前问一下：挤掉上一代的图后放得下 n 字节吗。
     func fits(_ n: Int, gen: Int) -> Bool {
-        bytes + n - items.values.reduce(0) { $0 + ($1.gen < gen ? Self.bytes(of: $1.image) : 0) } <= budget
+        bytes + n - items.values.reduce(0) { $0 + ($1.gen < gen ? imageBytes($1.image) : 0) } <= budget
     }
 
     /// 提前画的图：只挤掉上一代的图（最久没用的先挤），挤不出地方就不存，返回 false。
     @discardableResult
-    mutating func storePrewarmed(_ img: CGImage, for k: String, gen: Int) -> Bool {
-        let n = Self.bytes(of: img)
+    mutating func storePrewarmed(_ img: CGImage, for k: ID, gen: Int) -> Bool {
+        let n = imageBytes(img)
         guard fits(n, gen: gen) else { return false }
         var i = 0
         while bytes + n > budget, i < order.count {
@@ -3035,19 +3277,19 @@ struct ImageCache {
 
     mutating func removeAll() { items = [:]; order = []; bytes = 0 }
 
-    private mutating func insert(_ img: CGImage, for k: String, gen: Int) {
+    private mutating func insert(_ img: CGImage, for k: ID, gen: Int) {
         if let old = items[k] {
-            bytes -= Self.bytes(of: old.image)
+            bytes -= imageBytes(old.image)
             if let i = order.firstIndex(of: k) { order.remove(at: i) }
         }
         items[k] = (img, gen)
         order.append(k)
-        bytes += Self.bytes(of: img)
+        bytes += imageBytes(img)
     }
 
     private mutating func remove(at i: Int) {
         let k = order.remove(at: i)
-        if let e = items.removeValue(forKey: k) { bytes -= Self.bytes(of: e.image) }
+        if let e = items.removeValue(forKey: k) { bytes -= imageBytes(e.image) }
     }
 }
 

@@ -202,6 +202,24 @@ enum DrawRegressions {
             if !miss.isEmpty { r.prewarm.append("打开弹出放大字母后第一次点 s 现画了 \(miss)") }
         }
 
+        // 5. 浮起、弹出放大字母时收起（各层的图都清掉），重新显示后再浮起、按下同一个键：底子图层要重新挂图。
+        do {
+            view.bigScreen = big
+            view.commitForBench()
+            let g = key("g").center
+            for round in ["收起前", "重新显示后"] {
+                view.hoverForBench(unit: g)
+                view.commitForBench()
+                if view.staleForBench() != 0 { r.stale.append("\(round)浮起 g 有漏画") }
+                view.beginForBench(units: [g])
+                view.commitForBench()
+                if view.staleForBench() != 0 { r.stale.append("\(round)按下 g（放大字母）有漏画") }
+                if round == "收起前" { view.reshowForBench(); view.commitForBench() }
+            }
+            view.endForBench(unit: g)
+            view.commitForBench()
+        }
+
         view.hoverForBench(unit: CGPoint(x: -5, y: -5))
         view.bigScreen = BigScreenOptions()
         view.commitForBench()
