@@ -894,19 +894,20 @@ public final class PathDecoder: StrokeRecognizer {
     /// 束搜索里正在生成的下一层。放在结构体里而不是一组嵌套函数捕获的变量，编译器才不会给每次访问加运行时检查。
     private struct Expansion {
         static let eps = 1e-9
-        static let margin = 25.0
         let trie: Trie
         let learned: LearnedUnits?
         var costs: PathCosts
         var rows: Rows
         var next: Buffer<State>
         var topK: TopKThreshold
+        /// 比 bestFinished 差这么多以上的路径不再搜。
+        let margin: Double
         var bestFinished = Double.infinity
 
         /// 把一条路径接上前缀树里 node 的每个子字母。
         @inline(__always)
         mutating func expand(_ node: Int, from s: State, units: InlineUnits, lm: Double) {
-            let cutoff = bestFinished + Self.margin, thresholdAtEntry = topK.threshold
+            let cutoff = bestFinished + margin, thresholdAtEntry = topK.threshold
             let baseLB = s.best + lm - Self.eps
             if baseLB >= cutoff || baseLB > thresholdAtEntry { return }
 
@@ -981,15 +982,29 @@ public final class PathDecoder: StrokeRecognizer {
 
     public func recognize(_ rawInput: [CGPoint], limit: Int = 3, context: String? = nil,
                           times: [Double]? = nil, userLexicon: UserLexicon?) -> [SwipeCandidate] {
+        search(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, topOnly: false)
+    }
+
+    /// 只要首选（滑动途中的实时首选用），和 `recognize(limit: 1)` 的首选相同，只是少搜不可能赢的路径。
+    public func recognizeTop(_ rawInput: [CGPoint], context: String? = nil, times: [Double]? = nil,
+                             userLexicon: UserLexicon? = nil) -> SwipeCandidate? {
+        search(rawInput, limit: 1, context: context, times: times, userLexicon: userLexicon, topOnly: true).first
+    }
+
+    private func search(_ rawInput: [CGPoint], limit: Int, context: String?, times: [Double]?,
+                        userLexicon: UserLexicon?, topOnly: Bool) -> [SwipeCandidate] {
         guard rawInput.count >= 2 else { return [] }
-        return decode(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, skipFar: true)
-            ?? decode(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, skipFar: false)!
+        return decode(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, skipFar: true, topOnly: topOnly)
+            ?? decode(rawInput, limit: limit, context: context, times: times, userLexicon: userLexicon, skipFar: false, topOnly: topOnly)!
     }
 
     /// skipFar：跳过 DP 行开头已经超过截止值的格子。它们只会影响总代价同样超过截止值的结果；
     /// 候选太少、要用到那些结果时返回 nil，由调用方改用 skipFar = false 重算，所以两种做法的结果逐位相同。
+    ///
+    /// topOnly：只保证第一名对。路径的代价只增不减，所以总代价已经超过某个完整结果“加上拐角罚分”之后的路径
+    /// 不可能当首选，不再往下搜（平时要留够 margin，给后面几名和拐角重排用）。
     private func decode(_ rawInput: [CGPoint], limit: Int, context: String?, times: [Double]?,
-                        userLexicon: UserLexicon?, skipFar: Bool) -> [SwipeCandidate]? {
+                        userLexicon: UserLexicon?, skipFar: Bool, topOnly: Bool) -> [SwipeCandidate]? {
         let p = params
         assert(p.maxUnits <= InlineUnits.capacity, "maxUnits 超过 InlineUnits.capacity")
         let maxUnits = min(p.maxUnits, InlineUnits.capacity)
@@ -1031,10 +1046,40 @@ public final class PathDecoder: StrokeRecognizer {
             : p.minSamples
         let pts = Geometry.resample(rawInput, count: n)
 
+        func textOf(_ id: Int) -> String {
+            id < baseUnitCount ? unitText(id) : learned!.words[id - baseUnitCount]
+        }
+        let corners = p.cornerWeight > 0
+            ? Self.corners(rawInput, spacing: p.cornerSpacing, window: p.cornerWindow, angle: p.cornerAngle) : []
+        /// 拐角对不上字母的加罚（已乘 cornerWeight）。
+        func cornerPenalty(_ units: InlineUnits) -> Double {
+            guard !corners.isEmpty else { return 0 }
+            var letters: [CGPoint] = []
+            for u in units.toArray() {
+                for b in textOf(u).utf8 where b >= 97 && b < 123 { letters.append(keyCenters[Int(b) - 97]) }
+            }
+            guard !letters.isEmpty else { return 0 }
+            func cost(_ c: CGPoint, _ l: CGPoint) -> Double { max(0, Double(c.distance(to: l)) - p.cornerSlack) }
+            // 拐角按轨迹上的先后对字母，不能往回对，几个拐角可以对同一个字母。
+            // best[j]：处理到当前拐角、当前拐角对第 j 个字母时的最小代价。
+            var best = letters.map { cost(corners[0], $0) }
+            for c in corners.dropFirst() {
+                var run = Double.infinity
+                for j in letters.indices {
+                    run = min(run, best[j])
+                    best[j] = run + cost(c, letters[j])
+                }
+            }
+            return p.cornerWeight * best.min()!
+        }
+
+        // 停顿加罚（默认关）也在搜完之后，算不进界线，打开时按平时的 margin 搜。
+        let tight = topOnly && p.pauseWeight == 0
+        let margin = tight ? learnedSlack(compiled, hasContext: contextUnit != nil) : 25.0
         // 每接一个单元，语言代价最多因个人词库降低这么多（语料给的代价都不小于 0）。
         let maxDrop = (compiled?.units?.maxBonus ?? 0) + p.freqWeight * (compiled?.maxPairBonus ?? 0)
             + max(0, -p.wordPenalty) + max(0, -p.freqWeight * backoffCost)
-        let farMargin = skipFar && p.freqWeight >= 0 ? Expansion.margin + Double(maxUnits) * maxDrop + Expansion.eps : .infinity
+        let farMargin = skipFar && p.freqWeight >= 0 ? margin + Double(maxUnits) * maxDrop + Expansion.eps : .infinity
 
         var finished: [(units: InlineUnits, score: Double)] = []
         /// 总代价小于它的结果都是准的。
@@ -1044,7 +1089,7 @@ public final class PathDecoder: StrokeRecognizer {
             var search = Expansion(trie: trie, learned: learned,
                                    costs: PathCosts(pts, centers: keyCenters, params: p),
                                    rows: Rows(width: n + 4), next: Buffer(capacity: p.beamWidth * 4),
-                                   topK: TopKThreshold(capacity: p.beamWidth))
+                                   topK: TopKThreshold(capacity: p.beamWidth), margin: margin)
             var currentRows = Rows(width: n + 4)
             var beam = Buffer<State>(capacity: p.beamWidth)
             var order: [(rank: Double, index: Int32)] = []
@@ -1081,8 +1126,14 @@ public final class PathDecoder: StrokeRecognizer {
                         let end = s.row[n - 1]
                         if end < .infinity {
                             let total = end + lm
-                            finished.append((s.units.appending(u), total))
-                            if total < search.bestFinished { search.bestFinished = total }
+                            if !tight {
+                                finished.append((s.units.appending(u), total))
+                                if total < search.bestFinished { search.bestFinished = total }
+                            } else if total < search.bestFinished + margin {
+                                let units = s.units.appending(u)
+                                finished.append((units, total))
+                                search.bestFinished = min(search.bestFinished, total + cornerPenalty(units))
+                            }
                         }
                         if Int(s.units.count) + 1 < maxUnits, canJoin(u) {
                             search.expand(0, from: s, units: s.units.appending(u), lm: lm)
@@ -1090,19 +1141,16 @@ public final class PathDecoder: StrokeRecognizer {
                     }
                     search.expand(node, from: s, units: s.units, lm: s.lm)
                 }
-                Self.select(search.next, below: search.bestFinished + Expansion.margin, threshold: search.topK.threshold,
+                Self.select(search.next, below: search.bestFinished + margin, threshold: search.topK.threshold,
                             width: p.beamWidth, order: &order, into: &beam)
                 search.next.removeAll()
                 swap(&currentRows, &search.rows)
                 search.rows.reset()
             }
-            if farMargin < .infinity { exactBelow = search.bestFinished + Expansion.margin - Expansion.eps }
+            if farMargin < .infinity { exactBelow = search.bestFinished + margin - Expansion.eps }
         }
 
         finished.sort { $0.score < $1.score }
-        func textOf(_ id: Int) -> String {
-            id < baseUnitCount ? unitText(id) : learned!.words[id - baseUnitCount]
-        }
         func hintOf(_ id: Int) -> String? {
             id < baseUnitCount ? unitHint(id) : nil
         }
@@ -1112,7 +1160,10 @@ public final class PathDecoder: StrokeRecognizer {
             var seen = Set<InlineUnits>()
             var top: [(units: InlineUnits, score: Double)] = []
             for f in finished {
-                guard f.score < exactBelow else { return nil }
+                guard f.score < exactBelow else {
+                    if tight { break }  // 超过界线的当不了首选，不用重算
+                    return nil
+                }
                 guard seen.insert(f.units).inserted else { continue }
                 top.append(f)
                 if top.count == count { break }
@@ -1121,32 +1172,10 @@ public final class PathDecoder: StrokeRecognizer {
         }
 
         // 拐角重排：只看前 rerankCount 个不同的候选，按拐角对不上字母的程度加罚后重新排序。
-        if p.cornerWeight > 0 {
-            let corners = Self.corners(rawInput, spacing: p.cornerSpacing, window: p.cornerWindow, angle: p.cornerAngle)
-            if !corners.isEmpty {
-                guard let top = firstDistinct(p.rerankCount) else { return nil }
-                exactBelow = .infinity
-                finished = top.map { f in
-                    var letters: [CGPoint] = []
-                    for u in f.units.toArray() {
-                        for b in textOf(u).utf8 where b >= 97 && b < 123 { letters.append(keyCenters[Int(b) - 97]) }
-                    }
-                    guard !letters.isEmpty else { return f }
-                    func cost(_ c: CGPoint, _ l: CGPoint) -> Double { max(0, Double(c.distance(to: l)) - p.cornerSlack) }
-                    // 拐角按轨迹上的先后对字母，不能往回对，几个拐角可以对同一个字母。
-                    // best[j]：处理到当前拐角、当前拐角对第 j 个字母时的最小代价。
-                    var best = letters.map { cost(corners[0], $0) }
-                    for c in corners.dropFirst() {
-                        var run = Double.infinity
-                        for j in letters.indices {
-                            run = min(run, best[j])
-                            best[j] = run + cost(c, letters[j])
-                        }
-                    }
-                    let penalty = best.min()!
-                    return (f.units, f.score + p.cornerWeight * penalty)
-                }.sorted { $0.score < $1.score }
-            }
+        if !corners.isEmpty {
+            guard let top = firstDistinct(p.rerankCount) else { return nil }
+            exactBelow = .infinity
+            finished = top.map { ($0.units, $0.score + cornerPenalty($0.units)) }.sorted { $0.score < $1.score }
         }
 
         if p.pauseWeight > 0, let times, times.count == rawInput.count {
@@ -1183,6 +1212,25 @@ public final class PathDecoder: StrokeRecognizer {
             if result.count == limit { break }
         }
         return result
+    }
+
+    /// 路径还没搜完时，个人词库最多还能让它的总代价降多少（topOnly 剪枝要留的余量）。
+    private func learnedSlack(_ compiled: CompiledLearned?, hasContext: Bool) -> Double {
+        let eps = 1e-6
+        guard let compiled else { return eps }
+        let p = params
+        let bonuses = compiled.units?.bonus ?? [:]
+        let pair = p.freqWeight * (compiled.pairBonuses.values.max() ?? 0)
+        // 每个单元的加分先抵掉它自己的词频代价。有二元组时后面的单元代价可能接近 0，第一个单元至少还有不看上下文的那部分。
+        func net(_ share: Double) -> Double {
+            bonuses.map { id, bonus in
+                bonus - p.freqWeight * share * (id < unitCosts.count ? unitCosts[id] : -log(1e-6))
+            }.max().map { max(0, $0) } ?? 0
+        }
+        let weight = Self.previousStrokeContextWeight
+        let first = hasContext ? net(1 - weight) + weight * pair : net(1)
+        let later = max(0, (hasBigrams ? bonuses.values.max() ?? 0 : net(1)) + pair - p.wordPenalty)
+        return eps + first + Double(p.maxUnits - 1) * later
     }
 
     private final class CompiledLearned {
